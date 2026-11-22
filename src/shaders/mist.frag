@@ -266,6 +266,16 @@ void main() {
         float ph = mix(cloudPhase(c, 1.0), 1.0 / (4.0 * PI), 0.35);
         S += uLamp[k] * (0.5 * ph * exp(-sigmaBar * dl) / (d2 + 0.04) + 0.005 * exp(-0.3 * sigmaBar * dl) / (d2 * 0.25 + 1.0));
       }
+      // The searchlight: a beam in the murk, brightest looking along it.
+      if (uSpot.r > 0.0) {
+        float dl;
+        vec3 e = spotFrom(origin + dir * t, uCamAlt, dl);
+        if (e.r > 0.0) {
+          vec3 toSpot = vec3(uSpotPos.x, uCamAlt + uSpotPos.y, uSpotPos.z) - (origin + dir * t);
+          float c = dot(toSpot, dir) / max(dl, 1e-3);
+          S += e * (0.5 * mix(cloudPhase(c, 1.0), 1.0 / (4.0 * PI), 0.35) * exp(-sigmaBar * dl));
+        }
+      }
       float tr = exp(-sigma * dt);
       float absorbed = T * (1.0 - tr);
       L += absorbed * S * ALBEDO;

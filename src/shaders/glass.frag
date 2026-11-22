@@ -56,6 +56,7 @@ uniform vec2 uShieldHalf;
 uniform vec4 uGlow[GLOWS];    // St. Elmo's fire: where a discharge clings (xyz), how bright (w)
 uniform float uExposure;
 uniform float uDazzle;        // a strike at the aircraft: light over everything the eye sees
+uniform float uCabinLight;    // the dome light (0..1): the lit cabin mirrored in the glass
 uniform vec2 uScreen;
 uniform float uFrame;
 out vec4 outColor;
@@ -389,8 +390,9 @@ void main() {
       elmo += gl.w * (exp(-dd / 0.02) * 0.02 + exp(-dd / 0.15) * 0.002);
     }
     add += vec3(0.45, 0.45, 1.0) * elmo;
-    // The instruments, mirrored in the glass.
+    // The instruments, mirrored in the glass; and the lit cabin, when the dome light is on.
     add += F * reflectInstruments(g, reflect(dir, n));
+    add += F * vec3(1.0, 0.8, 0.58) * (0.0035 * uCabinLight);
     col += add * uExposure;
   }
 

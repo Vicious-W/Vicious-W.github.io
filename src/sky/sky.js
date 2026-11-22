@@ -17,6 +17,7 @@ import mistTemporalSrc from "../shaders/misttemporal.frag?raw";
 import funnelSrc from "../shaders/funnel.frag?raw";
 import orbSrc from "../shaders/orb.frag?raw";
 import { DECKS, DECK_MARCHED_LOW, DEEP, deepLight, FOG, SWIRLS } from "../night/abyss.js";
+import { SEARCHLIGHT } from "../cockpit/lamps.js";
 
 // An empty 1x1x1 volume, for a storm not baked yet.
 function placeholder3D() {
@@ -406,6 +407,11 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
             // Fog banks laid on the path (storm.glsl's abyssFog): world x, z, radius, density.
             uFogBank: { value: [0, 1, 2].map(() => new THREE.Vector4()) },
             uFogDrift: { value: 1 },
+            // The searchlight (storm.glsl's spotFrom).
+            uSpotPos: { value: new THREE.Vector3() },
+            uSpotDir: { value: new THREE.Vector3(0, 0, -1) },
+            uSpot: { value: new THREE.Vector3() },
+            uSpotCos: { value: new THREE.Vector2(SEARCHLIGHT.cosIn, SEARCHLIGHT.cosOut) },
             // The creature (clouds.frag, moments.js).
             uCreature: { value: new THREE.Vector4() },
             uCreatureTurn: { value: new THREE.Vector2(1, 0) },
@@ -517,6 +523,10 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
           uAbyssTime: cu0.uAbyssTime,
           uFogBank: cu0.uFogBank,
           uFogDrift: cu0.uFogDrift,
+          uSpotPos: cu0.uSpotPos,
+          uSpotDir: cu0.uSpotDir,
+          uSpot: cu0.uSpot,
+          uSpotCos: cu0.uSpotCos,
           uAbyssHaze: cu0.uAbyssHaze,
           DECK: cu0.DECK,
           SWIRL: cu0.SWIRL,
@@ -614,6 +624,10 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
           uAbyssTime: cu0.uAbyssTime,
           uFogBank: cu0.uFogBank,
           uFogDrift: cu0.uFogDrift,
+          uSpotPos: cu0.uSpotPos,
+          uSpotDir: cu0.uSpotDir,
+          uSpot: cu0.uSpot,
+          uSpotCos: cu0.uSpotCos,
           uAbyssHaze: cu0.uAbyssHaze,
           DECK: cu0.DECK,
           SWIRL: cu0.SWIRL,
@@ -876,6 +890,15 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
         u.uAbyssTime.value = view.time ?? 0;
         (view.fogBanks || []).forEach((b, i) => i < 3 && u.uFogBank.value[i].set(...b));
         u.uFogDrift.value = view.fogDrift ?? 1;
+        const sl = view.search;
+        const slOn = sl && sl.level > 0.001 && !(view.power && !view.power.on);
+        if (slOn) {
+          u.uSpotPos.value.copy(sl.pos);
+          u.uSpotDir.value.copy(sl.dir);
+          u.uSpot.value.set(...SEARCHLIGHT.color).multiplyScalar(SEARCHLIGHT.power * sl.level);
+        } else {
+          u.uSpot.value.set(0, 0, 0);
+        }
         compositePass.uniforms.uAbyssHaze.value.copy(u.uAbyssHaze.value);
         sunIlluminance.copy(moonFull).multiplyScalar(1 - alien);
         const cr = view.creature;

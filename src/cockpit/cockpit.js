@@ -4,7 +4,7 @@ import { createPass } from "../sky/fullscreen.js";
 import { createLampPoints, createRibbons } from "../night/bolts.js";
 import { createInstruments } from "./instruments.js";
 import { createStreamers } from "./streamers.js";
-import { WING, BEACONS, NAV, BEACON_COLOR, NAV_COLORS, BEACON_POWER, NAV_POWER, beaconPulse } from "./lamps.js";
+import { WING, BEACONS, NAV, BEACON_COLOR, NAV_COLORS, BEACON_POWER, NAV_POWER, beaconPulse, CABIN_LIGHT, SEARCHLIGHT } from "./lamps.js";
 import { deepLight } from "../night/abyss.js";
 import { TWIN } from "../night/moments.js";
 import vertexShader from "../shaders/fullscreen.vert?raw";
@@ -138,7 +138,7 @@ function wingGeometry() {
 }
 
 const DIRS = 3; // moon, flash, flicker
-const POINTS = 8; // three screens, two wing-tip lights, the belly beacon, St. Elmo's fire, the orb
+const POINTS = 10; // three screens, two wing-tip lights, the belly beacon, St. Elmo's fire, the orb, the dome light, the searchlight
 
 const meshVertex = /* glsl */ `
 out vec3 vPos;
@@ -497,6 +497,7 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
       uTwin: { value: null },
       uTwinOn: { value: 0 },
       uTwinDist: { value: 0 },
+      uCabinLight: { value: 0 },
       uTwinFar: { value: 1 },
       uMistReach: { value: 240 },
       uMist: { value: null },
@@ -653,6 +654,13 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
       } else {
         shared.uPointLight.value[7].set(0, 0, 0);
       }
+      // The dome light (key L): warm, over the head; mirrored faintly in the glass all round.
+      const dome = (view.cabinLight ?? 0) * power.on;
+      shared.uPointPos.value[8].set(...CABIN_LIGHT.at);
+      shared.uPointLight.value[8].set(...CABIN_LIGHT.color).multiplyScalar(CABIN_LIGHT.power * dome);
+      g.uCabinLight.value = dome;
+      // (The searchlight lights nothing in the cabin: it is under the nose, aimed out.)
+      shared.uPointLight.value[9].set(0, 0, 0);
       for (let i = 0; i < streamers.max; i++) g.uGlow.value[i].copy(fire.glows[i]);
 
       // The head in the cabin.
@@ -715,6 +723,17 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
         ts.uPointLight.value[6].set(...NAV_COLORS[1]).multiplyScalar(NAV_POWER * (power.on ? 1 : 0));
         ts.uPointPos.value[7].set(...BEACONS[0]).applyQuaternion(qa);
         ts.uPointLight.value[7].set(...BEACON_COLOR).multiplyScalar(BEACON_POWER * pulse * power.on);
+        // And the searchlight, if its beam is on it.
+        ts.uPointLight.value[8].set(0, 0, 0);
+        ts.uPointLight.value[9].set(0, 0, 0);
+        const sl = view.search;
+        if (sl && sl.level > 0.001 && power.on) {
+          const to = tmp.copy(tw.pos).sub(sl.pos);
+          const c = to.dot(sl.dir) / Math.max(to.length(), 1e-3);
+          const cone = THREE.MathUtils.smoothstep(c, SEARCHLIGHT.cosOut - 0.004, SEARCHLIGHT.cosIn);
+          ts.uPointPos.value[9].copy(sl.pos);
+          ts.uPointLight.value[9].set(...SEARCHLIGHT.color).multiplyScalar(SEARCHLIGHT.power * sl.level * cone);
+        }
         // (Its screens a little brighter than this one's: they light its empty seat.)
         for (let i = 0; i < 3; i++) ts.uPointLight.value[i].multiplyScalar(3);
         ts.uFaceGain.value = shared.uFaceGain.value * tw.lit;

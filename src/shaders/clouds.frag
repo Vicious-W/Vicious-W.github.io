@@ -954,6 +954,13 @@ void main() {
 #endif
         }
 #endif
+#ifdef NIGHT
+        // The searchlight, on cloud within its reach.
+        if (uSpot.r > 0.0 && ts < 4000.0) {
+          float dl;
+          amb += spotFrom(p, uCamAlt, dl);
+        }
+#endif
         vec3 S = (sunAtClouds * sun + amb) * ALBEDO;
         float tr = exp(-sigma * dtIn);
         float absorbed = T * (1.0 - tr);
@@ -1117,6 +1124,10 @@ void main() {
           float tr = exp(-d * uDensityScale * (s1 - s0));
           float a = Tg * (1.0 - tr);
           Lg += a * fogLit * fogShade(d, qAlt);
+          if (uSpot.r > 0.0 && sx < 4000.0) {
+            float dl;
+            Lg += a * spotFrom(q, uCamAlt, dl);
+          }
           float behind = sx > cAt ? cFlash : 1.0;
           if (uFlashOn > 0.5) Lgf.x += a * behind * flashFalloff(q) * FOG_FLASH;
           if (uFlickOn > 0.5) Lgf.y += a * behind * sourceFalloff(length(uFlickPos - q), 0.5) * FOG_FLASH;

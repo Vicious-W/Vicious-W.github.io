@@ -280,6 +280,23 @@ float deckSlab(float alt) {
   return best;
 }
 
+// The searchlight under the nose (lamps.js SEARCHLIGHT, key F): where it is relative to the
+// camera (world axes, m), where it points, how strong (rgb, 0 when off), and the cosines of its
+// beam's core and edge. Its light at p (as the clouds' samples: x, z from the camera, y altitude):
+// a narrow beam with a faint spill round it.
+uniform vec3 uSpotPos;
+uniform vec3 uSpotDir;
+uniform vec3 uSpot;
+uniform vec2 uSpotCos;
+vec3 spotFrom(vec3 p, float camAlt, out float dist) {
+  vec3 l = p - vec3(uSpotPos.x, camAlt + uSpotPos.y, uSpotPos.z);
+  float d2 = dot(l, l);
+  dist = sqrt(d2);
+  float c = dot(l, uSpotDir) / max(dist, 1e-3);
+  float cone = smoothstep(uSpotCos.y, uSpotCos.x, c) + 0.015 * smoothstep(uSpotCos.y - 0.09, uSpotCos.y, c);
+  return uSpot * (cone / (d2 + 1.0));
+}
+
 // The light of the deep (uAbyssGlow, from under the last deck) that reaches a deck at alt from
 // below: each deck under it lets 60% of it through, by its holes and through its thin parts.
 uniform vec3 uAbyssGlow; // irradiance

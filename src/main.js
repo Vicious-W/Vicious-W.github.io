@@ -7,7 +7,7 @@ import { fogAt } from "./night/abyss.js";
 import { createLightning } from "./night/lightning.js";
 import { createBolts, createLampPoints } from "./night/bolts.js";
 import { createCockpit } from "./cockpit/cockpit.js";
-import { lampsInWorld } from "./cockpit/lamps.js";
+import { lampsInWorld, SEARCHLIGHT } from "./cockpit/lamps.js";
 import { powerAt } from "./night/moments.js";
 import { createAudio } from "./audio/audio.js";
 
@@ -99,6 +99,16 @@ function start() {
   }
   resize();
   window.addEventListener("resize", resize);
+
+  // The cabin's light and the searchlight, switched with L and F (capture aids: cabinlight=1,
+  // searchlight=1): eased on and off; the searchlight turns after the eyes, as a servo would.
+  const lights = { cabin: 0, cabinOn: params.get("cabinlight") === "1", search: 0, searchOn: params.get("searchlight") === "1", dir: null };
+  window.addEventListener("keydown", event => {
+    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.code === "KeyL") lights.cabinOn = !lights.cabinOn;
+    if (event.code === "KeyF") lights.searchOn = !lights.searchOn;
+  });
+  const searchAt = new THREE.Vector3();
 
   // Drag to look around, like turning your head.
   let drag = null;
@@ -264,7 +274,16 @@ function start() {
       view.stormGlow = lit.glow;
       view.deepGlow = lit.deep;
     }
-    if (cockpit) airAround(view);
+    if (cockpit) {
+      const k = still && !motion ? 1 : 1 - Math.exp(-dt * 12);
+      lights.cabin += ((lights.cabinOn ? 1 : 0) - lights.cabin) * k;
+      lights.search += ((lights.searchOn ? 1 : 0) - lights.search) * k;
+      if (!lights.dir || (still && !motion)) lights.dir = view.forward.clone();
+      else lights.dir.lerp(view.forward, 1 - Math.exp(-dt * 5)).normalize();
+      view.cabinLight = lights.cabin;
+      view.search = { level: lights.search, dir: lights.dir, pos: searchAt.set(...SEARCHLIGHT.at).applyQuaternion(view.qAircraft) };
+      airAround(view);
+    }
     sky.render(view, { still: still && !motion, target: frameTarget, linear: !!cockpit });
     // A bolt's channel is blinding: in linear light it is drawn well past white.
     if (bolts) bolts.render(view, view.flash, sky.scene, canvas.width, canvas.height, frameTarget, cockpit ? 6 : 1);

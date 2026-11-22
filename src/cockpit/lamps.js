@@ -15,6 +15,10 @@ export const BEACON_PERIOD = 1.3;
 // Intensities (scene units, per steradian): a beacon at the peak of its flash, a wing-tip light.
 export const BEACON_POWER = 1.2;
 export const NAV_POWER = 0.5;
+// The cabin's dome light (key L): over the pilot's head, warm; and the searchlight (key F) under
+// the nose, which turns where the pilot looks. Positions in the cabin's frame (m, the eye at 0).
+export const CABIN_LIGHT = Object.freeze({ at: [0, 0.55, 0.15], color: [1.0, 0.8, 0.58], power: 0.09 });
+export const SEARCHLIGHT = Object.freeze({ at: [0, -1.35, -0.95], color: [1.0, 0.97, 0.9], power: 1500, cosIn: 0.9976, cosOut: 0.9877 });
 
 /** The beacons' flash at time t (s): a sharp rise, a short tail. 0..1. */
 export function beaconPulse(t) {

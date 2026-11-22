@@ -98,7 +98,7 @@ void main() {
   if (uPoint > 0.5) {
     halo += exp(-x / 9.0) * 0.06 + exp(-x / 28.0) * 0.012;
     // In fog, the light it sends on all around: a wide, soft ball.
-    halo += uFog * exp(-x / 70.0) * 0.03;
+    halo += uFog * exp(-x / 55.0) * 0.012;
     float edge = max(1.0 - length(vec2(vAcross, vAlong)) / uPixels, 0.0);
     halo *= edge * edge;
   }
@@ -260,7 +260,7 @@ export function createLampPoints(renderer, count = 4) {
             height,
             power: (gain * 10000 * intensity) / d2,
             color: [l.x / intensity, l.y / intensity, l.z / intensity],
-            pixels: (70 + 230 * fog) * coreScale,
+            pixels: (70 + 150 * fog) * coreScale,
             coreScale,
             near: 1,
             occlusion: sceneTarget,
