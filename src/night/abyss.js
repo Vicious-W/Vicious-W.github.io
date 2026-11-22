@@ -34,9 +34,9 @@ export function eyeDistance(x, z) {
   }
   return best;
 }
-// The march goes through the top three decks; deeper ones are drawn as their tops alone
+// The march goes through the top two decks; deeper ones are drawn as their tops alone
 // (clouds.frag), seen only through the holes above them.
-export const DECK_MARCHED_LOW = -5300;
+export const DECK_MARCHED_LOW = -2000;
 
 /** How far inside the nearest deck's slab y is (m; holes not counted). */
 export function deckSlab(y) {
@@ -52,7 +52,7 @@ export function deckSlab(y) {
  * bottom with y = -Infinity. HAZE: the abyss's air glows with it (lit from below, it lights the
  * view's far end): its radiance far off, against the light at its height.
  */
-export const DEEP = Object.freeze({ color: [0.73, 0.32, 1.0], power: 0.8, through: 0.6, haze: 0.05 });
+export const DEEP = Object.freeze({ color: [0.73, 0.32, 1.0], power: 0.8, through: 0.6, haze: 0.1 });
 export function deepLight(y, swell = 0, out = [0, 0, 0]) {
   let k = DEEP.power * (0.55 + 0.6 * swell);
   for (const [mid, half] of DECKS) if (mid + half < y) k *= DEEP.through;

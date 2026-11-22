@@ -393,6 +393,8 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
             uSlabBottom: { value: night.base },
             uAbyssGlow: { value: new THREE.Vector3() },
             uAbyssHaze: { value: new THREE.Vector3() },
+            // The journey's time, for the decks' winds (storm.glsl).
+            uAbyssTime: { value: 0 },
             // The creature (clouds.frag, moments.js).
             uCreature: { value: new THREE.Vector4() },
             uCreatureTurn: { value: new THREE.Vector2(1, 0) },
@@ -501,6 +503,7 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
           uStorm2Calm: cu0.uStorm2Calm,
           uAlien: cu0.uAlien,
           uAbyssGlow: cu0.uAbyssGlow,
+          uAbyssTime: cu0.uAbyssTime,
           DECK: cu0.DECK,
           SWIRL: cu0.SWIRL,
           uMistNoise: cu0.uMistNoise,
@@ -594,6 +597,7 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
           uStorm2Calm: cu0.uStorm2Calm,
           uAlien: cu0.uAlien,
           uAbyssGlow: cu0.uAbyssGlow,
+          uAbyssTime: cu0.uAbyssTime,
           DECK: cu0.DECK,
           SWIRL: cu0.SWIRL,
           uMistNoise: cu0.uMistNoise,
@@ -852,6 +856,7 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
         u.uSlabBottom.value = alien > 0 ? DECK_MARCHED_LOW : night.base;
         u.uAbyssGlow.value.set(...deepLight(-Infinity, view.deepGlow ?? 0)).multiplyScalar(alien);
         u.uAbyssHaze.value.set(...deepLight(view.alt, view.deepGlow ?? 0)).multiplyScalar(DEEP.haze);
+        u.uAbyssTime.value = view.time ?? 0;
         compositePass.uniforms.uAbyssHaze.value.copy(u.uAbyssHaze.value);
         sunIlluminance.copy(moonFull).multiplyScalar(1 - alien);
         const cr = view.creature;

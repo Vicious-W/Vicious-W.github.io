@@ -82,6 +82,11 @@ const float HAZE_GLOW = 0.06;
 // How much of the deep's steady glow the creature hides (the rest its skin gives back): a shape
 // barely there, until a flash lights the cloud behind it.
 const float CREATURE_SEEN = 0.2;
+// The abyss's decks: the colour of their cloud in a belt and in a zone (storm.glsl's gZone).
+const vec3 DECK_BELT = vec3(0.62, 0.44, 0.36);
+const vec3 DECK_ZONE = vec3(1.0, 0.98, 0.94);
+// How brightly the flashes show in the abyss's haze (as HAZE_GLOW in the storm's rain).
+const float ABYSS_HAZE_GLOW = 0.15;
 #endif
 
 const float MAX_DIST = 64000.0;
@@ -659,7 +664,7 @@ void main() {
   // Up to uNearDist the storm is drawn by the mist pass, at full detail.
   t0 = max(t0, uNearDist);
   // In the abyss the haze hides everything beyond a few dozen kilometres.
-  if (uAlien > 0.5) t1 = min(t1, 1.1 * ABYSS_HAZE);
+  if (uAlien > 0.5) t1 = min(t1, 1.5 * ABYSS_HAZE);
 #endif
 
   vec3 L = vec3(0.0);
@@ -921,7 +926,8 @@ void main() {
                        + 1.2 * (0.85 * phD.y * exp(-litDeep * 0.25)
                               + 0.65 * phD.z * exp(-litDeep * 0.0625)
                               + 0.12 * phD.w * exp(-litDeep * 0.021));
-            amb += deepLight(p, altitudeAt(p)) * deep;
+            // (The decks' zones pale, their belts rust-dark, as a gas giant's.)
+            amb += deepLight(p, altitudeAt(p)) * deep * (deck ? mix(DECK_BELT, DECK_ZONE, gZone) : vec3(1.0));
           }
 #endif
         }
@@ -974,18 +980,19 @@ void main() {
     for (int i = 0; i < DECKS; i++) {
       float top = DECK[i].x + DECK[i].y;
       float th = (top - uCamAlt) / dir.y;
-      if (top < uSlabBottom && th > 0.0 && th < 1.1 * ABYSS_HAZE && T > 0.02) {
+      if (top < uSlabBottom && th > 0.0 && th < 1.5 * ABYSS_HAZE && T > 0.02) {
         vec3 q = vec3(0.0, uCamAlt, 0.0) + dir * th;
         vec2 world = worldXZ(q);
         vec2 w = abyssWarp(world);
         float lod = max(log2(max(th * pixelAngle, 1.0) / (BASE_PERIOD / 128.0)) - 2.0, 0.0);
-        float c = 0.62 * textureLod(uBaseNoise, vec3(w.x, 917.0 * float(i), w.y) / 23000.0, lod).r
-                + 0.38 * textureLod(uBaseNoise, vec3(w.x + 7100.0, 1531.0 * float(i) + 300.0, w.y - 3900.0) / 37700.0, lod).r;
-        c = 0.5 + (c - 0.5) / 0.73;
-        float solid = smoothstep(0.47, 0.58, c);
+        // (Its pattern as storm.glsl's deckShapeOf draws it: banded, streaked, rifted.)
+        float zone;
+        float c = deckPattern(i, w, lod, false, zone);
+        float solid = smoothstep(mix(0.3, 0.08, zone) - 0.05, mix(0.3, 0.08, zone) + 0.12, c);
         for (int k = 0; k < 3; k++) solid *= smoothstep(0.98, 1.06, length(world - swirlCentre(k, world)) / (0.15 * SWIRL[k].z));
-        float rim = 1.0 - smoothstep(0.5, 0.75, c);
-        vec3 lit = deepLight(q, top) * (0.022 + 0.035 * rim) * ALBEDO;
+        // Brighter where thin, where the light from under it comes through; the zones paler.
+        float thin = 1.0 - smoothstep(0.3, 0.8, c);
+        vec3 lit = deepLight(q, top) * (0.022 + 0.035 * thin) * ALBEDO * mix(DECK_BELT, DECK_ZONE, zone);
         float a = T * solid;
         L += lit * a;
         if (uFlashOn > 0.5) Lf.x += a * cFlash * flashFalloff(q) * (0.03 * ALBEDO);
@@ -1047,6 +1054,23 @@ void main() {
       Lf += acc * (len / 8.0 * sigmaF * HAZE_GLOW / (4.0 * PI));
     }
   }
+#ifdef ABYSS
+  // The abyss's haze catches the flashes, as the storm's rain does: between the decks the whole
+  // air lights up (single scattering of their sources along the ray, up to the cloud).
+  if (uAlien > 0.5 && uFlashOn + uFlickOn > 0.5) {
+    const float SIGMA_A = 1.0 / ABYSS_HAZE;
+    float len = min(wsum > 1e-5 ? dsum / wsum : 1e9, 1.5 * ABYSS_HAZE);
+    vec2 acc = vec2(0.0);
+    for (int k = 0; k < 8; k++) {
+      float sx = len * (float(k) + fract(jitter + 0.13 * float(k))) / 8.0;
+      vec3 q = dir * sx + vec3(0.0, uCamAlt, 0.0);
+      float tx = exp(-SIGMA_A * sx);
+      if (uFlashOn > 0.5) acc.x += tx * flashFalloff(q);
+      if (uFlickOn > 0.5) acc.y += tx * sourceFalloff(length(uFlickPos - q), 0.5);
+    }
+    Lf += acc * (len / 8.0 * SIGMA_A * ABYSS_HAZE_GLOW / (4.0 * PI));
+  }
+#endif
 #endif
   if (tSea > 0.0) {
 #ifdef NIGHT

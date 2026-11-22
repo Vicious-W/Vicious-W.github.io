@@ -292,7 +292,31 @@ vec3 deepLight(vec3 p, float alt) {
   return uAbyssGlow * k;
 }
 
-// The decks at p: metres inside their outer edge, with their holes (lodB: mip of the noise).
+// The decks are a gas giant's clouds: banded. Across the wind (world z) they run in zones, where
+// the cloud is thick and its top high, and belts, where it is thinner and lower and parts in long
+// rifts; along the wind (world x) everything is drawn out into streaks. Each deck drifts with its
+// own wind, so the layers slide past one another (uAbyssTime: s, the journey's).
+uniform float uAbyssTime;
+const float DECK_WIND[5] = float[5](22.0, -15.0, 31.0, -24.0, 40.0); // m/s along x
+// (out) Of the last deck sample (not a light march's): how much of a zone it is in, 0 a belt.
+float gZone = 0.5;
+
+// Deck i's pattern at w (its swirled place): c, how thick its cloud is there (0..1, about evenly
+// spread), and how much of a zone it is.
+float deckPattern(int i, vec2 w, float lod, bool coarse, out float zone) {
+  float fi = float(i);
+  float x = w.x - uAbyssTime * DECK_WIND[i];
+  float band = textureLod(uBaseNoise, vec3(x / 260000.0, 0.137 * fi + 0.05, w.y / 56000.0), lod + 1.0).r;
+  zone = smoothstep(0.4, 0.6, band);
+  float c = textureLod(uBaseNoise, vec3(x / 72000.0, 0.0399 * fi, w.y / 9500.0), lod).r;
+  if (!coarse) {
+    c = 0.65 * c + 0.35 * textureLod(uBaseNoise, vec3((x + 7100.0) / 27000.0, 0.0406 * fi + 0.008, (w.y - 3900.0) / 3300.0), lod).r;
+    c = 0.5 + (c - 0.5) / 0.74;
+  }
+  return c;
+}
+
+// The decks at p: metres inside their outer edge, with their rifts (lodB: mip of the noise).
 float deckShapeOf(vec3 p, float alt, float lodB, bool coarse) {
   float shape = -STORM_RANGE;
   if (uAlien > 0.0) {
@@ -301,16 +325,19 @@ float deckShapeOf(vec3 p, float alt, float lodB, bool coarse) {
     for (int i = 0; i < DECKS; i++) {
       float slab = DECK[i].y - abs(alt - DECK[i].x);
       if (slab > -900.0) {
-        // Two scales that never line up, so the pattern of holes does not come round again.
-        float lod = max(lodB - 2.0, 0.0);
-        float c = textureLod(uBaseNoise, vec3(w.x, 917.0 * float(i), w.y) / 23000.0, lod).r;
-        if (!coarse) {
-          c = 0.62 * c + 0.38 * textureLod(uBaseNoise, vec3(w.x + 7100.0, 1531.0 * float(i) + 300.0, w.y - 3900.0) / 37700.0, lod).r;
-          c = 0.5 + (c - 0.5) / 0.73;
+        float zone;
+        float c = deckPattern(i, w, max(lodB - 2.0, 0.0), coarse, zone);
+        // Zones thick and high, belts thinner and lower; thicker where the streaks are.
+        float mid = DECK[i].x + mix(-0.35, 0.2, zone) * DECK[i].y;
+        float thickHalf = DECK[i].y * mix(0.55, 1.08, zone) * (0.62 + 0.76 * c);
+        float y = (alt - mid) / DECK[i].y;
+        // Rifts where the streaks thin out, in the belts mostly; their rims rounded.
+        float rift = (c - mix(0.3, 0.08, zone)) * 1500.0 - 260.0 * y * y;
+        float d = min(thickHalf - abs(alt - mid), rift);
+        if (d > shape) {
+          shape = d;
+          if (!coarse) gZone = zone;
         }
-        // The holes widen towards the deck's top and bottom: their rims are rounded.
-        float y = (alt - DECK[i].x) / DECK[i].y;
-        shape = max(shape, min(slab, (c - 0.44) * 3000.0 - 260.0 * y * y));
       }
     }
     // Each vortex's eye: a well through every deck, a few kilometres across, its walls ragged.
