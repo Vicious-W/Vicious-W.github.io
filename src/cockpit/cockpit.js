@@ -307,7 +307,9 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
       fabricMat: material([0.04, 0.037, 0.036], 0.0),
       hullMat: material([0.16, 0.165, 0.18], 0.35),
       faceMat: material([0, 0, 0], 0.8, 1),
-      lampMats: NAV_COLORS.map(c => material([0, 0, 0], 0, 2, c.map(v => v * 0.8)))
+      lampMats: NAV_COLORS.map(c => material([0, 0, 0], 0, 2, c.map(v => v * 0.8))),
+      // The switch panel's two lamps: the dome light's (amber) and the searchlight's (white).
+      tellMats: [material([0, 0, 0], 0, 2, [0, 0, 0]), material([0, 0, 0], 0, 2, [0, 0, 0])]
     };
   };
   const own = materials(shared);
@@ -322,7 +324,7 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
    * cabin (the tail boom, the ducted fan, the tail); blades: the fan's (the twin's: this one's spin
    * too fast to see).
    */
-  function buildAircraft(parent, { frameMat, panelMat, metalMat, fabricMat, hullMat, faceMat, lampMats }, blades = false) {
+  function buildAircraft(parent, { frameMat, panelMat, metalMat, fabricMat, hullMat, faceMat, lampMats, tellMats }, blades = false) {
   const add = (geometry, mat, position = [0, 0, 0], rotation = [0, 0, 0], into = parent) => {
     const mesh = new THREE.Mesh(geometry, mat);
     mesh.position.set(...position);
@@ -349,12 +351,25 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
   add(new RoundedBoxGeometry(0.53, 0.275, 0.16, 4, 0.022), panelMat, [0, 0, 0], [0, 0, 0], consoleGroup);
   const face = add(new THREE.PlaneGeometry(0.49, 0.245), faceMat, [0, 0, 0.0815], [0, 0, 0], consoleGroup);
   const shield = add(new RoundedBoxGeometry(0.57, 0.016, 0.21, 3, 0.007), panelMat, [0, 0.147, 0.035], [0, 0, 0], consoleGroup);
+  // A bezel round the screens; under them, a strip of knobs; on the glare shield, a compass.
+  for (const [w, h, x, y] of [[0.52, 0.016, 0, 0.13], [0.52, 0.016, 0, -0.13], [0.016, 0.276, 0.258, 0], [0.016, 0.276, -0.258, 0]]) {
+    add(new RoundedBoxGeometry(w, h, 0.014, 2, 0.005), frameMat, [x, y, 0.085], [0, 0, 0], consoleGroup);
+  }
+  add(new RoundedBoxGeometry(0.4, 0.05, 0.05, 2, 0.012), panelMat, [0, -0.17, 0.03], [0.3, 0, 0], consoleGroup);
+  for (let k = 0; k < 6; k++) add(new THREE.CylinderGeometry(0.011, 0.012, 0.014, 14), metalMat, [-0.15 + k * 0.06, -0.165, 0.062], [Math.PI / 2 + 0.3, 0, 0], consoleGroup);
+  add(new THREE.CylinderGeometry(0.03, 0.034, 0.045, 20), panelMat, [0, 0.18, 0.02], [0, 0, 0], consoleGroup);
+  add(new THREE.CylinderGeometry(0.022, 0.022, 0.03, 20), frameMat, [0, 0.185, 0.045], [Math.PI / 2, 0, 0], consoleGroup);
   add(new RoundedBoxGeometry(0.13, 0.46, 0.12, 3, 0.02), panelMat, [0, -0.9, -1.02]);
 
   // Pedals and stick.
+  // (Each pedal a plate on a hinge, on its arm from a cross-bar over the keel.)
+  add(new THREE.CylinderGeometry(0.012, 0.012, 0.5, 10), metalMat, [0, -1.09, -1.14], [0, 0, Math.PI / 2]);
   for (const side of [-1, 1]) {
-    add(new RoundedBoxGeometry(0.1, 0.13, 0.02, 2, 0.006), metalMat, [side * 0.17, -0.985, -1.17], [-0.6, 0, 0]);
+    add(new RoundedBoxGeometry(0.09, 0.15, 0.016, 2, 0.006), metalMat, [side * 0.17, -0.985, -1.17], [-0.6, 0, 0]);
+    add(new RoundedBoxGeometry(0.08, 0.012, 0.012, 1, 0.004), fabricMat, [side * 0.17, -0.955, -1.15], [-0.6, 0, 0]);
+    add(new RoundedBoxGeometry(0.08, 0.012, 0.012, 1, 0.004), fabricMat, [side * 0.17, -1.01, -1.185], [-0.6, 0, 0]);
     add(new THREE.CylinderGeometry(0.011, 0.011, 0.17, 8), metalMat, [side * 0.17, -1.06, -1.12], [0.5, 0, 0]);
+    add(new THREE.CylinderGeometry(0.016, 0.016, 0.1, 10), frameMat, [side * 0.17, -1.04, -1.16], [0, 0, Math.PI / 2]);
   }
   // (The stick on a pivot at its foot: pushed forward, the aircraft flies faster, main.js.)
   const stick = new THREE.Group();
@@ -363,10 +378,75 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
   add(new THREE.CylinderGeometry(0.012, 0.014, 0.5, 10), metalMat, [0, 0.25, 0.03], [0.11, 0, 0], stick);
   add(new THREE.CapsuleGeometry(0.022, 0.09, 4, 12), fabricMat, [0, 0.54, 0.06], [0.11, 0, 0], stick);
 
-  // Seat: pan, back, a narrow headrest.
-  add(new RoundedBoxGeometry(0.46, 0.09, 0.46, 3, 0.03), fabricMat, [0, -0.8, 0.1]);
-  add(new RoundedBoxGeometry(0.44, 0.66, 0.09, 3, 0.03), fabricMat, [0, -0.47, 0.38], [0.14, 0, 0]);
-  add(new RoundedBoxGeometry(0.2, 0.16, 0.07, 3, 0.025), fabricMat, [0, -0.02, 0.34]);
+  // Seat: its frame (rails on the keel, a shell), the pan's and the back's cushions with their
+  // bolsters, a narrow headrest on two stems, and the harness, its straps lying slack.
+  for (const side of [-1, 1]) {
+    add(new RoundedBoxGeometry(0.03, 0.03, 0.56, 2, 0.008), metalMat, [side * 0.16, -1.1, 0.12]);
+    add(new THREE.CylinderGeometry(0.014, 0.014, 0.24, 8), metalMat, [side * 0.18, -0.97, -0.08]);
+    add(new THREE.CylinderGeometry(0.014, 0.014, 0.24, 8), metalMat, [side * 0.18, -0.97, 0.3]);
+    add(new RoundedBoxGeometry(0.06, 0.08, 0.44, 2, 0.025), fabricMat, [side * 0.23, -0.74, 0.1]);
+    add(new RoundedBoxGeometry(0.06, 0.58, 0.1, 2, 0.025), fabricMat, [side * 0.22, -0.46, 0.39], [0.14, 0, side * -0.12]);
+    add(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 6), metalMat, [side * 0.06, -0.12, 0.36]);
+    // A shoulder strap from the top of the back, down over the cushion, and a lap strap.
+    add(new RoundedBoxGeometry(0.045, 0.5, 0.008, 1, 0.003), metalMat, [side * 0.09, -0.4, 0.325], [0.14, 0, side * 0.05]);
+    add(new RoundedBoxGeometry(0.04, 0.008, 0.34, 1, 0.003), metalMat, [side * 0.2, -0.755, 0.08], [0, 0, side * 0.35]);
+  }
+  add(new RoundedBoxGeometry(0.46, 0.1, 0.48, 3, 0.03), panelMat, [0, -0.86, 0.1]);
+  add(new RoundedBoxGeometry(0.4, 0.07, 0.44, 3, 0.03), fabricMat, [0, -0.78, 0.1]);
+  add(new RoundedBoxGeometry(0.44, 0.66, 0.06, 3, 0.02), panelMat, [0, -0.47, 0.42], [0.14, 0, 0]);
+  add(new RoundedBoxGeometry(0.38, 0.6, 0.07, 3, 0.03), fabricMat, [0, -0.46, 0.37], [0.14, 0, 0]);
+  add(new RoundedBoxGeometry(0.2, 0.15, 0.07, 3, 0.025), fabricMat, [0, -0.02, 0.36]);
+  // (The buckle, where the straps meet.)
+  add(new THREE.CylinderGeometry(0.025, 0.025, 0.012, 16), metalMat, [0, -0.74, -0.06], [Math.PI / 2 - 0.3, 0, 0]);
+
+  // The floor's frame: a rail round the bottom of the glass, at the floor; and a sill along each
+  // side at the hip, following the glass, where a hand rests. (The floor itself is glass.)
+  const along = (y, inset, z0, z1, n) => {
+    const out = [];
+    for (let i = 0; i <= n; i++) {
+      const z = z0 + ((z1 - z0) * i) / n;
+      const k = 1 - ((y - C.y) / R.y) ** 2 - ((z - C.z) / R.z) ** 2;
+      out.push(new THREE.Vector3(R.x * Math.sqrt(Math.max(k, 0)) - inset, y, z));
+    }
+    return out;
+  };
+  const tube = (points, radius, closed = false) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points, closed), points.length * 2, radius, 8, closed);
+  {
+    const y = -1.05;
+    const k = Math.sqrt(1 - ((y - C.y) / R.y) ** 2);
+    const ring = [];
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * Math.PI * 2;
+      ring.push(new THREE.Vector3(R.x * k * Math.cos(a) * 0.97, y, C.z + R.z * k * Math.sin(a) * 0.97));
+    }
+    add(tube(ring, 0.014, true), panelMat);
+  }
+  for (const side of [-1, 1]) {
+    const sill = along(-0.58, 0.05, -1.05, 0.62, 24).map(p => new THREE.Vector3(side * p.x, p.y, p.z));
+    add(tube(sill, 0.018), panelMat);
+    // A post from the sill down to the floor's rail, beside the seat (none ahead: the view down).
+    for (const z of [0.35]) {
+      const top = along(-0.58, 0.05, z, z, 1)[0];
+      const bottom = along(-1.05, 0.06, z, z, 1)[0];
+      add(tube([new THREE.Vector3(side * top.x, top.y, z), new THREE.Vector3(side * bottom.x, bottom.y, z)], 0.01), panelMat);
+    }
+  }
+  // On the left sill, by the hand: a small panel of switches, with a lamp for the dome light
+  // (amber) and one for the searchlight (white) (L and F).
+  {
+    const at = along(-0.6, 0.11, -0.12, -0.12, 1)[0];
+    const panel = new THREE.Group();
+    panel.position.set(-at.x, -0.6, -0.12);
+    panel.rotation.z = 0.35;
+    parent.add(panel);
+    add(new RoundedBoxGeometry(0.09, 0.03, 0.24, 2, 0.008), panelMat, [0, 0, 0], [0, 0, 0], panel);
+    for (let k = 0; k < 4; k++) {
+      add(new THREE.CylinderGeometry(0.007, 0.007, 0.012, 10), metalMat, [0.012, 0.02, -0.08 + k * 0.045], [0, 0, 0], panel);
+      add(new THREE.CylinderGeometry(0.0025, 0.0035, 0.03, 6), metalMat, [0.012, 0.035, -0.08 + k * 0.045], [-0.4, 0, 0], panel);
+    }
+    add(new THREE.SphereGeometry(0.006, 10, 8), tellMats[0], [-0.025, 0.017, -0.08], [0, 0, 0], panel);
+    add(new THREE.SphereGeometry(0.006, 10, 8), tellMats[1], [-0.025, 0.017, -0.035], [0, 0, 0], panel);
+  }
 
   // Wing above and behind, on its pylon, with a lamp at each tip.
   add(wingGeometry(), hullMat);
@@ -659,6 +739,8 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
       stick.rotation.x = twinStick.rotation.x = -0.16 * THREE.MathUtils.clamp(Math.log2(view.speedFactor ?? 1), -1, 3.3) / 3.3 - 0.02;
       // The dome light (key L): warm, over the head; mirrored faintly in the glass all round.
       const dome = (view.cabinLight ?? 0) * power.on;
+      own.tellMats[0].uniforms.uEmissive.value.set(1.0, 0.55, 0.12).multiplyScalar(0.6 * dome);
+      own.tellMats[1].uniforms.uEmissive.value.set(0.9, 0.95, 1.0).multiplyScalar(0.5 * (view.search?.level ?? 0) * power.on);
       shared.uPointPos.value[8].set(...CABIN_LIGHT.at);
       shared.uPointLight.value[8].set(...CABIN_LIGHT.color).multiplyScalar(CABIN_LIGHT.power * dome);
       g.uCabinLight.value = dome;
