@@ -392,8 +392,9 @@ float densityAt(vec3 p, Weather w, float lodB, float lodD, float lodM, int detai
       // smaller than a pixel only its average is left, which needs no look-up.
       // (one level smoother than the pixel: its creases drew thin veins over the faces)
       // (Not on the abyss's decks: added to their flat tops, the 3D detail folds them into
-      // stacked shells, seen from above as contour lines, like a map's.)
-      if (detail > 0 && shape > -2.2 * edge && !gDeck) shape += stormEdge(p, z, lodD + 1.2, detail > 1) * edgeK;
+      // stacked shells, seen from above as contour lines, like a map's. And from a few kilometres
+      // on, not at all: there it was a texture, grain over the faces, never a shape.)
+      if (detail > 0 && shape > -2.2 * edge && !gDeck && gT < 6000.0) shape += stormEdge(p, z, lodD + 1.2, detail > 1) * edgeK * (1.0 - smoothstep(1500.0, 6000.0, gT));
       float e = 0.5;
       // The mist's tangle belongs to the air close by (the mist pass draws it in full): from a few
       // hundred metres on a cloud's surface is its rounded bulges alone, smooth (the tangle, even
@@ -761,7 +762,13 @@ void main() {
 #else
       Weather w = weatherAt(p.xz, log2(fp / (WEATHER_PERIOD_B / 512.0)), log2(fp / (WEATHER_PERIOD_A / 512.0)));
 #endif
+#ifdef NIGHT
+      // Far off, the billows' small lumps go: a smoother level of the noise the further the cloud
+      // (from afar a storm reads as its great rounded masses; the small lumps made a sponge of it).
+      float lodB = max(log2(fp / (BASE_PERIOD / 128.0)) + 1.5 * log2(1.0 + ts / 5000.0), 0.0);
+#else
       float lodB = max(log2(fp / (BASE_PERIOD / 128.0)), 0.0);
+#endif
       float lodD = max(log2(fp / (DETAIL_PERIOD / 32.0)), 0.0);
       float lodM = max(log2(fp / 2.0) + mix(0.5, 1.6, smoothstep(400.0, 3000.0, ts)), 0.0);
       // Edge detail at every distance, so far clouds have the same character as near ones; its
@@ -780,11 +787,12 @@ void main() {
           mode = MARCH;
           inside = false;
           emptyRun = 0;
-#ifdef ABYSS
-          // The strides that close in on a deck (by its distance) end up in the same places in
-          // every frame, whatever the jitter: a back-off that changes every frame keeps the
-          // steps after it jittered, or they would slice the decks' tops into contour lines.
-          t = max(t - dt * (gDeck ? 1.6 + fract(jitter + 0.29) : 1.6), t0);
+#ifdef NIGHT
+          // The strides that close in on the storm or a deck by their distance (gSafe) end up in
+          // the same places in every frame, whatever the jitter: a back-off that changes every
+          // frame keeps the steps after it jittered, or they slice the cloud's faces into contour
+          // lines, like a map's (they were the texture over the storm's faces).
+          t = max(t - dt * (gStorm ? 1.6 + fract(jitter + 0.29) : 1.6), t0);
 #else
           t = max(t - dt * 1.6, t0);
 #endif
@@ -816,7 +824,7 @@ void main() {
       if (dens > 0.001) {
 #ifdef NIGHT
         // No new surface search after a short gap: a hole in the storm's fringe, not its edge.
-        bool search = !inside && !settled && dtF > 40.0 && emptyRun != 1 && emptyRun != 2;
+        bool search = !inside && !settled && dtF > 20.0 && emptyRun != 1 && emptyRun != 2;
 #else
         bool search = !inside && !settled && dtF > 40.0;
 #endif
@@ -940,8 +948,11 @@ void main() {
         inside = false;
         if (++emptyRun > 6) mode = SEARCH;
 #ifdef NIGHT
-        // In the storm's eaten-away fringe the cloud begins further in: half the way there at once.
-        t += gStorm ? max(dtF, 0.5 * gGap) : dtF;
+        // In the storm's eaten-away fringe the cloud begins further in: half the way there at once
+        // (short of it by a share of a step that changes every frame: closing in by distance
+        // lands in the same places in every frame, and slices the faces into contour lines).
+        float gapHalf = 0.5 * gGap;
+        t += gStorm ? max(dtF, gapHalf - dtF * fract(jitter + 0.61)) : dtF;
 #else
         t += dtF;
 #endif
