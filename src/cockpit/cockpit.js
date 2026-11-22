@@ -315,7 +315,7 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
   const CONSOLE_SCALE = 0.85;
 
   const scene = new THREE.Scene();
-  const { face, shield } = buildAircraft(scene, own);
+  const { face, shield, stick } = buildAircraft(scene, own);
 
   /**
    * An aircraft's meshes, into parent (this one, or its twin: moments.js), with what is behind the
@@ -356,8 +356,12 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
     add(new RoundedBoxGeometry(0.1, 0.13, 0.02, 2, 0.006), metalMat, [side * 0.17, -0.985, -1.17], [-0.6, 0, 0]);
     add(new THREE.CylinderGeometry(0.011, 0.011, 0.17, 8), metalMat, [side * 0.17, -1.06, -1.12], [0.5, 0, 0]);
   }
-  add(new THREE.CylinderGeometry(0.012, 0.014, 0.5, 10), metalMat, [0, -0.87, -0.47], [0.11, 0, 0]);
-  add(new THREE.CapsuleGeometry(0.022, 0.09, 4, 12), fabricMat, [0, -0.58, -0.44], [0.11, 0, 0]);
+  // (The stick on a pivot at its foot: pushed forward, the aircraft flies faster, main.js.)
+  const stick = new THREE.Group();
+  stick.position.set(0, -1.12, -0.5);
+  parent.add(stick);
+  add(new THREE.CylinderGeometry(0.012, 0.014, 0.5, 10), metalMat, [0, 0.25, 0.03], [0.11, 0, 0], stick);
+  add(new THREE.CapsuleGeometry(0.022, 0.09, 4, 12), fabricMat, [0, 0.54, 0.06], [0.11, 0, 0], stick);
 
   // Seat: pan, back, a narrow headrest.
   add(new RoundedBoxGeometry(0.46, 0.09, 0.46, 3, 0.03), fabricMat, [0, -0.8, 0.1]);
@@ -382,7 +386,7 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
   add(new RoundedBoxGeometry(0.06, 1.45, 0.95, 2, 0.025), hullMat, [0, 1.32, 4.75], [-0.35, 0, 0]);
   add(new RoundedBoxGeometry(2.5, 0.05, 0.62, 2, 0.02), hullMat, [0, 2.02, 4.95]);
   add(new RoundedBoxGeometry(0.08, 0.95, 0.8, 2, 0.03), hullMat, [0, -0.74, 1.8], [0.15, 0, 0]);
-  return { face, shield };
+  return { face, shield, stick };
   }
 
   // ---- the twin (moments.js): an aircraft just like this one, seen from this one ------------
@@ -403,7 +407,7 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
   const twinScene = new THREE.Scene();
   const twinGroup = new THREE.Group();
   twinScene.add(twinGroup);
-  buildAircraft(twinGroup, twinMats, true);
+  const twinStick = buildAircraft(twinGroup, twinMats, true).stick;
   // Its glass bubble (this one's is the glass pass's): mirroring a little, more at a slant.
   const bubble = new THREE.Mesh(
     new THREE.SphereGeometry(1, 72, 48),
@@ -651,6 +655,8 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
       } else {
         shared.uPointLight.value[7].set(0, 0, 0);
       }
+      // The stick, forward as far as the throttle is open (its twin's moves with it).
+      stick.rotation.x = twinStick.rotation.x = -0.16 * THREE.MathUtils.clamp(Math.log2(view.speedFactor ?? 1), -1, 3.3) / 3.3 - 0.02;
       // The dome light (key L): warm, over the head; mirrored faintly in the glass all round.
       const dome = (view.cabinLight ?? 0) * power.on;
       shared.uPointPos.value[8].set(...CABIN_LIGHT.at);

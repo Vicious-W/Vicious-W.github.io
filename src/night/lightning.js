@@ -597,12 +597,16 @@ export function createLightning({ seed = 9, stormSD = () => 1000 } = {}) {
     state,
 
     /** Advance to time t (s) of the journey; dt is the frame length. */
-    update(view, t, dt) {
+    // w: the world's own clock (s), which keeps real time when the journey's runs faster (main.js's
+    // throttle): flashes last and come as often as they would; the scripted ones are still due at
+    // their places on the path, by the journey's clock t.
+    update(view, t, dt, w = t) {
       placeAt(view);
       abyss = (view.alien ?? 0) > 0.5;
       // The strike happens when it is due, whatever else is lit.
       if (t >= STRIKE.t - LEAD && t < STRIKE.t + 0.5 && (!flash || flash.kind !== "strike")) {
         flash = createStrike(view);
+        flash.start = w + (STRIKE.t - t);
       }
       // Strikes that light the tornado as the aircraft comes in.
       FUNNEL.strikes.forEach((s, i) => {
@@ -613,7 +617,7 @@ export function createLightning({ seed = 9, stormSD = () => 1000 } = {}) {
           flash.sources[0] = [flash.sources[0][0], STORM.base + 450, flash.sources[0][2]];
           flash.weight = [0.55, 0.25, 0.2];
           flash.depth = 220;
-          flash.start = Math.max(s.t, t + LEAD * 0.5);
+          flash.start = w + Math.max(s.t - t, LEAD * 0.5);
         }
       });
       SPIDERS.forEach((sp, i) => {
@@ -622,7 +626,7 @@ export function createLightning({ seed = 9, stormSD = () => 1000 } = {}) {
           const web = createSpider(view, sp.crawl);
           if (web) {
             flash = web;
-            flash.start = Math.max(sp.t, t + LEAD * 0.5);
+            flash.start = w + Math.max(sp.t - t, LEAD * 0.5);
           }
         }
       });
@@ -631,7 +635,7 @@ export function createLightning({ seed = 9, stormSD = () => 1000 } = {}) {
         if (!flash && !twinDone.has(j) && t >= ft - LEAD && t < ft + 2 && view.twin && view.twin.on) {
           twinDone.add(j);
           flash = createAbove(view, [view.x + view.twin.pos.x, view.alt + view.twin.pos.y, view.z + view.twin.pos.z]);
-          flash.start = Math.max(ft, t + LEAD * 0.5);
+          flash.start = w + Math.max(ft - t, LEAD * 0.5);
         }
       });
       // The flashes that show the creature (moments.js).
@@ -641,11 +645,11 @@ export function createLightning({ seed = 9, stormSD = () => 1000 } = {}) {
           if (!flash && !creatureDone.has(key) && t >= ft - LEAD && t < ft + 2 && view.creature && view.creature.world) {
             creatureDone.add(key);
             flash = createBehind(view, view.creature.world, !!c.under);
-            flash.start = Math.max(ft, t + LEAD * 0.5);
+            flash.start = w + Math.max(ft - t, LEAD * 0.5);
           }
         })
       );
-      if (!flash && t >= nextFlash - LEAD) {
+      if (!flash && w >= nextFlash - LEAD) {
         // In the abyss, in its decks (under the second storm, half of them still in the storm).
         if (abyss && (stormSD(view.x, view.alt + 900, view.z) < 0 || rand() < 0.5)) {
           flash = createDeep(view);
@@ -655,23 +659,23 @@ export function createLightning({ seed = 9, stormSD = () => 1000 } = {}) {
           const kind = rand() < (inside ? 0.3 : 0.4) ? "cg" : "ic";
           flash = createFlash(view, kind, inside && rand() < 0.75);
         }
-        flash.start = Math.max(nextFlash, t + LEAD * 0.5);
+        flash.start = Math.max(nextFlash, w + LEAD * 0.5);
       }
-      if (flash && t - flash.start > flash.duration) {
+      if (flash && w - flash.start > flash.duration) {
         flash = null;
-        nextFlash = t + (0.4 + rand() * 2.2) / Math.max(flashRate(view), 0.02);
+        nextFlash = w + (0.4 + rand() * 2.2) / Math.max(flashRate(view), 0.02);
       }
-      if (!flick && t >= nextFlick - LEAD) {
+      if (!flick && w >= nextFlick - LEAD) {
         flick = createFlick(view);
-        flick.start = Math.max(nextFlick, t + LEAD * 0.5);
+        flick.start = Math.max(nextFlick, w + LEAD * 0.5);
       }
-      if (flick && t - flick.start > flick.duration) {
+      if (flick && w - flick.start > flick.duration) {
         flick = null;
-        nextFlick = t + LEAD + range(0, 0.3);
+        nextFlick = w + LEAD + range(0, 0.3);
       }
-      writeFlash(flash ? framePower(flash.strokes, t - flash.start, dt) + (flash.kind === "spider" ? crawlLight(t - flash.start, flash.crawl) : 0) : 0);
-      if (flash) state.flash.age = t - flash.start;
-      writeFlick(flick ? framePower(flick.strokes, t - flick.start, dt) : 0);
+      writeFlash(flash ? framePower(flash.strokes, w - flash.start, dt) + (flash.kind === "spider" ? crawlLight(w - flash.start, flash.crawl) : 0) : 0);
+      if (flash) state.flash.age = w - flash.start;
+      writeFlick(flick ? framePower(flick.strokes, w - flick.start, dt) : 0);
       state.glow = glowAt(view, t);
       const swell = abyss && flick ? Math.min(state.flick.power / 14, 2.5) : 0;
       state.deep += (swell - state.deep) * (1 - Math.exp(-dt / (swell > state.deep ? 0.06 : 1.4)));

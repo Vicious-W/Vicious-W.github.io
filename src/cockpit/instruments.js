@@ -165,7 +165,7 @@ export function createInstruments({ stormSD = () => -1500 } = {}) {
     g.fillRect(-4, -4, 8, 8);
     // Tapes: speed on the left, altitude on the right, their marks sliding past a pointer.
     g.lineCap = "butt";
-    for (const [tx, tw, value, step] of [[-168, 40, 68 + 2 * Math.sin(t * 0.7), 2], [128, 44, alt, 60]]) {
+    for (const [tx, tw, value, step] of [[-168, 40, 68 * (view.speedFactor ?? 1) + 2 * Math.sin(t * 0.7), 2], [128, 44, alt, 60]]) {
       g.fillStyle = "rgba(4, 8, 14, 0.62)";
       g.fillRect(tx, -118, tw, 236);
       g.strokeStyle = "#cfd8e0";

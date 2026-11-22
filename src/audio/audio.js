@@ -473,6 +473,10 @@ export function createAudio({ solo = null } = {}) {
 
   let offset = 0; // audio time minus journey time
   const toAudio = t => t + offset;
+  // (The flashes are on the world's own clock, main.js's worldTime: it keeps real time when the
+  // journey's runs faster.)
+  let offsetW = 0;
+  const toAudioW = w => w + offsetW;
   let gustsUntil = -Infinity;
   let lastFlash = -1;
   let lastFlick = -1;
@@ -512,7 +516,7 @@ export function createAudio({ solo = null } = {}) {
         if (!out.channels) return;
         const buffer = ctx.createBuffer(4, out.channels[0].length, THUNDER_RATE);
         out.channels.forEach((d, c) => buffer.copyToChannel(d, c));
-        const at = toAudio(event.start + out.delay);
+        const at = toAudioW(event.start + out.delay);
         const near = out.delay * 343;
         if (window.__audioLog) {
           let peak = 0;
@@ -571,6 +575,7 @@ export function createAudio({ solo = null } = {}) {
       if (!started) return;
       const now = ctx.currentTime;
       offset = now - view.time;
+      offsetW = now - (view.worldTime ?? view.time);
       const cabinLevels = view.cabin;
 
       if (ready) {
@@ -587,12 +592,14 @@ export function createAudio({ solo = null } = {}) {
       lastWalk = now;
       for (const key in walks) walks[key] = wander(walks[key], dt, WANDER[key]);
       const turb = cabinLevels.turb;
-      windLevel.gain.setTargetAtTime(MIX.wind * (0.85 + 0.25 * turb + 0.15 * cabinLevels.storm) * (1 + 0.3 * walks.level), now, 0.3);
+      // (Faster, louder: the stick, main.js.)
+      const fast = view.speedFactor ?? 1;
+      windLevel.gain.setTargetAtTime(MIX.wind * (0.85 + 0.25 * turb + 0.15 * cabinLevels.storm) * (1 + 0.3 * walks.level) * Math.pow(fast, 0.45), now, 0.3);
       parts[0].gain.gain.setTargetAtTime(1 - 0.2 * walks.tilt, now, 0.5);
       parts[2].gain.gain.setTargetAtTime(1 + 0.4 * walks.tilt, now, 0.5);
       for (const p of parts) p.depth.gain.setTargetAtTime(p.calm + (p.rough - p.calm) * turb, now, 0.5);
       buffet.gain.setTargetAtTime(0.6 * Math.pow(turb, 1.5), now, 0.3);
-      rpm.offset.setTargetAtTime(0.012 * walks.rpm, now, 0.8);
+      rpm.offset.setTargetAtTime(0.012 * walks.rpm + 0.07 * Math.log2(Math.max(fast, 0.5)), now, 0.8);
 
       // The fan and the engine behind the cabin, to the side the head has turned from.
       const q = view.qAircraft;
@@ -714,7 +721,7 @@ export function createAudio({ solo = null } = {}) {
         // (The strike is mostly its bang, in the cabin; its channel rolls on outside, quieter.)
         thunder(f.event, f.event.kind, view, { ic: 0.6, strike: 0.15 }[f.event.kind] ?? 1);
         // The radio hears it at once.
-        radio.sferic(Math.max(toAudio(f.event.start ?? view.time), now), f.event.strength ?? 1);
+        radio.sferic(Math.max(toAudioW(f.event.start ?? view.worldTime ?? view.time), now), f.event.strength ?? 1);
       }
       const k = lit && lit.flick;
       if (k && k.event && k.event.id !== lastFlick) {

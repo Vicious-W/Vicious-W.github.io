@@ -110,6 +110,28 @@ function start() {
   });
   const searchAt = new THREE.Vector3();
 
+  // The stick: how fast the aircraft flies, as a share of its cruise (0.5..10), with the wheel,
+  // W and S or the arrows; it gathers speed and slows gently. (Capture aid: speed=.) The
+  // journey's clock runs that much faster; the world's own (lightning, the turn of the decks'
+  // winds is the journey's) keeps real time.
+  const throttle = { target: Math.min(Math.max(num("speed", 1), 0.5), 10), now: 1 };
+  throttle.now = throttle.target;
+  const throttleBy = k => (throttle.target = Math.min(Math.max(throttle.target * k, 0.5), 10));
+  if (night) window.addEventListener("keydown", event => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.code === "KeyW" || event.code === "ArrowUp") throttleBy(1.25);
+    if (event.code === "KeyS" || event.code === "ArrowDown") throttleBy(0.8);
+  });
+  if (night) window.addEventListener(
+    "wheel",
+    event => {
+      if (event.ctrlKey) return;
+      event.preventDefault();
+      throttleBy(Math.pow(1.25, -Math.sign(event.deltaY)));
+    },
+    { passive: false }
+  );
+
   // Drag to look around, like turning your head.
   let drag = null;
   canvas.addEventListener("pointerdown", event => {
@@ -251,6 +273,7 @@ function start() {
   bolts?.compile().catch(() => {});
   const trafficPoints = night ? createLampPoints(renderer) : null;
   let flashControl = null;
+  let worldTime = night ? flight.state.time : 0;
   let last = performance.now();
   let revealed = false;
 
@@ -258,8 +281,14 @@ function start() {
     const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
     last = now;
     const step = still ? (motion ? 1 / 60 : 0) : dt;
-    if (step > 0) flight.update(step);
+    // (Easing in log: doubling the speed takes as long at any speed.)
+    throttle.now *= Math.pow(throttle.target / throttle.now, Math.min(1, step * 0.8));
+    if (step > 0) flight.update(step * (night ? throttle.now : 1));
+    worldTime += step;
     const view = flight.view(window.innerWidth / window.innerHeight);
+    view.speedFactor = throttle.now;
+    view.worldTime = worldTime;
+    if (view.velocity && throttle.now !== 1) for (let c = 0; c < 3; c++) view.velocity[c] *= throttle.now;
     let lit = null;
     if (lightning) {
       // Capture aids: "flash=ic|near|cg&ft=ms" holds one flash, ft milliseconds after its first
@@ -268,7 +297,7 @@ function start() {
         const held = still && (params.has("flash") || params.has("flick"));
         flashControl = held ? lightning.force(view, params.get("flash"), num("ft", 15), params.get("flick") === "1") : lightning;
       }
-      lit = flashControl.update(view, flight.state.time, step || 1 / 60);
+      lit = flashControl.update(view, flight.state.time, step || 1 / 60, worldTime);
       view.flash = lit.flash;
       view.flick = lit.flick;
       view.stormGlow = lit.glow;
