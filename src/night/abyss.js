@@ -59,3 +59,57 @@ export function deepLight(y, swell = 0, out = [0, 0, 0]) {
   for (let c = 0; c < 3; c++) out[c] = DEEP.color[c] * k;
   return out;
 }
+
+/**
+ * Fog between the decks (storm.glsl's abyssFog, the same sums): banks a few kilometres across,
+ * drifting with the wind, from just above the lower deck to just under the upper one; and banks
+ * laid on the path for the moments that want one (journey.js's fogBanks, moments.js FOG_BANKS).
+ * Density in the clouds' units (uDensityScale 0.19/m: 0.05 is about 300 m to see through).
+ */
+export const FOG = Object.freeze({ cell: 2600, cell2: 1100, wind: 9, density: 0.05, from: 0.6, to: 0.78, low: [150, 700], high: [2500, 3200] });
+
+/** A hash of a grid cell, 0..1 (storm.glsl's fogHash: the same bits). */
+function fogHash(cx, cz) {
+  let h = (Math.imul(cx | 0, 0x9e3779b1) ^ Math.imul(cz | 0, 0x85ebca77)) >>> 0;
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x2c1b3c6d) >>> 0;
+  h ^= h >>> 12;
+  h = Math.imul(h, 0x297a2d39) >>> 0;
+  h ^= h >>> 15;
+  return (h >>> 0) / 4294967296;
+}
+
+function fogNoise(x, z) {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = fogHash(ix, iz);
+  const b = fogHash(ix + 1, iz);
+  const c = fogHash(ix, iz + 1);
+  const d = fogHash(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
+
+const smooth = (a, b, x) => {
+  const t = Math.min(Math.max((x - a) / (b - a), 0), 1);
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * The fog's density at world (x, alt, z) at journey time t; banks: [x, z, radius, density] each;
+ * drifting: how much of the drifting banks there is (moments.js's fogQuiet).
+ */
+export function fogAt(x, alt, z, t, banks = [], drifting = 1) {
+  const k = smooth(FOG.low[0], FOG.low[1], alt) * (1 - smooth(FOG.high[0], FOG.high[1], alt));
+  if (k <= 0) return 0;
+  const fx = x - FOG.wind * t;
+  const f = 0.65 * fogNoise(fx / FOG.cell, z / FOG.cell) + 0.35 * fogNoise(fx / FOG.cell2 + 17.3, z / FOG.cell2 + 5.1);
+  let d = FOG.density * drifting * smooth(FOG.from, FOG.to, f);
+  for (const [bx, bz, r, density] of banks) {
+    if (r > 0) d = Math.max(d, density * (1 - smooth(0.55, 1, Math.hypot(x - bx, z - bz) / r)));
+  }
+  return d * k;
+}

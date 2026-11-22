@@ -16,6 +16,9 @@ uniform sampler2D uOutside;
 uniform sampler2D uCockpit;
 uniform sampler2D uTwin;      // the twin (moments.js) as seen from here: premultiplied, scene units
 uniform float uTwinOn;
+uniform float uTwinDist;     // how far it is (m)
+uniform float uTwinFar;      // what of it the fog beyond the mist pass's reach lets through
+uniform float uMistReach;    // how far the mist pass reaches (m)
 uniform sampler2D uMist;      // the mist around the aircraft (see mist.frag): light, and what shows through
 uniform float uMistOn;
 uniform int uShow;            // debugging: 1 the mist alone, 2 the outside without the mist
@@ -300,6 +303,21 @@ vec3 outsideAt(vec2 uv) {
   return c;
 }
 
+// The outside through the mist close by, with the twin in that mist: the mist pass draws its
+// reach as one veil, and the twin, inside it, is hidden only by the part in front of it, taken
+// as an even share of the whole (in thick fog it showed not at all, the whole veil over it).
+vec3 throughMist(vec2 uv, vec4 mist) {
+  vec3 c = mist.rgb + mist.a * texture(uOutside, uv).rgb;
+  if (uTwinOn > 0.5) {
+    // (Its lamps too: light in the layer where it has no cover.)
+    vec4 tw = texture(uTwin, uv);
+    float front = exp(log(max(mist.a, 1e-4)) * clamp(uTwinDist / uMistReach, 0.0, 1.0));
+    vec3 lFront = mist.rgb * (1.0 - front) / max(1.0 - mist.a, 1e-4);
+    c = c * (1.0 - tw.a) + tw.a * lFront + front * uTwinFar * tw.rgb * uExposure;
+  }
+  return c;
+}
+
 void main() {
   vec2 ndc = vUv * 2.0 - 1.0;
   vec3 dir = normalize(uHeadForward + ndc.x * uTanHalf.x * uHeadRight + ndc.y * uTanHalf.y * uHeadUp);
@@ -327,11 +345,10 @@ void main() {
       // Each run of water is a small lens: the view behind it is shifted, and its steep rims
       // reflect the dark cabin rather than let the outside through.
       vec2 shift = 0.15 * slope / (2.0 * uTanHalf);
-      col = outsideAt(vUv - shift);
       if (uMistOn > 0.5) mist = texture(uMist, vUv - shift);
-      col = (mist.rgb + mist.a * col) * (1.0 - 0.1 * smoothstep(0.5, 1.6, steep));
+      col = throughMist(vUv - shift, mist) * (1.0 - 0.1 * smoothstep(0.5, 1.6, steep));
     } else {
-      col = mist.rgb + mist.a * col;
+      col = throughMist(vUv, mist);
     }
     // The night as the eye sees it: hardly any colour, only a cool tint (the blue of a film's
     // night, laid over everything, turned the whole picture into a murky navy). The discharges

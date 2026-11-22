@@ -358,6 +358,57 @@ float deckShape(vec3 p, float alt, float lodB) {
   return deckShapeOf(p, alt, lodB, false);
 }
 
+#ifdef ABYSS
+// Fog between the decks (abyss.js's fogAt, the same sums): banks a few kilometres across,
+// drifting with the wind, from just above the lower deck to just under the upper one; and banks
+// laid on the path for the moments that want one (uFogBank: world x, z, radius, density).
+uniform vec4 uFogBank[3];
+uniform float uFogDrift; // how much of the drifting banks there is (moments.js's fogQuiet)
+
+float fogHash(ivec2 c) {
+  uint h = (uint(c.x) * 0x9E3779B1u) ^ (uint(c.y) * 0x85EBCA77u);
+  h ^= h >> 15u;
+  h *= 0x2C1B3C6Du;
+  h ^= h >> 12u;
+  h *= 0x297A2D39u;
+  h ^= h >> 15u;
+  return float(h) * (1.0 / 4294967296.0);
+}
+
+float fogNoise(vec2 q) {
+  vec2 i = floor(q);
+  vec2 f = q - i;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  ivec2 c = ivec2(i);
+  float a = fogHash(c);
+  float b = fogHash(c + ivec2(1, 0));
+  float d = fogHash(c + ivec2(0, 1));
+  float e = fogHash(c + ivec2(1, 1));
+  return mix(mix(a, b, u.x), mix(d, e, u.x), u.y);
+}
+
+// How much of the deep's light reaches into the fog at alt, where it is d dense: what comes up
+// from under it has crossed the fog below (spread by it, not lost: a tenth of its depth), so deep
+// in a dense bank it is gloom, lamps and flashes all the light there is.
+float fogShade(float d, float alt) {
+  return exp(-0.1 * d * uDensityScale * max(alt - FOG_LOW.x, 0.0));
+}
+
+// Its density at p (in the clouds' units), alt being p's altitude.
+float abyssFog(vec3 p, float alt) {
+  float k = smoothstep(FOG_LOW.x, FOG_LOW.y, alt) * (1.0 - smoothstep(FOG_HIGH.x, FOG_HIGH.y, alt));
+  if (k <= 0.0) return 0.0;
+  vec2 w = worldXZ(p);
+  float fx = w.x - FOG_WIND * uAbyssTime;
+  float f = 0.65 * fogNoise(vec2(fx, w.y) / FOG_CELL) + 0.35 * fogNoise(vec2(fx, w.y) / FOG_CELL2 + vec2(17.3, 5.1));
+  float d = FOG_DENSITY * uFogDrift * smoothstep(FOG_EDGE.x, FOG_EDGE.y, f);
+  for (int i = 0; i < 3; i++) {
+    if (uFogBank[i].z > 0.0) d = max(d, uFogBank[i].w * (1.0 - smoothstep(0.55, 1.0, length(w - uFogBank[i].xy) / uFogBank[i].z)));
+  }
+  return d * k;
+}
+#endif
+
 // The decks for the light marches: their holes from the coarser noise alone, without the
 // vortices' eyes (light does not need their detail; the march takes several of these a sample).
 float deckShapeLight(vec3 p, float alt, float lodB) {

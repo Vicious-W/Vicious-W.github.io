@@ -1,10 +1,10 @@
 import * as THREE from "three";
 import { mulberry32 } from "../sky/cumulus.js";
-import { coronaAround, CREATURE, FUNNEL, ORB, orbAt, SPRITES, STORM_CENTRE, spritePower, TRAFFIC, trafficLamps, TWIN, twinAt } from "./moments.js";
+import { coronaAround, CREATURE, FOG_BANKS, fogQuiet, FUNNEL, ORB, orbAt, SPRITES, STORM_CENTRE, spritePower, TRAFFIC, trafficLamps, TWIN, twinAt } from "./moments.js";
 import { BEACONS, BEACON_COLOR, BEACON_POWER, beaconPulse, NAV, NAV_COLORS, NAV_POWER } from "../cockpit/lamps.js";
 // (Read only when the journey runs: storm.js imports this module too.)
 import { SECOND_CENTRE, STORM } from "./storm.js";
-import { eyeDistance } from "./abyss.js";
+import { eyeDistance, fogAt } from "./abyss.js";
 
 /**
  * The night journey: the aircraft flies itself along a fixed path through the thunderstorm.
@@ -313,6 +313,11 @@ export function createJourney(options = {}) {
     // it is in the world (for the flashes behind it; null when there is no sighting), its size
     // (0: not there), heading (rad, of its length in world x, z) and the phase of its ripples.
     creature: { on: false, pos: new THREE.Vector3(), world: null, size: 0, heading: 0, phase: 0 },
+    // The abyss's fog (abyss.js): the banks laid on the path (world x, z, radius, density), and
+    // how dense it is at the aircraft.
+    fogBanks: [],
+    fogDrift: 1,
+    fogHere: 0,
     // The twin (moments.js): where it is relative to the eye (world axes, m; its attitude is
     // this aircraft's), and how lit it is (0..1). Its lamps go in traffic (kind "twin").
     twin: { on: false, pos: new THREE.Vector3(), lit: 0 },
@@ -325,6 +330,15 @@ export function createJourney(options = {}) {
     }
   };
   const order = bodies.map((b, i) => i);
+  // The fog banks laid on the path, in the world.
+  view.fogBanks = FOG_BANKS.map(b => {
+    const s = b.t * SPEED;
+    const p = path.position(s);
+    const a = path.position(s + 120);
+    const q = path.position(s - 120);
+    const h = Math.atan2(a[0] - q[0], -(a[2] - q[2]));
+    return [p[0] + Math.sin(h) * b.along + Math.cos(h) * b.side, p[2] - Math.cos(h) * b.along + Math.sin(h) * b.side, b.radius, b.density];
+  });
   // How high above the aircraft the orb goes into the base's cloud (see orbAt), once known.
   let orbCeiling = null;
   // The creature's place in the world for its current sighting.
@@ -759,6 +773,8 @@ export function createJourney(options = {}) {
         const m2 = second();
         view.alien = smooth(t * SPEED, m2.wall + 0.3 * (m2.base - m2.wall), m2.base - 400);
       }
+      view.fogDrift = fogQuiet(t);
+      view.fogHere = view.alien > 0 ? view.alien * fogAt(state.x, state.alt, state.z, t, view.fogBanks, view.fogDrift) : 0;
       view.sprite.power = 0;
       for (const sp of SPRITES) {
         const k = spritePower(t - sp.t);

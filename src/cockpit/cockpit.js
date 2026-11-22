@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { createPass } from "../sky/fullscreen.js";
-import { createRibbons } from "../night/bolts.js";
+import { createLampPoints, createRibbons } from "../night/bolts.js";
 import { createInstruments } from "./instruments.js";
 import { createStreamers } from "./streamers.js";
 import { WING, BEACONS, NAV, BEACON_COLOR, NAV_COLORS, BEACON_POWER, NAV_POWER, beaconPulse } from "./lamps.js";
@@ -433,6 +433,7 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
   twinGroup.add(bubble);
   const twinCamera = new THREE.PerspectiveCamera(60, 1, 0.3, 8000);
   let twinLayer = null;
+  const twinPoints = createLampPoints(renderer);
   // Its shaders are compiled now, in the background, then drawn once into a layer like its own
   // (the driver finishes a shader at its first draw): not when it first shows, which would stall
   // the frames it comes in. (Bound to such a layer, they are the same programs.)
@@ -495,6 +496,9 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
       uCockpit: { value: null },
       uTwin: { value: null },
       uTwinOn: { value: 0 },
+      uTwinDist: { value: 0 },
+      uTwinFar: { value: 1 },
+      uMistReach: { value: 240 },
       uMist: { value: null },
       uMistOn: { value: 0 },
       uShow: { value: show },
@@ -723,6 +727,8 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
         renderer.setClearColor(0x000000, 0);
         renderer.clear(true, true, false);
         renderer.render(twinScene, twinCamera);
+        // Its lamps, seen directly, with it (glass.frag hides them in the mist as it hides the twin).
+        twinPoints.render(view, view.traffic, null, width, height, twinLayer, 6, Math.min(1, (view.fogHere ?? 0) / 0.05));
       }
 
       // The layer: streamers first (they are on the glass, behind everything in the cabin),
@@ -762,6 +768,10 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
       g.uCockpit.value = layer.texture;
       g.uTwin.value = twinOn ? twinLayer.texture : null;
       g.uTwinOn.value = twinOn ? 1 : 0;
+      g.uTwinDist.value = twinOn ? tw.pos.length() : 0;
+      g.uMistReach.value = view.near || 240;
+      // (The fog past the mist pass's reach, as dense as here: uDensityScale 0.19/m.)
+      g.uTwinFar.value = twinOn ? Math.exp(-(view.fogHere ?? 0) * 0.19 * Math.max(tw.pos.length() - g.uMistReach.value, 0)) : 1;
       g.uMist.value = mist;
       g.uMistOn.value = mist ? 1 : 0;
       g.uHeadRight.value.copy(headRight);

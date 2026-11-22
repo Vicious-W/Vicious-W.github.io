@@ -72,6 +72,7 @@ uniform vec3 uColor;
 uniform float uCoreScale;
 uniform float uOcclude; // 1: hide what lies behind the clouds
 uniform float uPoint;
+uniform float uFog;
 uniform float uPixels;
 in float vAcross;
 in float vAlong;
@@ -96,6 +97,8 @@ void main() {
   // before the edge of its square).
   if (uPoint > 0.5) {
     halo += exp(-x / 9.0) * 0.06 + exp(-x / 28.0) * 0.012;
+    // In fog, the light it sends on all around: a wide, soft ball.
+    halo += uFog * exp(-x / 70.0) * 0.03;
     float edge = max(1.0 - length(vec2(vAcross, vAlong)) / uPixels, 0.0);
     halo *= edge * edge;
   }
@@ -145,6 +148,7 @@ export function createRibbons(renderer, maxSegments = 1200) {
       uTanHalf: { value: new THREE.Vector2(1, 1) },
       uScreen: { value: new THREE.Vector2(1, 1) },
       uPixels: { value: 12 },
+      uFog: { value: 0 },
       uNear: { value: 5 },
       uPoint: { value: 0 },
       uCoreScale: { value: 1 },
@@ -198,7 +202,7 @@ export function createRibbons(renderer, maxSegments = 1200) {
      * segments; pixels: half-width of the ribbon on screen; occlusion: the cloud image
      * (textures[0] rgb + visibility, [1] depth) to hide what lies behind clouds, or null.
      */
-    render({ eye, right, up, forward, tanHalf, width, height, power, color, pixels, coreScale, near, occlusion = null, points = false }, target = null) {
+    render({ eye, right, up, forward, tanHalf, width, height, power, color, pixels, coreScale, near, occlusion = null, points = false, fog = 0 }, target = null) {
       const u = material.uniforms;
       u.uPoint.value = points ? 1 : 0;
       u.uCam.value.copy(eye);
@@ -209,6 +213,7 @@ export function createRibbons(renderer, maxSegments = 1200) {
       u.uScreen.value.set(width, height);
       u.uCoreScale.value = coreScale;
       u.uPixels.value = pixels;
+      u.uFog.value = fog;
       u.uNear.value = near;
       u.uOcclude.value = occlusion ? 1 : 0;
       u.uScene.value = occlusion ? occlusion.textures[0] : null;
@@ -233,7 +238,8 @@ export function createLampPoints(renderer, count = 4) {
   const points = Array.from({ length: count }, () => createRibbons(renderer, 1));
   const eye = new THREE.Vector3();
   return {
-    render(view, lamps, sceneTarget, width, height, target = null, gain = 1) {
+    /** fog: 0..1, how thick the fog is around them (their glow spreads in it). */
+    render(view, lamps, sceneTarget, width, height, target = null, gain = 1, fog = 0) {
       const coreScale = Math.max(height / 1080, 0.5);
       eye.set(view.x, view.alt, view.z);
       lamps.pos.forEach((p, i) => {
@@ -254,11 +260,12 @@ export function createLampPoints(renderer, count = 4) {
             height,
             power: (gain * 10000 * intensity) / d2,
             color: [l.x / intensity, l.y / intensity, l.z / intensity],
-            pixels: 70 * coreScale,
+            pixels: (70 + 230 * fog) * coreScale,
             coreScale,
             near: 1,
             occlusion: sceneTarget,
-            points: true
+            points: true,
+            fog
           },
           target
         );

@@ -246,6 +246,27 @@ function onwardSightings() {
 export const TWIN = Object.freeze({ t: 1503, near: 1527, dark: 1556, gone: 1566, flashes: [1533.4, 1540.9, 1548.6] });
 
 /**
+ * Fog banks laid on the path for the moments that want one (abyss.js's FOG; journey.js puts them
+ * in the world): around where the aircraft is at time t (along: m ahead of it, side: m to its
+ * right), how far (m) and how dense. The twin comes and goes in the first as a ghost ship does in
+ * fog at sea: its lamps first, haloes in the murk, then its shape, never quite clear.
+ */
+export const FOG_BANKS = Object.freeze([
+  { t: 1532, along: 0, side: 0, radius: 3600, density: 0.13 }
+]);
+
+/** Where the drifting fog would hide a moment, it holds off: how much of it there is (0..1). */
+export const FOG_QUIET = Object.freeze([[1185, 1268]]);
+export function fogQuiet(t) {
+  let k = 1;
+  for (const [a, b] of FOG_QUIET) {
+    const inside = Math.min(Math.min(Math.max((t - a + 15) / 15, 0), 1), Math.min(Math.max((b + 15 - t) / 15, 0), 1));
+    k = Math.min(k, 1 - inside * inside * (3 - 2 * inside));
+  }
+  return k;
+}
+
+/**
  * The twin at journey time t: where it is relative to the aircraft (m: x to the right, y up, z
  * back, in the path's level frame), how lit its lamps and screens are (0..1), or null.
  */
@@ -254,8 +275,10 @@ export function twinAt(t) {
   // Abreast, to the right and a little below: looking into its glass from the side.
   const close = [11 + 0.6 * Math.sin(t * 0.21), -2 + 0.4 * Math.sin(t * 0.33 + 1), 0.5 + 1.0 * Math.sin(t * 0.13 + 2)];
   if (t < TWIN.near) {
+    // Out of the fog ahead and to the right, creeping in: its lamps first, haloes in the murk
+    // (FOG_BANKS), then its shape.
     const u = ease((t - TWIN.t) / (TWIN.near - TWIN.t));
-    const from = [700, 120, -2600];
+    const from = [150, 25, -420];
     return { at: from.map((v, i) => v + (close[i] - v) * u), lit: 1 };
   }
   if (t < TWIN.dark) return { at: close, lit: 1 };

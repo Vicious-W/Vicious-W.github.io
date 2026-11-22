@@ -16,7 +16,7 @@ import mistSrc from "../shaders/mist.frag?raw";
 import mistTemporalSrc from "../shaders/misttemporal.frag?raw";
 import funnelSrc from "../shaders/funnel.frag?raw";
 import orbSrc from "../shaders/orb.frag?raw";
-import { DECKS, DECK_MARCHED_LOW, DEEP, deepLight, SWIRLS } from "../night/abyss.js";
+import { DECKS, DECK_MARCHED_LOW, DEEP, deepLight, FOG, SWIRLS } from "../night/abyss.js";
 
 // An empty 1x1x1 volume, for a storm not baked yet.
 function placeholder3D() {
@@ -341,7 +341,15 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
           STORM_SIZE: `vec3(${night.size.map(glslFloat).join(", ")})`,
           STORM_MIN: `vec2(${night.min.map(glslFloat).join(", ")})`,
           STORM_CALM: `vec4(${night.calm.map(glslFloat).join(", ")})`,
-          STORM_RANGE: glslFloat(night.range)
+          STORM_RANGE: glslFloat(night.range),
+          // The abyss's fog banks (abyss.js FOG, storm.glsl's abyssFog).
+          FOG_CELL: glslFloat(FOG.cell),
+          FOG_CELL2: glslFloat(FOG.cell2),
+          FOG_WIND: glslFloat(FOG.wind),
+          FOG_DENSITY: glslFloat(FOG.density),
+          FOG_EDGE: `vec2(${glslFloat(FOG.from)}, ${glslFloat(FOG.to)})`,
+          FOG_LOW: `vec2(${FOG.low.map(glslFloat).join(", ")})`,
+          FOG_HIGH: `vec2(${FOG.high.map(glslFloat).join(", ")})`
         }
       : {})
   };
@@ -395,6 +403,9 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
             uAbyssHaze: { value: new THREE.Vector3() },
             // The journey's time, for the decks' winds (storm.glsl).
             uAbyssTime: { value: 0 },
+            // Fog banks laid on the path (storm.glsl's abyssFog): world x, z, radius, density.
+            uFogBank: { value: [0, 1, 2].map(() => new THREE.Vector4()) },
+            uFogDrift: { value: 1 },
             // The creature (clouds.frag, moments.js).
             uCreature: { value: new THREE.Vector4() },
             uCreatureTurn: { value: new THREE.Vector2(1, 0) },
@@ -504,6 +515,9 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
           uAlien: cu0.uAlien,
           uAbyssGlow: cu0.uAbyssGlow,
           uAbyssTime: cu0.uAbyssTime,
+          uFogBank: cu0.uFogBank,
+          uFogDrift: cu0.uFogDrift,
+          uAbyssHaze: cu0.uAbyssHaze,
           DECK: cu0.DECK,
           SWIRL: cu0.SWIRL,
           uMistNoise: cu0.uMistNoise,
@@ -598,6 +612,9 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
           uAlien: cu0.uAlien,
           uAbyssGlow: cu0.uAbyssGlow,
           uAbyssTime: cu0.uAbyssTime,
+          uFogBank: cu0.uFogBank,
+          uFogDrift: cu0.uFogDrift,
+          uAbyssHaze: cu0.uAbyssHaze,
           DECK: cu0.DECK,
           SWIRL: cu0.SWIRL,
           uMistNoise: cu0.uMistNoise,
@@ -857,6 +874,8 @@ export function createSky(renderer, { cloudScale = 0.5, quality = "normal", nigh
         u.uAbyssGlow.value.set(...deepLight(-Infinity, view.deepGlow ?? 0)).multiplyScalar(alien);
         u.uAbyssHaze.value.set(...deepLight(view.alt, view.deepGlow ?? 0)).multiplyScalar(DEEP.haze);
         u.uAbyssTime.value = view.time ?? 0;
+        (view.fogBanks || []).forEach((b, i) => i < 3 && u.uFogBank.value[i].set(...b));
+        u.uFogDrift.value = view.fogDrift ?? 1;
         compositePass.uniforms.uAbyssHaze.value.copy(u.uAbyssHaze.value);
         sunIlluminance.copy(moonFull).multiplyScalar(1 - alien);
         const cr = view.creature;

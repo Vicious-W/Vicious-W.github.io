@@ -87,6 +87,10 @@ const vec3 DECK_BELT = vec3(0.62, 0.44, 0.36);
 const vec3 DECK_ZONE = vec3(1.0, 0.98, 0.94);
 // How brightly the flashes show in the abyss's haze (as HAZE_GLOW in the storm's rain).
 const float ABYSS_HAZE_GLOW = 0.15;
+// The abyss's fog banks (storm.glsl's abyssFog): how bright they glow against its haze (lit by the
+// same deep), and how much of a flash's light they send on.
+const float FOG_GLOW = 1.3;
+const float FOG_FLASH = 0.35;
 #endif
 
 const float MAX_DIST = 64000.0;
@@ -666,6 +670,24 @@ void main() {
   // In the abyss the haze hides everything beyond a few dozen kilometres.
   if (uAlien > 0.5) t1 = min(t1, 1.5 * ABYSS_HAZE);
 #endif
+#ifdef ABYSS
+  // And its fog banks what lies past them: no march behind where they are thick enough to hide
+  // it (a rough look along the ray; clouds.frag draws the fog itself after the march).
+  if (uAlien > 0.5) {
+    float od = 0.0;
+    float prev = max(t0, 1.0);
+    for (int k = 1; k <= 8; k++) {
+      float sx = max(t0, 1.0) + (t1 - max(t0, 1.0)) * float(k * k) / 64.0;
+      vec3 q = vec3(0.0, uCamAlt, 0.0) + dir * (0.5 * (prev + sx));
+      od += abyssFog(q, altitudeAt(q)) * uDensityScale * (sx - prev);
+      prev = sx;
+      if (od > 5.0) {
+        t1 = min(t1, sx);
+        break;
+      }
+    }
+  }
+#endif
 
   vec3 L = vec3(0.0);
   float T = 1.0;
@@ -1069,6 +1091,42 @@ void main() {
       if (uFlickOn > 0.5) acc.y += tx * sourceFalloff(length(uFlickPos - q), 0.5);
     }
     Lf += acc * (len / 8.0 * SIGMA_A * ABYSS_HAZE_GLOW / (4.0 * PI));
+  }
+  // The fog banks between the decks, in front of the cloud and over the distance: soft, glowing
+  // with the deep's light and the flashes'. From the mist pass's reach on (it draws them close
+  // by, in full); behind the creature, the flashes' light in them is its to hide.
+  if (uAlien > 0.5) {
+    float tEnd = min(wsum > 1e-5 ? dsum / wsum : 1e9, 1.5 * ABYSS_HAZE);
+    float tBeg = max(uNearDist, 1.0);
+    if (tEnd > tBeg) {
+      vec3 fogLit = uAbyssHaze * FOG_GLOW;
+      float Tg = 1.0;
+      vec3 Lg = vec3(0.0);
+      vec2 Lgf = vec2(0.0);
+      float span = tEnd - tBeg;
+      for (int k = 0; k < 10; k++) {
+        float u0 = float(k) / 10.0;
+        float u1 = float(k + 1) / 10.0;
+        float s0 = tBeg + span * u0 * u0;
+        float s1 = tBeg + span * u1 * u1;
+        float sx = s0 + (s1 - s0) * fract(jitter + 0.37 * float(k));
+        vec3 q = vec3(0.0, uCamAlt, 0.0) + dir * sx;
+        float qAlt = altitudeAt(q);
+        float d = abyssFog(q, qAlt);
+        if (d > 0.0) {
+          float tr = exp(-d * uDensityScale * (s1 - s0));
+          float a = Tg * (1.0 - tr);
+          Lg += a * fogLit * fogShade(d, qAlt);
+          float behind = sx > cAt ? cFlash : 1.0;
+          if (uFlashOn > 0.5) Lgf.x += a * behind * flashFalloff(q) * FOG_FLASH;
+          if (uFlickOn > 0.5) Lgf.y += a * behind * sourceFalloff(length(uFlickPos - q), 0.5) * FOG_FLASH;
+          Tg *= tr;
+        }
+      }
+      radiance = radiance * Tg + Lg;
+      Lf = Lf * Tg + Lgf;
+      visibility *= Tg;
+    }
   }
 #endif
 #endif

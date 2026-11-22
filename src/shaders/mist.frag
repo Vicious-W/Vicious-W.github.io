@@ -136,6 +136,21 @@ float airMist(vec3 p, float t, vec3 turb) {
   return veil;
 }
 
+#ifdef ABYSS
+// The abyss's fog close by (storm.glsl's abyssFog), in wisps that stream past and curl in the
+// turbulence: thicker and thinner, never even. gFogShade: how much of the deep's light it has.
+float gFogShade = 1.0;
+float fogWisps(vec3 p, vec3 turb) {
+  float alt = altitudeAt(p);
+  float d = abyssFog(p, alt);
+  if (d <= 0.0) return 0.0;
+  gFogShade = fogShade(d, alt);
+  vec3 q = (p + uMistOffset + turb) * (0.35 / MIST_PERIOD) + vec3(0.21, 0.67, 0.43);
+  float n = textureLod(uMistNoise, q, 0.0).r;
+  return d * (0.35 + 1.3 * smoothstep(0.3, 0.85, n));
+}
+#endif
+
 // Optical depth of the mist over the next dozen metres from p towards l: the mist at one point
 // along the way, with the shape of the sample itself (it changes little over a few metres). It
 // is what makes a wisp bright on the side its light comes from.
@@ -159,6 +174,13 @@ void main() {
   vec3 ambTop = (skyZen * 0.55 + skyHor * 0.45) * 0.55;
   vec3 amb = ambTop * NIGHT_SKYLIGHT * mix(0.16, 1.0, uOpen.y)
            + vec3(0.0020, 0.0025, 0.0038) * (uStormGlow * (0.25 + 0.75 * uOpen.x));
+#ifdef ABYSS
+  // In the abyss, the deep's light, as its fog has it far off (clouds.frag's FOG_GLOW).
+  vec3 deepAmb = uAlien * uAbyssHaze * 1.3;
+  bool mayFog = uAlien > 0.5;
+#else
+  bool mayFog = false;
+#endif
   float cosM = dot(dir, uSunDir);
   float ph0 = cloudPhase(cosM, 1.0);
   float ph1 = cloudPhase(cosM, 0.6);
@@ -203,8 +225,12 @@ void main() {
     float d = mistDensity(p, max(t * pixelAngle, 0.02), turb, shape);
     float da = 0.0;
     if (uAirMist > 0.0) da = airMist(p, t, turb);
-    if (d + da > 0.0) {
-      float sigma = (d + da) * uDensityScale;
+    float df = 0.0;
+#ifdef ABYSS
+    if (mayFog) df = fogWisps(p, turb);
+#endif
+    if (d + da + df > 0.0) {
+      float sigma = (d + da + df) * uDensityScale;
       // The moon, past the storm between (its average shape, two taps).
       float od = 0.0;
       if (d > 0.0 && dot(moon, vec3(1.0)) > 0.0) {
@@ -214,7 +240,11 @@ void main() {
       float sun = ph0 * exp(-od) + 1.2 * (0.85 * ph1 * exp(-od * 0.25) + 0.65 * ph2 * exp(-od * 0.0625) + 0.40 * ph3 * exp(-od * 0.021));
       // The air's own mist is thin: in the dark between flashes it barely shows (lit by the sky
       // alike, it laid a grey veil over the whole picture); lightning and the lamps bring it out.
-      vec3 S = amb * ((d + 0.15 * da) / (d + da));
+      vec3 S = amb * ((d + df + 0.15 * da) / (d + da + df));
+#ifdef ABYSS
+      // (The fog's share of the deep's light as dimmed by the fog under it.)
+      S += deepAmb * ((d + 0.15 * da + df * gFogShade) / (d + da + df));
+#endif
       if (dot(moon, vec3(1.0)) > 0.0) S += moon * sun * (d > 0.0 ? exp(-localDepth(p, uSunDir, shape)) : 1.0);
       // Lightning.
       if (uFlashPower > 0.0) {
@@ -226,7 +256,9 @@ void main() {
       float sigmaBar = 0.5 * (sigma + odSum / max(t, 1.0));
       for (int k = 0; k < 8; k++) {
         if (uLamp[k].r + uLamp[k].g + uLamp[k].b <= 0.0) continue;
-        vec3 lp = uLampPos[k] - (p - origin);
+        // (From where the sample is in this frame: the shutter streaks the mist going by, not the
+        // light the lamps, which go with the eye, throw on it.)
+        vec3 lp = uLampPos[k] - dir * t;
         float d2 = dot(lp, lp);
         float dl = sqrt(d2);
         float c = dot(lp, dir) / max(dl, 1e-3); // towards the lamp vs along the view ray
@@ -242,7 +274,7 @@ void main() {
       T *= tr;
       odSum += sigma * dt;
       if (T < 0.004) break;
-    } else if (uAirMist <= 0.0 && shape < -700.0 - (span - t)) {
+    } else if (!mayFog && uAirMist <= 0.0 && shape < -700.0 - (span - t)) {
       // Nothing within reach of the rest of the march.
       break;
     }
