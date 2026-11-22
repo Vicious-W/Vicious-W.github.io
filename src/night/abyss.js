@@ -62,11 +62,12 @@ export function deepLight(y, swell = 0, out = [0, 0, 0]) {
 
 /**
  * Fog between the decks (storm.glsl's abyssFog, the same sums): banks a few kilometres across,
- * drifting with the wind, from just above the lower deck to just under the upper one; and banks
+ * drifting with the wind, lying low over the lower deck, their tops heaped up and down (the
+ * aircraft is now in them, now skimming over them); and banks
  * laid on the path for the moments that want one (journey.js's fogBanks, moments.js FOG_BANKS).
  * Density in the clouds' units (uDensityScale 0.19/m: 0.05 is about 300 m to see through).
  */
-export const FOG = Object.freeze({ cell: 2600, cell2: 1100, wind: 9, density: 0.05, from: 0.6, to: 0.78, low: [150, 700], high: [2500, 3200] });
+export const FOG = Object.freeze({ cell: 2600, cell2: 1100, wind: 9, density: 0.05, from: 0.6, to: 0.78, low: [150, 600], high: [1500, 2400] });
 
 /** A hash of a grid cell, 0..1 (storm.glsl's fogHash: the same bits). */
 function fogHash(cx, cz) {
@@ -103,13 +104,17 @@ const smooth = (a, b, x) => {
  * drifting: how much of the drifting banks there is (moments.js's fogQuiet).
  */
 export function fogAt(x, alt, z, t, banks = [], drifting = 1) {
-  const k = smooth(FOG.low[0], FOG.low[1], alt) * (1 - smooth(FOG.high[0], FOG.high[1], alt));
-  if (k <= 0) return 0;
   const fx = x - FOG.wind * t;
+  // Its top and bottom rise and fall over a kilometre or two: no flat lids.
+  const lump = fogNoise(fx / 1700 + 3.7, z / 1700 + 9.2);
+  const k = smooth(FOG.low[0], FOG.low[1], alt - 500 * lump) * (1 - smooth(FOG.high[0], FOG.high[1], alt + 1100 * (1 - lump)));
+  if (k <= 0) return 0;
   const f = 0.65 * fogNoise(fx / FOG.cell, z / FOG.cell) + 0.35 * fogNoise(fx / FOG.cell2 + 17.3, z / FOG.cell2 + 5.1);
   let d = FOG.density * drifting * smooth(FOG.from, FOG.to, f);
+  // (The banks laid on the path patchy too.)
+  const patch = 0.5 + 0.8 * fogNoise(fx / 900 + 1.3, z / 900 + 7.7);
   for (const [bx, bz, r, density] of banks) {
-    if (r > 0) d = Math.max(d, density * (1 - smooth(0.55, 1, Math.hypot(x - bx, z - bz) / r)));
+    if (r > 0) d = Math.max(d, density * patch * (1 - smooth(0.45, 1, Math.hypot(x - bx, z - bz) / r)));
   }
   return d * k;
 }

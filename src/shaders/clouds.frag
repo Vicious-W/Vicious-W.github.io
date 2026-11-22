@@ -1104,9 +1104,9 @@ void main() {
       vec3 Lg = vec3(0.0);
       vec2 Lgf = vec2(0.0);
       float span = tEnd - tBeg;
-      for (int k = 0; k < 10; k++) {
-        float u0 = float(k) / 10.0;
-        float u1 = float(k + 1) / 10.0;
+      for (int k = 0; k < 14; k++) {
+        float u0 = float(k) / 14.0;
+        float u1 = float(k + 1) / 14.0;
         float s0 = tBeg + span * u0 * u0;
         float s1 = tBeg + span * u1 * u1;
         float sx = s0 + (s1 - s0) * fract(jitter + 0.37 * float(k));

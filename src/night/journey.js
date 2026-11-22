@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { mulberry32 } from "../sky/cumulus.js";
-import { coronaAround, CREATURE, FOG_BANKS, fogQuiet, FUNNEL, ORB, orbAt, SPRITES, STORM_CENTRE, spritePower, TRAFFIC, trafficLamps, TWIN, twinAt } from "./moments.js";
+import { coronaAround, CREATURE, FOG_BANKS, fogBankAt, fogQuiet, FUNNEL, ORB, orbAt, SPRITES, STORM_CENTRE, spritePower, TRAFFIC, trafficLamps, TWIN, twinAt } from "./moments.js";
 import { BEACONS, BEACON_COLOR, BEACON_POWER, beaconPulse, NAV, NAV_COLORS, NAV_POWER } from "../cockpit/lamps.js";
 // (Read only when the journey runs: storm.js imports this module too.)
 import { SECOND_CENTRE, STORM } from "./storm.js";
@@ -198,6 +198,8 @@ function noise1(x, seed) {
 }
 
 const smooth = (x, a, b) => THREE.MathUtils.smoothstep(x, a, b);
+// The creature's passes under the aircraft (moments.js).
+const UNDER = CREATURE.filter(c => c.under);
 const bump = (s, centre, half) => {
   const x = Math.abs(s - centre) / half;
   return x >= 1 ? 0 : 0.5 + 0.5 * Math.cos(Math.PI * x);
@@ -515,9 +517,13 @@ export function createJourney(options = {}) {
     let rough = 0;
     let shower = 0;
     const abyss = Math.min(smooth(s, m2.leave, m2.leave + 3000), smooth(t, TWIN.gone + 40, TWIN.gone + 100));
+    // The creature passing under: the air it moves shakes the aircraft.
+    for (const c of UNDER) {
+      if (t > c.t && t < c.until) rough = Math.max(rough, 0.4 * Math.min(smooth(t, c.t + 2, c.t + 8), 1 - smooth(t, c.until - 6, c.until)));
+    }
     if (abyss > 0) {
       const p = path.position(s);
-      rough = abyss * (0.3 * Math.max(0, noise1(t / 75, 51)) ** 1.5 + 0.25 * (1 - smooth(eyeDistance(p[0], p[2]), 1, 3)));
+      rough = Math.max(rough, abyss * (0.3 * Math.max(0, noise1(t / 75, 51)) ** 1.5 + 0.25 * (1 - smooth(eyeDistance(p[0], p[2]), 1, 3))));
       shower = abyss * 0.45 * smooth(noise1(t / 130, 71), 0.4, 0.8) * (0.8 + 0.2 * noise1(t * 0.3, 54));
     }
     return {
@@ -753,13 +759,21 @@ export function createJourney(options = {}) {
             const h = Math.atan2(a[0] - b[0], -(a[2] - b[2]));
             creatureAt = {
               sighting: c,
+              h,
               x: p[0] + Math.sin(h) * c.along + Math.cos(h) * c.side,
               z: p[2] - Math.cos(h) * c.along + Math.sin(h) * c.side,
               heading: h - Math.PI / 2 + c.turn
             };
           }
-          cr.world = [creatureAt.x, c.alt, creatureAt.z];
-          cr.pos.set(creatureAt.x - state.x, c.alt, creatureAt.z - state.z);
+          // It glides (drift: m/s ahead and to the right, from where the path went then).
+          const [va, vs] = c.drift ?? [0, 0];
+          const ga = va * (t - c.t);
+          const gs = vs * (t - c.t);
+          const h = creatureAt.h;
+          const wx = creatureAt.x + Math.sin(h) * ga + Math.cos(h) * gs;
+          const wz = creatureAt.z - Math.cos(h) * ga + Math.sin(h) * gs;
+          cr.world = [wx, c.alt, wz];
+          cr.pos.set(wx - state.x, c.alt, wz - state.z);
           cr.size = c.size;
           cr.heading = creatureAt.heading;
           cr.phase = t * 0.35;
@@ -774,6 +788,7 @@ export function createJourney(options = {}) {
         view.alien = smooth(t * SPEED, m2.wall + 0.3 * (m2.base - m2.wall), m2.base - 400);
       }
       view.fogDrift = fogQuiet(t);
+      FOG_BANKS.forEach((b, i) => (view.fogBanks[i][3] = b.density * fogBankAt(b, t)));
       view.fogHere = view.alien > 0 ? view.alien * fogAt(state.x, state.alt, state.z, t, view.fogBanks, view.fogDrift) : 0;
       view.sprite.power = 0;
       for (const sp of SPRITES) {

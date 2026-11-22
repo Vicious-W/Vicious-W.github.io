@@ -396,14 +396,18 @@ float fogShade(float d, float alt) {
 
 // Its density at p (in the clouds' units), alt being p's altitude.
 float abyssFog(vec3 p, float alt) {
-  float k = smoothstep(FOG_LOW.x, FOG_LOW.y, alt) * (1.0 - smoothstep(FOG_HIGH.x, FOG_HIGH.y, alt));
-  if (k <= 0.0) return 0.0;
   vec2 w = worldXZ(p);
   float fx = w.x - FOG_WIND * uAbyssTime;
+  // Its top and bottom rise and fall over a kilometre or two: no flat lids.
+  float lump = fogNoise(vec2(fx, w.y) / 1700.0 + vec2(3.7, 9.2));
+  float k = smoothstep(FOG_LOW.x, FOG_LOW.y, alt - 500.0 * lump) * (1.0 - smoothstep(FOG_HIGH.x, FOG_HIGH.y, alt + 1100.0 * (1.0 - lump)));
+  if (k <= 0.0) return 0.0;
   float f = 0.65 * fogNoise(vec2(fx, w.y) / FOG_CELL) + 0.35 * fogNoise(vec2(fx, w.y) / FOG_CELL2 + vec2(17.3, 5.1));
   float d = FOG_DENSITY * uFogDrift * smoothstep(FOG_EDGE.x, FOG_EDGE.y, f);
+  // (The banks laid on the path patchy too.)
+  float patchy = 0.5 + 0.8 * fogNoise(vec2(fx, w.y) / 900.0 + vec2(1.3, 7.7));
   for (int i = 0; i < 3; i++) {
-    if (uFogBank[i].z > 0.0) d = max(d, uFogBank[i].w * (1.0 - smoothstep(0.55, 1.0, length(w - uFogBank[i].xy) / uFogBank[i].z)));
+    if (uFogBank[i].z > 0.0) d = max(d, uFogBank[i].w * patchy * (1.0 - smoothstep(0.45, 1.0, length(w - uFogBank[i].xy) / uFogBank[i].z)));
   }
   return d * k;
 }

@@ -203,11 +203,17 @@ export function radioCalls(from, to) {
  * not there); the times of the flashes behind it.
  */
 export const CREATURE = Object.freeze([
-  { t: 1452, until: 1461, along: 6400, side: -2200, alt: 150, turn: 0.6, size: 1, flashes: [1455.6, 1459.1] },
-  { t: 1461, until: 1468, along: 6400, side: -2200, alt: 150, turn: 0.6, size: 0, flashes: [1464.2] },
-  { t: 1468, until: 1478, along: 3000, side: -800, alt: 280, turn: 1.2, size: 1, flashes: [1470.9, 1474.8] },
+  // (In the fog that gathers then (FOG_BANKS), about as high as the aircraft, its tendrils hanging
+  // far below: a shadow in the murk when the flashes light the fog behind it.)
+  { t: 1452, until: 1461, along: 3600, side: -1500, alt: 1000, turn: 0.6, size: 1, flashes: [1455.6, 1459.1], drift: [4, 3] },
+  { t: 1461, until: 1468, along: 3600, side: -1500, alt: 1000, turn: 0.6, size: 0, flashes: [1464.2] },
+  { t: 1468, until: 1478, along: 1500, side: -700, alt: 1250, turn: 1.2, size: 1, flashes: [1470.9, 1474.8], drift: [6, 4] },
+  // Then under the aircraft: gliding across beneath it, a few hundred metres down, blotting out
+  // the glow of the deck below; the flashes in that deck show it whole.
+  { t: 1479, until: 1499, along: 1300, side: -600, alt: -150, turn: 1.57, size: 1.1, flashes: [1482.5, 1486.8, 1490.6, 1494.9], drift: [0, 9], under: true },
   ...onwardSightings()
 ]);
+
 
 /**
  * Beyond the planned journey (journey.js's ONWARD) it shows again and again, every few minutes,
@@ -223,11 +229,14 @@ function onwardSightings() {
   let t = 1680;
   while (t < 60000) {
     const side = (rand() < 0.5 ? -1 : 1) * (1500 + 1800 * rand());
-    const far = { t, until: t + 9, along: 5500 + 2500 * rand(), side, alt: 100 + 300 * rand(), turn: rand() * 6.28, size: 0.8 + 0.5 * rand() };
+    const far = { t, until: t + 9, along: 5500 + 2500 * rand(), side, alt: -250 + 250 * rand(), turn: rand() * 6.28, size: 0.8 + 0.5 * rand() };
     out.push({ ...far, flashes: [t + 3 + rand(), t + 6.5 + rand()].slice(0, rand() < 0.5 ? 1 : 2) });
     out.push({ ...far, t: t + 9, until: t + 16, size: 0, flashes: [t + 12 + rand()] });
     if (rand() < 0.55) {
-      out.push({ t: t + 16, until: t + 25, along: 2400 + 1200 * rand(), side: side * (0.3 + 0.3 * rand()), alt: 200 + 200 * rand(), turn: rand() * 6.28, size: far.size, flashes: [t + 18.5 + rand(), t + 22 + rand()] });
+      out.push({ t: t + 16, until: t + 25, along: 2400 + 1200 * rand(), side: side * (0.3 + 0.3 * rand()), alt: -150 + 200 * rand(), turn: rand() * 6.28, size: far.size, flashes: [t + 18.5 + rand(), t + 22 + rand()] });
+    } else if (rand() < 0.5) {
+      // Or under the aircraft, gliding across.
+      out.push({ t: t + 18, until: t + 36, along: 1200 + 400 * rand(), side: (rand() - 0.5) * 1200, alt: -150, turn: 1.57 + (rand() - 0.5) * 0.8, size: 1 + 0.2 * rand(), flashes: [t + 21.5, t + 25.5 + rand(), t + 30 + rand()], drift: [0, (rand() < 0.5 ? -1 : 1) * (6 + 6 * rand())], under: true });
     }
     t += 200 + 220 * rand();
   }
@@ -252,8 +261,22 @@ export const TWIN = Object.freeze({ t: 1503, near: 1527, dark: 1556, gone: 1566,
  * fog at sea: its lamps first, haloes in the murk, then its shape, never quite clear.
  */
 export const FOG_BANKS = Object.freeze([
-  { t: 1532, along: 0, side: 0, radius: 3600, density: 0.13 }
+  { t: 1540, along: 0, side: 0, radius: 3100, density: 0.13, from: 1496, to: 1585 },
+  // (A thin one for the creature: it is a shape in the murk, never quite there.)
+  { t: 1466, along: 0, side: -800, radius: 4200, density: 0.011, from: 1446, to: 1484 }
 ]);
+
+/**
+ * How much of bank b there is at journey time t: it gathers around the aircraft (from), and
+ * thins away (to), rather than standing out there to be seen from afar.
+ */
+export function fogBankAt(b, t) {
+  const s = (x, a, c) => {
+    const u = Math.min(Math.max((x - a) / (c - a), 0), 1);
+    return u * u * (3 - 2 * u);
+  };
+  return s(t, b.from, b.from + 9) * (1 - s(t, b.to - 14, b.to));
+}
 
 /** Where the drifting fog would hide a moment, it holds off: how much of it there is (0..1). */
 export const FOG_QUIET = Object.freeze([[1185, 1268]]);

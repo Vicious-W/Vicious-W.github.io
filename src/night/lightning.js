@@ -462,17 +462,22 @@ export function createLightning({ seed = 9, stormSD = () => 1000 } = {}) {
    * A great flash in the deck beyond what is at `at` (world), as seen from the aircraft: it
    * lights the cloud behind it far and wide (the creature, moments.js, shows against it).
    */
-  function createBehind(view, at) {
+  // under: it is under the aircraft, seen from above: the flash is in the deck right under it,
+  // spread round its middle, so that its whole outline shows against the lit cloud.
+  function createBehind(view, at, under = false) {
     const dx = at[0] - view.x;
     const dz = at[2] - view.z;
     const d = Math.hypot(dx, dz) || 1;
     const ux = dx / d;
     const uz = dz / d;
-    const cx = view.x + ux * d * 1.9;
-    const cz = view.z + uz * d * 1.9;
-    const sources = [-1, 0, 1].map(k => [cx - uz * k * 2400 + range(-300, 300), -650 + range(-150, 150), cz + ux * k * 2400 + range(-300, 300)]);
+    const cx = under ? at[0] : view.x + ux * d * 1.9;
+    const cz = under ? at[2] : view.z + uz * d * 1.9;
+    const sources = under
+      ? [0, 1, 2].map(k => [cx + Math.cos(k * 2.1 + rand()) * 1300, -720 + range(-120, 120), cz + Math.sin(k * 2.1 + rand()) * 1300])
+      : [-1, 0, 1].map(k => [cx - uz * k * 2400 + range(-300, 300), -650 + range(-150, 150), cz + ux * k * 2400 + range(-300, 300)]);
     const { strokes, duration } = makeStrokes(rand, 3 + Math.floor(rand() * 3));
-    const scale = range(50, 70);
+    // (Under it, a kilometre or two off, not ten: far less is plenty.)
+    const scale = under ? range(8, 12) : range(50, 70);
     return { id: id++, kind: "ic", start: 0, strokes, duration, sources, weight: [0.36, 0.34, 0.3], scale, strength: 1.4, bolt: null, depth: 220, color: tinted(view, COLOR_IC) };
   }
 
@@ -635,7 +640,7 @@ export function createLightning({ seed = 9, stormSD = () => 1000 } = {}) {
           const key = i * 8 + j;
           if (!flash && !creatureDone.has(key) && t >= ft - LEAD && t < ft + 2 && view.creature && view.creature.world) {
             creatureDone.add(key);
-            flash = createBehind(view, view.creature.world);
+            flash = createBehind(view, view.creature.world, !!c.under);
             flash.start = Math.max(ft, t + LEAD * 0.5);
           }
         })

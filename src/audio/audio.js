@@ -395,7 +395,8 @@ export function createAudio({ solo = null } = {}) {
   // Three harmonics of a very low voice, sliding down, through the dark air (low-passed), with a
   // slow beat in it; made each time it is heard.
   const moaned = new Set();
-  function moan(at, pan, level) {
+  // long: as it passes under the aircraft, lower and far longer, felt as much as heard.
+  function moan(at, pan, level, long = false) {
     const out = new GainNode(ctx, { gain: 0 });
     const air = new BiquadFilterNode(ctx, { type: "lowpass", frequency: 190, Q: 0.8 });
     const beat = new OscillatorNode(ctx, { frequency: 1.1 + 0.4 * rand() });
@@ -403,21 +404,23 @@ export function createAudio({ solo = null } = {}) {
     const swell = new GainNode(ctx, { gain: 0.65 });
     beat.connect(depth).connect(swell.gain);
     air.connect(swell).connect(out).connect(new StereoPannerNode(ctx, { pan })).connect(new GainNode(ctx, { gain: only("thunder") })).connect(canopy);
-    const f0 = 29 + 6 * rand();
+    const f0 = long ? 21 + 4 * rand() : 29 + 6 * rand();
+    const slide = long ? 13 : 6.5;
     const voices = [1, 1.5, 2.02].map((k, i) => {
       const o = new OscillatorNode(ctx, { type: "sawtooth", frequency: f0 * k });
       o.frequency.setValueAtTime(f0 * k, at);
-      o.frequency.exponentialRampToValueAtTime(f0 * k * 0.82, at + 6.5);
+      o.frequency.exponentialRampToValueAtTime(f0 * k * (long ? 0.74 : 0.82), at + slide);
       o.connect(new GainNode(ctx, { gain: [1, 0.45, 0.25][i] })).connect(air);
       return o;
     });
+    const rise = long ? 3.5 : 1.8;
     out.gain.setValueAtTime(0, at);
-    out.gain.linearRampToValueAtTime(level, at + 1.8);
-    out.gain.setTargetAtTime(level * 0.8, at + 1.8, 1.5);
-    out.gain.setTargetAtTime(0, at + 4.2, 1.1);
+    out.gain.linearRampToValueAtTime(level, at + rise);
+    out.gain.setTargetAtTime(level * 0.8, at + rise, 1.5);
+    out.gain.setTargetAtTime(0, at + (long ? 9.5 : 4.2), long ? 2.2 : 1.1);
     for (const o of [...voices, beat]) {
       o.start(at);
-      o.stop(at + 9);
+      o.stop(at + (long ? 19 : 9));
     }
     voices[0].onended = () => out.disconnect();
   }
@@ -648,7 +651,10 @@ export function createAudio({ solo = null } = {}) {
           moaned.add(i);
           const dist = Math.hypot(cr.pos.x, cr.pos.y - view.alt, cr.pos.z);
           const pan = Math.max(-1, Math.min(1, (cr.pos.x * view.right.x + cr.pos.z * view.right.z) / Math.max(Math.hypot(cr.pos.x, cr.pos.z), 1)));
-          moan(Math.max(toAudio(c.flashes[0] + dist / 343), now), pan, 0.35 * Math.min(1, 2500 / dist));
+          const at = Math.max(toAudio(c.flashes[0] + dist / 343), now);
+          moan(at, pan, c.under ? 0.55 : 0.35 * Math.min(1, 2500 / dist), !!c.under);
+          // Close under the aircraft, it fouls the radio.
+          if (c.under) for (let k = 0; k < 4; k++) radio.sferic(at - 1.5 + k * (0.9 + 0.6 * rand()), 1.4);
         });
       }
 
