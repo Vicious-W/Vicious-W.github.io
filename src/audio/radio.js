@@ -59,7 +59,15 @@ function driveCurve(k) {
 
 /**
  * The radio, into bus. noise: a looping noise buffer (for the consonants). update(view, now,
- * toAudio): each frame; call(at): a call at audio time at; sferic(at, k): a flash's crackle.
+ * toAudio): each frame; call(at, seed): a transmission at audio time at; sferic(at, k): a
+ * flash's crackle.
+ *
+ * Each transmission is of its own kind, by its seed: most are a voice, and never the same one
+ * (its pitch, the length of its throat, its pace, how breathy, how it shakes); some are a voice
+ * that only whispers, two voices in turn, a flat voice reading out groups of syllables like a
+ * numbers station, one far too slow and too deep to be a man's, a heterodyne's whistle sliding
+ * up and down, breathing, Morse. The name is called only now and then, not always by the same
+ * voice. (PLAN.md: the owner found the calls far too much alike.)
  */
 export function createRadio(ctx, bus, noise) {
   // The set: its band, its small speaker over to the left, a little overdriven.
@@ -80,85 +88,255 @@ export function createRadio(ctx, bus, noise) {
   hiss.connect(hissLevel).connect(input);
   hiss.start();
 
-  // The voice: a buzz through three formants, and the noise of consonants; how strong it comes
-  // through (fade) wanders.
+  // The voice: a buzz through three formants (with a tremor, for a voice that shakes), or noise
+  // through them for a whisper; the noise of consonants; how strong it comes through (fade)
+  // wanders.
   const glottis = new OscillatorNode(ctx, { type: "sawtooth", frequency: 120 });
+  const tremor = new OscillatorNode(ctx, { frequency: 5.5 });
+  const tremorDepth = new GainNode(ctx, { gain: 0 });
+  tremor.connect(tremorDepth).connect(glottis.frequency);
   const voice = new GainNode(ctx, { gain: 0 });
+  const breath = new AudioBufferSourceNode(ctx, { buffer: noise, loop: true, playbackRate: 0.93 });
+  const whisper = new GainNode(ctx, { gain: 0 });
+  breath.connect(whisper);
+  // (The buzz is cut for a whisper: only breath goes through the throat then.)
+  const buzz = new GainNode(ctx, { gain: 1 });
+  glottis.connect(buzz);
   const formants = [0, 1, 2].map(i => {
     const f = new BiquadFilterNode(ctx, { type: "bandpass", frequency: VOWELS[5][i], Q: [5, 8, 10][i] });
-    glottis.connect(f).connect(new GainNode(ctx, { gain: [1.0, 0.75, 0.4][i] })).connect(voice);
+    buzz.connect(f);
+    whisper.connect(f);
+    f.connect(new GainNode(ctx, { gain: [1.0, 0.75, 0.4][i] })).connect(voice);
     return f;
   });
-  const breath = new AudioBufferSourceNode(ctx, { buffer: noise, loop: true, playbackRate: 0.93 });
   const fric = new GainNode(ctx, { gain: 0 });
   const fricBand = new BiquadFilterNode(ctx, { type: "bandpass", frequency: 3000, Q: 1.3 });
   breath.connect(fricBand).connect(fric);
+  // Breathing: the same noise, dull.
+  const lungs = new GainNode(ctx, { gain: 0 });
+  const lungsBand = new BiquadFilterNode(ctx, { type: "bandpass", frequency: 900, Q: 0.6 });
+  breath.connect(lungsBand).connect(lungs);
+  // A tone: the heterodyne's whistle, Morse.
+  const tone = new OscillatorNode(ctx, { type: "sine", frequency: 800 });
+  const toneLevel = new GainNode(ctx, { gain: 0 });
+  tone.connect(toneLevel);
   const fade = new GainNode(ctx, { gain: 0 });
-  voice.connect(fade);
-  fric.connect(fade);
+  for (const n of [voice, fric, lungs, toneLevel]) n.connect(fade);
   fade.connect(input);
-  glottis.start();
-  breath.start();
+  for (const n of [glottis, tremor, breath, tone]) n.start();
 
   let busyUntil = 0;
   let calls = 0;
 
-  /** Speech-like syllables from audio time t, in the voice of pitch base: returns its end. */
-  function phrase(r, t, base, words, last) {
+  /** A speaker, from r: pitch, the scale of the throat's formants, pace, breathiness, tremor. */
+  function speaker(r, kind = "any") {
+    if (kind === "slow") return { base: 52 + 14 * r(), tract: 0.78 + 0.06 * r(), pace: 2.1 + 0.6 * r(), breathy: 0.2, shake: 0 };
+    const woman = kind === "woman" || (kind === "any" && r() < 0.35);
+    return {
+      base: woman ? 175 + 45 * r() : 92 + 40 * r(),
+      tract: woman ? 1.1 + 0.1 * r() : 0.9 + 0.14 * r(),
+      pace: 0.75 + 0.6 * r(),
+      breathy: 0.3 + 0.6 * r(),
+      shake: r() < 0.25 ? 2 + 7 * r() : 0
+    };
+  }
+
+  /**
+   * Speech-like syllables from audio time t: returns its end. words: syllables in each word;
+   * flat: a monotone (the numbers' voice); hush: whispered.
+   */
+  function phrase(r, t, who, words, last, { flat = false, hush = false } = {}) {
     const total = words.reduce((a, w) => a + w, 0);
+    tremorDepth.gain.setTargetAtTime(who.shake, t, 0.1);
+    if (hush) {
+      buzz.gain.setValueAtTime(0, t);
+      voice.gain.setTargetAtTime(LEVEL.voice * 0.9, t, 0.01);
+    }
     let k = 0;
     for (const syllables of words) {
       for (let s = 0; s < syllables; s++, k++) {
         const v = VOWELS[Math.floor(r() * VOWELS.length)];
-        const dur = 0.08 + r() * 0.15;
+        const dur = (flat ? 0.2 : 0.08 + r() * 0.15) * who.pace;
         // A consonant first, often: a hiss or a burst.
         if (r() < 0.55) {
-          const len = 0.03 + r() * 0.05;
+          const len = (0.03 + r() * 0.05) * Math.sqrt(who.pace);
           fricBand.frequency.setValueAtTime(2200 + r() * 2600, t);
-          fric.gain.setTargetAtTime(LEVEL.fric * (0.5 + r()), t, 0.006);
+          fric.gain.setTargetAtTime(LEVEL.fric * (0.5 + r()) * (0.6 + who.breathy), t, 0.006);
           fric.gain.setTargetAtTime(0, t + len, 0.012);
           t += len * 0.8;
         }
         // The vowel: formants glide to it; the pitch falls through the phrase, the stressed
         // syllables a little higher, and a question rises at its end.
-        for (let i = 0; i < 3; i++) formants[i].frequency.setTargetAtTime(v[i] * (0.93 + 0.14 * r()), t, 0.02);
+        for (let i = 0; i < 3; i++) formants[i].frequency.setTargetAtTime(v[i] * who.tract * (0.93 + 0.14 * r()), t, 0.02 * who.pace);
         const along = k / Math.max(total - 1, 1);
-        let pitch = base * (1.15 - 0.3 * along) * (r() < 0.3 ? 1.12 : 1);
-        if (last && along > 0.8 && r() < 0.5) pitch *= 1.25;
+        let pitch = flat ? who.base : who.base * (1.15 - 0.3 * along) * (r() < 0.3 ? 1.12 : 1);
+        if (!flat && last && along > 0.8 && r() < 0.5) pitch *= 1.25;
         glottis.frequency.setTargetAtTime(pitch, t, 0.03);
-        voice.gain.setTargetAtTime(LEVEL.voice * (0.7 + 0.3 * r()), t, 0.012);
-        voice.gain.setTargetAtTime(0, t + dur, 0.022);
-        t += dur + 0.02;
+        const gain = hush ? whisper : voice;
+        gain.gain.setTargetAtTime(hush ? 2.2 : LEVEL.voice * (0.7 + 0.3 * r()), t, 0.012);
+        gain.gain.setTargetAtTime(0, t + dur, 0.022 * who.pace);
+        t += dur + 0.02 * who.pace;
       }
-      t += 0.04 + r() * 0.14;
+      t += (0.04 + r() * 0.14) * who.pace;
+    }
+    if (hush) {
+      voice.gain.setTargetAtTime(0, t, 0.05);
+      buzz.gain.setValueAtTime(1, t + 0.3);
     }
     return t;
   }
 
-  return {
-    /** A call at audio time at (if none is under way): returns when it ends. */
-    call(at) {
-      if (at < busyUntil) return busyUntil;
-      const r = rng(1009 + 7919 * calls++);
-      // The squelch opens.
-      let t = at;
-      hissLevel.gain.setTargetAtTime(LEVEL.open, t, 0.01);
-      t += 0.25 + 0.3 * r();
-      const base = 104 + 22 * r();
-      const phrases = 2 + Math.floor(r() * 3);
+  // The name: its syllables, always the same ones.
+  const NAME = [2, 1, 2];
+  const nameRand = () => rng(424242);
+  const words = r => Array.from({ length: 2 + Math.floor(r() * 4) }, () => 1 + Math.floor(r() * 3));
+
+  // Each kind: from t (the squelch open), returns when it ends.
+  const KINDS = {
+    voice(r, t) {
+      const who = speaker(r);
+      const phrases = 1 + Math.floor(r() * 4);
+      const named = r() < 0.3;
       for (let p = 0; p < phrases; p++) {
-        // The first phrase is always the same: a name, called.
-        const words = p === 0 ? [2, 1, 2] : Array.from({ length: 2 + Math.floor(r() * 4) }, () => 1 + Math.floor(r() * 3));
-        const pr = p === 0 ? rng(424242) : r;
-        // How strongly it comes through, wandering as it goes.
         fade.gain.setTargetAtTime(0.25 + 0.75 * r(), t, 0.15);
-        const end = phrase(pr, t, base, words, p === phrases - 1);
+        const end = p === 0 && named ? phrase(nameRand(), t, who, NAME, phrases === 1) : phrase(r, t, who, words(r), p === phrases - 1);
         fade.gain.setTargetAtTime(0.2 + 0.8 * r(), (t + end) / 2, 0.2);
-        t = end + 0.35 + 0.6 * r();
+        t = end + (0.35 + 0.6 * r()) * who.pace;
       }
-      // The squelch closes: a burst of static, then the hiss again.
-      hissLevel.gain.setTargetAtTime(LEVEL.burst, t, 0.004);
-      hissLevel.gain.setTargetAtTime(LEVEL.idle, t + 0.16, 0.03);
+      return t;
+    },
+    whisper(r, t) {
+      // (A clean carrier: the static drops, and the breath of it is close.)
+      hissLevel.gain.setTargetAtTime(LEVEL.idle * 0.5, t, 0.2);
+      const who = speaker(r);
+      const phrases = 1 + Math.floor(r() * 3);
+      for (let p = 0; p < phrases; p++) {
+        fade.gain.setTargetAtTime(0.6 + 0.4 * r(), t, 0.15);
+        const end = p === 0 && r() < 0.5 ? phrase(nameRand(), t, who, NAME, false, { hush: true }) : phrase(r, t, who, words(r), false, { hush: true });
+        t = end + 0.5 + 0.9 * r();
+      }
+      return t;
+    },
+    exchange(r, t) {
+      const a = speaker(r, "man");
+      const b = speaker(r, r() < 0.5 ? "woman" : "man");
+      const turns = 2 + Math.floor(r() * 3);
+      for (let k = 0; k < turns; k++) {
+        fade.gain.setTargetAtTime(k % 2 ? 0.2 + 0.4 * r() : 0.5 + 0.5 * r(), t, 0.1);
+        t = phrase(r, t, k % 2 ? b : a, words(r), true) + 0.6 + 0.8 * r();
+        // Between the turns, the squelch's click.
+        hissLevel.gain.setTargetAtTime(LEVEL.burst * 0.6, t - 0.3, 0.004);
+        hissLevel.gain.setTargetAtTime(LEVEL.open, t - 0.2, 0.03);
+      }
+      return t;
+    },
+    numbers(r, t) {
+      const who = { ...speaker(r, r() < 0.5 ? "woman" : "man"), shake: 0, pace: 1 };
+      const groups = 3 + Math.floor(r() * 3);
+      for (let g = 0; g < groups; g++) {
+        fade.gain.setTargetAtTime(0.6 + 0.3 * r(), t, 0.2);
+        t = phrase(r, t, who, [1, 1, 1, 1, 1].slice(0, 4 + Math.floor(r() * 2)), false, { flat: true }) + 0.55;
+      }
+      return t;
+    },
+    slow(r, t) {
+      const who = speaker(r, "slow");
+      fade.gain.setTargetAtTime(0.7, t, 0.4);
+      return phrase(r, t, who, words(r).slice(0, 3), false) + 0.8;
+    },
+    whistle(r, t) {
+      // A heterodyne: a tone that slides up and down as the set drifts against a carrier.
+      const len = 2 + 3 * r();
+      tone.frequency.setValueAtTime(300 + 400 * r(), t);
+      tone.frequency.exponentialRampToValueAtTime(1400 + 1400 * r(), t + len * 0.55);
+      tone.frequency.exponentialRampToValueAtTime(200 + 500 * r(), t + len);
+      fade.gain.setTargetAtTime(0.8, t, 0.1);
+      toneLevel.gain.setTargetAtTime(0.05, t, 0.3);
+      toneLevel.gain.setTargetAtTime(0, t + len, 0.15);
+      return t + len + 0.2;
+    },
+    breathing(r, t) {
+      hissLevel.gain.setTargetAtTime(LEVEL.idle * 0.5, t, 0.2);
+      const n = 3 + Math.floor(r() * 3);
+      fade.gain.setTargetAtTime(0.9, t, 0.2);
+      for (let k = 0; k < n; k++) {
+        const inhale = 0.9 + 0.5 * r();
+        const exhale = 1.2 + 0.8 * r();
+        lungsBand.frequency.setTargetAtTime(1300, t, 0.2);
+        lungs.gain.setTargetAtTime(0.09, t, inhale * 0.35);
+        lungs.gain.setTargetAtTime(0.02, t + inhale, 0.08);
+        lungsBand.frequency.setTargetAtTime(700, t + inhale, 0.2);
+        lungs.gain.setTargetAtTime(0.13, t + inhale + 0.15, 0.12);
+        lungs.gain.setTargetAtTime(0, t + inhale + exhale, exhale * 0.12);
+        t += inhale + exhale + 0.6 + 0.8 * r();
+      }
+      return t;
+    },
+    morse(r, t) {
+      tone.frequency.setValueAtTime(650 + 250 * r(), t);
+      fade.gain.setTargetAtTime(0.7, t, 0.1);
+      const unit = 0.07 + 0.04 * r();
+      const letters = 5 + Math.floor(r() * 9);
+      for (let k = 0; k < letters; k++) {
+        const marks = 1 + Math.floor(r() * 4);
+        for (let m = 0; m < marks; m++) {
+          const on = r() < 0.5 ? unit : 3 * unit;
+          toneLevel.gain.setTargetAtTime(0.045, t, 0.004);
+          toneLevel.gain.setTargetAtTime(0, t + on, 0.004);
+          t += on + unit;
+        }
+        t += (r() < 0.25 ? 7 : 3) * unit;
+        // It fades in and out as it goes.
+        if (r() < 0.3) fade.gain.setTargetAtTime(0.2 + 0.8 * r(), t, 0.3);
+      }
+      return t;
+    }
+  };
+  // How often each comes (the first two calls are voices).
+  const ODDS = [["voice", 44], ["whisper", 12], ["exchange", 10], ["numbers", 9], ["slow", 8], ["whistle", 7], ["breathing", 5], ["morse", 5]];
+  const ODDS_SUM = ODDS.reduce((a, [, w]) => a + w, 0);
+
+  return {
+    /**
+     * A transmission at audio time at (if none is under way), its kind by seed: returns when it
+     * ends. first: the first of the journey (a voice calling the name); early: one of the first
+     * few (a voice).
+     */
+    call(at, seed = calls, { first = calls === 0, early = calls < 2 } = {}) {
+      if (at < busyUntil) return busyUntil;
+      const r = rng(1009 + 7919 * seed);
+      let kind = "voice";
+      if (!early) {
+        let pick = r() * ODDS_SUM;
+        for (const [k, w] of ODDS) {
+          pick -= w;
+          if (pick < 0) {
+            kind = k;
+            break;
+          }
+        }
+      }
+      calls++;
+      // The squelch opens (by a different amount each time).
+      let t = at;
+      hissLevel.gain.setTargetAtTime(LEVEL.open * (0.7 + 0.6 * r()), t, 0.01);
+      t += 0.25 + 0.3 * r();
+      if (first) {
+        // The first is a voice calling the name.
+        const who = speaker(r, "man");
+        fade.gain.setTargetAtTime(0.6, t, 0.15);
+        t = phrase(nameRand(), t, who, NAME, false) + 0.5;
+        t = phrase(r, t, who, words(r), true) + 0.4;
+      } else {
+        t = KINDS[kind](r, t);
+      }
+      // The squelch closes: a burst of static, then the hiss again; or it is cut off.
+      if (r() < 0.75) {
+        hissLevel.gain.setTargetAtTime(LEVEL.burst * (0.6 + 0.6 * r()), t, 0.004);
+        hissLevel.gain.setTargetAtTime(LEVEL.idle, t + 0.08 + 0.15 * r(), 0.03);
+      } else {
+        hissLevel.gain.setTargetAtTime(LEVEL.idle, t, 0.004);
+      }
       fade.gain.setTargetAtTime(0, t, 0.02);
       busyUntil = t + 0.5;
       return busyUntil;

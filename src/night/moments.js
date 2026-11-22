@@ -183,11 +183,15 @@ export const RADIO = Object.freeze({ on: 905, calls: [962, 1031, 1109, 1216, 128
 /** The radio's calls from journey time from to to. */
 export function radioCalls(from, to) {
   const out = RADIO.calls.filter(c => c >= from && c < to);
-  // Beyond the list: one in each stretch of 85 s, somewhere in its middle.
+  // Beyond the list: in each stretch of 85 s, now one somewhere in it, now none (a long silence).
   const last = RADIO.calls[RADIO.calls.length - 1];
-  for (let k = Math.max(1, Math.floor((from - last) / 85)); last + k * 85 - 40 < to; k++) {
+  const hash = k => {
     const h = Math.sin(k * 127.1 + 311.7) * 43758.5453;
-    const c = last + k * 85 + (h - Math.floor(h) - 0.5) * 50;
+    return h - Math.floor(h);
+  };
+  for (let k = Math.max(1, Math.floor((from - last) / 85)); last + k * 85 - 45 < to; k++) {
+    if (hash(k + 0.37) < 0.25) continue;
+    const c = last + k * 85 + (hash(k) - 0.5) * 70;
     if (c >= from && c < to) out.push(c);
   }
   return out;

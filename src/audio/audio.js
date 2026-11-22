@@ -669,7 +669,7 @@ export function createAudio({ solo = null } = {}) {
       radio.set(view.time > RADIO.on ? 1 : 0, now);
       if (radioUntil === null) radioUntil = view.time;
       if (view.time + 0.4 > radioUntil) {
-        for (const c of radioCalls(radioUntil, view.time + 0.4)) radio.call(Math.max(toAudio(c), now));
+        for (const c of radioCalls(radioUntil, view.time + 0.4)) radio.call(Math.max(toAudio(c), now), Math.round(c * 10), { first: c === RADIO.calls[0], early: c < RADIO.calls[2] });
         radioUntil = view.time + 0.4;
       }
 
