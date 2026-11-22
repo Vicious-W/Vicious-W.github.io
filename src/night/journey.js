@@ -662,10 +662,12 @@ export function createJourney(options = {}) {
       qLook.setFromEuler(euler);
       qHead.copy(qShake).invert().multiply(qLook);
       // The body lags the seat: when the aircraft drops, the eye rises in the cockpit.
+      // Looking back over a shoulder, the body turns and leans that way, past the headrest.
+      const back = THREE.MathUtils.smoothstep(Math.abs(look.yaw), 1.4, 2.9);
       view.eye.set(
-        k * (0.006 * noise1(t * 1.7, 31) + 0.004 * g.roll) + buffet * 0.0015 * noise1(t * 17, 32),
-        k * (-0.03 * g.heave + 0.006 * noise1(t * 2.3, 33)) + buffet * 0.002 * noise1(t * 21, 34),
-        k * 0.004 * noise1(t * 1.3, 35)
+        k * (0.006 * noise1(t * 1.7, 31) + 0.004 * g.roll) + buffet * 0.0015 * noise1(t * 17, 32) + Math.sign(look.yaw) * 0.16 * back,
+        k * (-0.03 * g.heave + 0.006 * noise1(t * 2.3, 33)) + buffet * 0.002 * noise1(t * 21, 34) + 0.05 * back,
+        k * 0.004 * noise1(t * 1.3, 35) - 0.06 * back
       );
       view.cabin = cabin;
       q.copy(qSteady).multiply(qLook);

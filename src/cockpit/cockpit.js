@@ -24,7 +24,9 @@ import glassSrc from "../shaders/glass.frag?raw";
  * the cockpit on top, tone mapping.
  * Cabin frame (m): the eye at the origin, -z ahead, +y up, +x right.
  */
-export const BUBBLE = Object.freeze({ centre: [0, -0.25, -0.45], radii: [1.05, 1.15, 1.35], backZ: 0.6 });
+// (backZ: where the glass ends behind; a bulkhead closed it at 0.6 m, and the owner could see
+// nothing behind: now the glass goes all the way round.)
+export const BUBBLE = Object.freeze({ centre: [0, -0.25, -0.45], radii: [1.05, 1.15, 1.35], backZ: 0.88 });
 const BOW_Z = -0.55; // the bow: where the canopy's frame crosses the glass, ahead of the shoulders
 const ARCH_Z = 0.57; // the arch behind the seat
 
@@ -316,10 +318,11 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
   const { face, shield } = buildAircraft(scene, own);
 
   /**
-   * An aircraft's meshes, into parent (this one, or its twin: moments.js). outside: with what
-   * only shows from outside, behind the bulkhead (the tail boom, the ducted fan, the tail).
+   * An aircraft's meshes, into parent (this one, or its twin: moments.js), with what is behind the
+   * cabin (the tail boom, the ducted fan, the tail); blades: the fan's (the twin's: this one's spin
+   * too fast to see).
    */
-  function buildAircraft(parent, { frameMat, panelMat, metalMat, fabricMat, hullMat, faceMat, lampMats }, outside = false) {
+  function buildAircraft(parent, { frameMat, panelMat, metalMat, fabricMat, hullMat, faceMat, lampMats }, blades = false) {
   const add = (geometry, mat, position = [0, 0, 0], rotation = [0, 0, 0], into = parent) => {
     const mesh = new THREE.Mesh(geometry, mat);
     mesh.position.set(...position);
@@ -361,30 +364,24 @@ export function createCockpit(renderer, { stormSD = () => -1500, show = 0 } = {}
   add(new RoundedBoxGeometry(0.44, 0.66, 0.09, 3, 0.03), fabricMat, [0, -0.47, 0.38], [0.14, 0, 0]);
   add(new RoundedBoxGeometry(0.2, 0.16, 0.07, 3, 0.025), fabricMat, [0, -0.02, 0.34]);
 
-  // Bulkhead closing the bubble behind the seat.
-  const kBack = Math.sqrt(1 - ((BUBBLE.backZ - C.z) / R.z) ** 2);
-  const bulkhead = add(new THREE.CircleGeometry(1, 64), panelMat, [0, C.y, BUBBLE.backZ]);
-  bulkhead.scale.set(R.x * kBack, R.y * kBack, 1);
-
   // Wing above and behind, on its pylon, with a lamp at each tip.
   add(wingGeometry(), hullMat);
   // A slim fairing carries it over the cabin.
   add(new RoundedBoxGeometry(0.34, 0.72, 1.7, 3, 0.15), hullMat, [0, 0.86, 1.6]);
   NAV.forEach((p, i) => add(new THREE.SphereGeometry(0.035, 12, 8), lampMats[i], p));
 
-  if (outside) {
-    // Behind the bulkhead: a tail boom, tapering back to the tail, rising a little; the ducted
-    // fan (heard in the cabin) behind the wing; a T-tail with the beacon on top of its fin; a
-    // short strake under the cabin carrying the belly beacon.
-    add(new THREE.CylinderGeometry(0.13, 0.5, 4.4, 24, 1), hullMat, [0, 0.15, 2.85], [Math.PI / 2 - 0.06, 0, 0]);
-    add(new THREE.TorusGeometry(0.52, 0.075, 12, 48), hullMat, [0, 0.95, 2.75]);
-    add(new THREE.CylinderGeometry(0.52, 0.52, 0.5, 40, 1, true), hullMat, [0, 0.95, 2.75], [Math.PI / 2, 0, 0]);
-    add(new THREE.SphereGeometry(0.13, 16, 12), metalMat, [0, 0.95, 2.78]);
-    for (let k = 0; k < 6; k++) add(new RoundedBoxGeometry(0.06, 0.46, 0.02, 1, 0.01), metalMat, [0.24 * Math.sin((k * Math.PI) / 3), 0.95 + 0.24 * Math.cos((k * Math.PI) / 3), 2.8], [0.3, 0, (-k * Math.PI) / 3]);
-    add(new RoundedBoxGeometry(0.06, 1.45, 0.95, 2, 0.025), hullMat, [0, 1.32, 4.75], [-0.35, 0, 0]);
-    add(new RoundedBoxGeometry(2.5, 0.05, 0.62, 2, 0.02), hullMat, [0, 2.02, 4.95]);
-    add(new RoundedBoxGeometry(0.08, 0.95, 0.8, 2, 0.03), hullMat, [0, -0.74, 1.8], [0.15, 0, 0]);
-  }
+  // Behind the cabin: a tail boom from under the back of the glass, tapering back and up to the
+  // tail (low enough to see past, over it); the ducted fan (heard in the cabin) behind the wing;
+  // a T-tail with the beacon on top of its fin; a short strake under the cabin carrying the
+  // belly beacon.
+  add(new THREE.CylinderGeometry(0.13, 0.42, 4.5, 24, 1), hullMat, [0, -0.2, 2.95], [Math.PI / 2 - 0.2, 0, 0]);
+  add(new THREE.TorusGeometry(0.52, 0.075, 12, 48), hullMat, [0, 0.95, 2.75]);
+  add(new THREE.CylinderGeometry(0.52, 0.52, 0.5, 40, 1, true), hullMat, [0, 0.95, 2.75], [Math.PI / 2, 0, 0]);
+  add(new THREE.SphereGeometry(0.13, 16, 12), metalMat, [0, 0.95, 2.78]);
+  if (blades) for (let k = 0; k < 6; k++) add(new RoundedBoxGeometry(0.06, 0.46, 0.02, 1, 0.01), metalMat, [0.24 * Math.sin((k * Math.PI) / 3), 0.95 + 0.24 * Math.cos((k * Math.PI) / 3), 2.8], [0.3, 0, (-k * Math.PI) / 3]);
+  add(new RoundedBoxGeometry(0.06, 1.45, 0.95, 2, 0.025), hullMat, [0, 1.32, 4.75], [-0.35, 0, 0]);
+  add(new RoundedBoxGeometry(2.5, 0.05, 0.62, 2, 0.02), hullMat, [0, 2.02, 4.95]);
+  add(new RoundedBoxGeometry(0.08, 0.95, 0.8, 2, 0.03), hullMat, [0, -0.74, 1.8], [0.15, 0, 0]);
   return { face, shield };
   }
 
