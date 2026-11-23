@@ -121,16 +121,20 @@ export class FlightController {
   }
 
   // Altitude-adaptive gravity drive speed (km/s):
-  // Exponential fractional approach above 105 km -> steady ~8% visual planet growth/sec from 230,000 km down to 120 km!
+  // - Above 105 km: exponential orbital transit
+  // - [-140..+105 km]: grounded atmospheric flight across 238 km cloud decks
+  // - Below -140 km: deep-interior gravity-slip drive allowing descent all the way toward Jupiter's core (-58,000 km)!
   private throttleToSpeed(t: number, altKm: number): number {
     const aboveAtmo = Math.max(0, altKm - 105.0);
+    const belowCloud = Math.max(0, -140.0 - altKm);
     const orbitalCruise = aboveAtmo * 0.135;
+    const deepSlip = belowCloud * 0.095;
     const atmoMax = 0.92;
-    const maxForward = atmoMax + orbitalCruise;
+    const maxForward = atmoMax + orbitalCruise + deepSlip;
     if (t >= 0) {
       return t * maxForward;
     }
-    return t * (0.4 + orbitalCruise * 0.5);
+    return t * (0.4 + (orbitalCruise + deepSlip) * 0.5);
   }
 
   private bindEvents(): void {
@@ -323,7 +327,8 @@ export class FlightController {
       this.craftPitch = damp(this.craftPitch, altInput * 0.24, 2.5, safeDt);
 
       const spd = this.throttleToSpeed(this.throttle, this.altKm);
-      const vertSpeedScale = 0.65 + Math.max(0, this.altKm - 105.0) * 0.085;
+      const belowCloud = Math.max(0, -140.0 - this.altKm);
+      const vertSpeedScale = 0.65 + Math.max(0, this.altKm - 105.0) * 0.085 + belowCloud * 0.085;
       const fwdX = Math.sin(this.craftYaw);
       const fwdZ = -Math.cos(this.craftYaw);
 
@@ -336,7 +341,7 @@ export class FlightController {
       this.vel[2] = damp(this.vel[2], targetVz, 2.4, safeDt);
 
       this.pos[0] += this.vel[0] * safeDt;
-      this.pos[1] = clamp(this.pos[1] + this.vel[1] * safeDt, -122.0, 320000.0);
+      this.pos[1] = clamp(this.pos[1] + this.vel[1] * safeDt, -59000.0, 320000.0);
       this.pos[2] += this.vel[2] * safeDt;
       this.altKm = getSphericalAltKm(this.pos);
     }
@@ -399,8 +404,16 @@ export class FlightController {
     };
   }
 
+  getSignalTarget(): Vec3 {
+    if (this.altKm > 30.0) return LANDMARKS.signal1Pos;
+    return LANDMARKS.signal2Pos;
+  }
+
   getSignalDirection(): Vec3 {
-    const target = this.altKm > 30.0 ? LANDMARKS.signal1Pos : LANDMARKS.signal2Pos;
-    return normalize3(sub3(target, this.pos));
+    return normalize3(sub3(this.getSignalTarget(), this.pos));
+  }
+
+  getRouteWaypoints(): Vec3[] {
+    return AUTO_ROUTE;
   }
 }

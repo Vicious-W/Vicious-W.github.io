@@ -4,6 +4,7 @@
 // Planet center sits at (0, -70000, 0). Atmospheric interior spans +108 km down to -130 km (238 km depth).
 
 import { Vec3 } from '../core/math';
+import { JovianLayerId } from './shipState';
 
 export interface LayerPreset {
   name: string;
@@ -147,12 +148,32 @@ export const PRESETS: Record<string, LayerPreset> = {
   // Layer 3: Crushing Deep Water-Storm & High-Pressure Abyss (-130 .. -30 km)
   abyss: {
     name: 'abyss',
-    label: 'Layer 3 · Deep Pressure Abyss',
+    label: 'Layer 3 · Deep Water-Storm Abyss',
     pos: [-22.0, -48.0, -340.0],
     yaw: 0.14,
     pitch: -0.07,
     throttle: 0.42,
     autoNav: true,
+  },
+  // Deep Metallic Hydrogen Transition & Pressure Warning Zone (~46,000 km deep -> intense gravity shield strain!)
+  pressure: {
+    name: 'pressure',
+    label: 'Layer 4 · Pressure Warning Zone',
+    pos: [-40.0, -45500.0, -420.0],
+    yaw: 0.10,
+    pitch: -0.10,
+    throttle: 0.35,
+    autoNav: false,
+  },
+  // Core Boundary Critical Crush Zone (~56,000 km deep, ~14,000 km from planetary center!)
+  core: {
+    name: 'core',
+    label: 'Layer 4 · Core Boundary (Critical)',
+    pos: [-45.0, -56500.0, -450.0],
+    yaw: 0.08,
+    pitch: -0.14,
+    throttle: 0.25,
+    autoNav: false,
   },
 };
 
@@ -165,13 +186,26 @@ export function resolvePreset(name: string): LayerPreset | undefined {
   return undefined;
 }
 
+export function getJovianLayerId(altKm: number): JovianLayerId {
+  if (altKm >= 96.0) return 'exosphere';
+  if (altKm >= 34.0) return 'ammonia';
+  if (altKm >= -28.0) return 'nh4sh';
+  if (altKm >= -140.0) return 'water';
+  if (altKm >= -12000.0) return 'supercritical';
+  if (altKm >= -48000.0) return 'metallic';
+  return 'core_edge';
+}
+
 export function getLayerName(altKm: number): string {
   if (altKm >= 4000.0) return 'Layer 0 · Deep Space Approach';
   if (altKm >= 300.0) return 'Layer 0 · Low Orbital Descent';
   if (altKm >= 96.0) return 'Layer 0 · Exosphere & Entry Limb';
-  if (altKm >= 34.0) return 'Layer 1 · Ammonia-Rust Supercell Deck';
-  if (altKm >= -28.0) return 'Layer 2 · Great Inter-Deck Chasm';
-  return 'Layer 3 · Abyssal Pressure Depths';
+  if (altKm >= 34.0) return 'Layer 1 · Ammonia-Ice Supercell Deck';
+  if (altKm >= -28.0) return 'Layer 2 · NH4SH Inter-Deck Chasm';
+  if (altKm >= -140.0) return 'Layer 3 · Deep Water-Storm Abyss';
+  if (altKm >= -12000.0) return 'Layer 4 · Supercritical Hydrogen Ocean';
+  if (altKm >= -48000.0) return 'Layer 4 · Metallic Hydrogen Dynamo';
+  return 'Layer 4 · Planetary Core Boundary';
 }
 
 export function estimateCloudDensityCPU(pos: Vec3, time: number): number {

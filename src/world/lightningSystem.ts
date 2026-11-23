@@ -4,6 +4,7 @@
 
 import { Vec3, add3, cross3, len3, normalize3, scale3, sub3 } from '../core/math';
 import { getSphericalAltKm } from './atmosphereConfig';
+import { LightningAudioEvent } from './shipState';
 
 export const MAX_VOLUMETRIC_FLASHES = 4;
 export const MAX_BOLT_SEGMENTS = 1400;
@@ -37,9 +38,12 @@ export class LightningSystem {
   prevTotalEnergy = 0;
   flashDelta = 0;
   nearFlashStrength = 0;
+  dominantFlashColor: Vec3 = [0.44, 0.70, 1.0];
 
   private nextSpawnTimer = 0.5;
   private rngState = 133791;
+  private nextEventId = 1;
+  private pendingAudioEvents: LightningAudioEvent[] = [];
 
   readonly posRadiusData = new Float32Array(MAX_VOLUMETRIC_FLASHES * 4);
   readonly colorPowerData = new Float32Array(MAX_VOLUMETRIC_FLASHES * 4);
@@ -282,6 +286,28 @@ export class LightningSystem {
     slot.intensity = 0;
     slot.hasBolt = hasBolt;
     slot.boltSegments = hasBolt ? this.generateBoltGeometry(pos, endPos, isSpider) : [];
+
+    // Queue spatial audio event for M3 SoundEngine (distance-delayed realistic thunder!)
+    const dx = pos[0] - camPos[0];
+    const dz = pos[2] - camPos[2];
+    const fwdDot = dx * horizFwd[0] + dz * horizFwd[2];
+    const rightDot = dx * horizRight[0] + dz * horizRight[2];
+    const azimuthRad = Math.atan2(rightDot, fwdDot);
+    const dist3D = len3(sub3(pos, camPos));
+    this.pendingAudioEvents.push({
+      id: this.nextEventId++,
+      distKm: dist3D,
+      azimuthRad,
+      intensity: Math.min(1, slot.peakPower / 4.4),
+      isDeep: isDeepBelow || alt < -20.0,
+    });
+  }
+
+  drainAudioEvents(): LightningAudioEvent[] {
+    if (this.pendingAudioEvents.length === 0) return [];
+    const out = this.pendingAudioEvents;
+    this.pendingAudioEvents = [];
+    return out;
   }
 
   update(dt: number, camPos: Vec3, camForward: Vec3): void {
@@ -340,7 +366,10 @@ export class LightningSystem {
 
       const distToCam = len3(sub3(f.pos, camPos));
       const nearContrib = (f.intensity / 4.5) / (1.0 + (distToCam / 35.0) * (distToCam / 35.0));
-      if (nearContrib > maxNear) maxNear = nearContrib;
+      if (nearContrib > maxNear) {
+        maxNear = nearContrib;
+        this.dominantFlashColor = [...f.color];
+      }
 
       this.posRadiusData[i * 4 + 0] = f.pos[0];
       this.posRadiusData[i * 4 + 1] = f.pos[1];
