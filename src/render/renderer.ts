@@ -126,15 +126,19 @@ export class NightFlightRenderer {
     const cam = flight.getCameraBasis();
 
     const view = mat4FromBasis(cam.right, cam.up, cam.forward, cam.eye);
-    const proj = mat4Perspective(FOV_Y_RAD, aspect, 0.002, 260.0);
+    const farClip = flight.altKm > 300 ? 25000.0 : 800.0;
+    const nearClip = flight.altKm > 300 ? 0.5 : 0.003;
+    const proj = mat4Perspective(FOV_Y_RAD, aspect, nearClip, farClip);
     const viewProj = mat4Multiply(proj, view);
 
-    // 1. Full-res Sky, Stars, Outpost Planet & Planetary Rings
+    // 1. Full-res Sky, Stars, Outpost Planet, Orbital Gas Giant & Planetary Rings
     gl.bindVertexArray(this.emptyVao);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.skyRT.fbo);
     gl.viewport(0, 0, this.width, this.height);
     this.skyPass.render({
+      shapeTex3D: this.volumes.shapeTex3D,
       camPos: cam.eye,
+      camAltKm: flight.altKm,
       right: cam.right,
       up: cam.up,
       forward: cam.forward,
@@ -152,6 +156,7 @@ export class NightFlightRenderer {
       volumes: this.volumes,
       lightning,
       camPos: cam.eye,
+      camAltKm: flight.altKm,
       right: cam.right,
       up: cam.up,
       forward: cam.forward,

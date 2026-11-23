@@ -1,7 +1,9 @@
-// Physically-inspired multi-stroke volumetric storm lightning & intricate 3D fractal bolt generator.
-// Uses top 4 active volumetric flashes for optimal GPU register efficiency & high-contrast drama.
+// Jupiter-scale multi-stroke volumetric superbolt & 3D fractal lightning manager.
+// Produces 15-40 km Jovian superbolts & 30-75 km spider crawlers scaled proportionally
+// to the colossal 238 km atmospheric depth!
 
 import { Vec3, add3, cross3, len3, normalize3, scale3, sub3 } from '../core/math';
+import { getSphericalAltKm } from './atmosphereConfig';
 
 export const MAX_VOLUMETRIC_FLASHES = 4;
 export const MAX_BOLT_SEGMENTS = 1400;
@@ -36,7 +38,7 @@ export class LightningSystem {
   flashDelta = 0;
   nearFlashStrength = 0;
 
-  private nextSpawnTimer = 0.55;
+  private nextSpawnTimer = 0.5;
   private rngState = 133791;
 
   readonly posRadiusData = new Float32Array(MAX_VOLUMETRIC_FLASHES * 4);
@@ -56,7 +58,7 @@ export class LightningSystem {
         pos: [0, 0, 0],
         endPos: [0, 0, 0],
         color: [0.46, 0.72, 1.0],
-        radius: 8.5,
+        radius: 38.0,
         peakPower: 0,
         age: 0,
         duration: 0.5,
@@ -87,17 +89,18 @@ export class LightningSystem {
   }
 
   triggerShowcaseFlash(camPos: Vec3, camForward: Vec3): void {
+    if (getSphericalAltKm(camPos) > 220.0) return; // Orbital view uses global night-side storm cells!
     this.spawnFlash(camPos, camForward, true);
   }
 
   private pickFlashColor(altKm: number, isDeepBelow: boolean): Vec3 {
     const r = this.rand();
-    if (altKm < -0.5 || isDeepBelow) {
+    if (altKm < -26.0 || isDeepBelow) {
       if (r < 0.45) return [0.22, 0.78, 1.0];
       if (r < 0.8) return [0.36, 0.48, 1.0];
       return [0.58, 0.40, 1.0];
     }
-    if (altKm < 4.5) {
+    if (altKm < 34.0) {
       if (r < 0.5) return [0.40, 0.70, 1.0];
       if (r < 0.82) return [0.28, 0.78, 1.0];
       return [0.54, 0.48, 1.0];
@@ -120,7 +123,7 @@ export class LightningSystem {
       if (segs.length >= 340) return;
       const diff = sub3(p1, p0);
       const dist = len3(diff);
-      if (depth <= 0 || dist < 0.08) {
+      if (depth <= 0 || dist < 0.4) {
         segs.push({ a: p0, b: p1, thickness, brightness });
         return;
       }
@@ -139,11 +142,9 @@ export class LightningSystem {
       const offV = (this.rand() - 0.5) * dist * jitterScale;
       const displaced = add3(mid, add3(scale3(u, offU), scale3(v, offV)));
 
-      // Slight organic taper along the bolt length
       buildChain(p0, displaced, depth - 1, thickness, brightness, jitterScale * 0.92);
       buildChain(displaced, p1, depth - 1, thickness * 0.92, brightness * 0.94, jitterScale * 0.92);
 
-      // Intricate fractal sub-branches tapering rapidly to hair-thin tendrils
       const branchChance = isSpider ? 0.56 : 0.44;
       if (depth >= 2 && thickness > 0.24 && this.rand() < branchChance) {
         const bAngle = this.randRange(-1.25, 1.25);
@@ -166,7 +167,6 @@ export class LightningSystem {
       }
     };
 
-    // Depth 5 -> 32+ fine jagged segments on main channel + dozens of delicate sub-forks!
     buildChain(start, end, 5, 1.0, 1.0, isSpider ? 0.44 : 0.36);
     return segs;
   }
@@ -177,52 +177,53 @@ export class LightningSystem {
       slot = this.flashes.reduce((a, b) => (a.age / a.duration > b.age / b.duration ? a : b));
     }
 
-    const alt = camPos[1];
+    const alt = getSphericalAltKm(camPos);
     const horizFwd = normalize3([camForward[0], 0, camForward[2]]);
     const horizRight = normalize3(cross3(horizFwd, [0, 1, 0]));
 
-    const angleSpread = forceShowcase ? 0.46 : this.rand() < 0.78 ? 1.35 : Math.PI;
+    const angleSpread = forceShowcase ? 0.48 : this.rand() < 0.78 ? 1.35 : Math.PI;
     const az = forceShowcase
-      ? (this.rand() < 0.5 ? -1 : 1) * this.randRange(0.12, 0.44)
+      ? (this.rand() < 0.5 ? -1 : 1) * this.randRange(0.14, 0.45)
       : this.randRange(-angleSpread, angleSpread);
     const dirX = horizFwd[0] * Math.cos(az) + horizRight[0] * Math.sin(az);
     const dirZ = horizFwd[2] * Math.cos(az) + horizRight[2] * Math.sin(az);
 
+    // Colossal Jupiter-scale distances (35 km .. 190 km!) so lightning illuminates continent-sized cloud walls!
     let dist: number;
-    if (alt > 11.5) {
-      dist = forceShowcase ? this.randRange(24.0, 38.0) : this.randRange(18.0, 56.0);
-    } else if (alt >= 4.4) {
+    if (alt > 95.0) {
+      dist = forceShowcase ? this.randRange(85.0, 145.0) : this.randRange(65.0, 210.0);
+    } else if (alt >= 34.0) {
       dist = forceShowcase
-        ? this.randRange(10.5, 18.0)
+        ? this.randRange(42.0, 82.0)
         : this.rand() < 0.45
-          ? this.randRange(7.5, 15.5)
-          : this.randRange(16.0, 36.0);
+          ? this.randRange(26.0, 68.0)
+          : this.randRange(72.0, 185.0);
     } else {
-      dist = forceShowcase ? this.randRange(14.0, 24.0) : this.randRange(10.0, 36.0);
+      dist = forceShowcase ? this.randRange(55.0, 110.0) : this.randRange(38.0, 195.0);
     }
 
     let flashY: number;
     let isDeepBelow = false;
     let isSpider = false;
 
-    if (alt > 11.5) {
-      flashY = this.randRange(6.8, 10.2);
+    if (alt > 95.0) {
+      flashY = this.randRange(48.0, 82.0);
+      isSpider = this.rand() < 0.45;
+    } else if (alt >= 34.0) {
+      flashY = this.randRange(40.0, 84.0);
       isSpider = this.rand() < 0.42;
-    } else if (alt >= 4.4) {
-      flashY = this.randRange(5.6, 10.4);
-      isSpider = this.rand() < 0.42;
-    } else if (alt >= 0.4) {
-      if (this.rand() < 0.52) {
-        flashY = this.randRange(4.4, 5.4);
+    } else if (alt >= -28.0) {
+      if (this.rand() < 0.48) {
+        flashY = this.randRange(24.0, 38.0);
         isSpider = true;
       } else {
-        flashY = this.randRange(-2.6, 0.2);
+        flashY = this.randRange(-44.0, -14.0);
         isDeepBelow = true;
       }
     } else {
-      flashY = alt + this.randRange(-4.0, 1.4);
+      flashY = alt + this.randRange(-32.0, 14.0);
       isDeepBelow = true;
-      isSpider = this.rand() < 0.45;
+      isSpider = this.rand() < 0.42;
     }
 
     const px = camPos[0] + dirX * dist;
@@ -231,19 +232,21 @@ export class LightningSystem {
 
     let endPos: Vec3;
     if (isSpider) {
+      // 30-70 km wide Jovian spider lightning crawling horizontally across cloud shelves!
       const spAng = this.randRange(0, Math.PI * 2);
-      const spLen = this.randRange(6.5, 15.0);
+      const spLen = this.randRange(28.0, 68.0);
       endPos = [
         px + Math.cos(spAng) * spLen,
-        flashY + this.randRange(-1.1, 1.1),
+        flashY + this.randRange(-5.5, 5.5),
         pz + Math.sin(spAng) * spLen,
       ];
     } else {
-      const hLen = this.randRange(3.6, 6.8);
+      // 16-36 km tall Jovian vertical superbolt!
+      const hLen = this.randRange(16.0, 36.0);
       endPos = [
-        px + this.randRange(-2.2, 2.2),
+        px + this.randRange(-9.0, 9.0),
         flashY - hLen * (this.rand() < 0.78 ? 1 : -0.55),
-        pz + this.randRange(-2.2, 2.2),
+        pz + this.randRange(-9.0, 9.0),
       ];
     }
 
@@ -260,16 +263,17 @@ export class LightningSystem {
             ? this.randRange(0.55, 0.95)
             : this.randRange(0.3, 0.72);
       strokeWeights.push(w);
-      tCursor += this.randRange(0.07, 0.16);
+      tCursor += this.randRange(0.075, 0.17);
     }
-    const duration = tCursor + this.randRange(0.30, 0.55);
-    const hasBolt = dist < 34.0 && (forceShowcase || this.rand() < 0.54);
+    const duration = tCursor + this.randRange(0.32, 0.60);
+    const hasBolt = dist < 175.0 && (forceShowcase || this.rand() < 0.56);
 
     slot.active = true;
     slot.pos = pos;
     slot.endPos = endPos;
     slot.color = this.pickFlashColor(alt, isDeepBelow);
-    slot.radius = forceShowcase ? 10.2 : this.randRange(7.0, 12.8);
+    // 32..68 km volumetric lantern radius sculpting huge Jovian thunderheads cleanly!
+    slot.radius = forceShowcase ? 44.0 : this.randRange(30.0, 62.0);
     slot.peakPower = forceShowcase ? 3.8 : this.randRange(2.2, 4.4);
     slot.age = 0;
     slot.duration = duration;
@@ -282,17 +286,21 @@ export class LightningSystem {
 
   update(dt: number, camPos: Vec3, camForward: Vec3): void {
     this.prevTotalEnergy = this.totalEnergy;
-    this.nextSpawnTimer -= dt;
+    const alt = getSphericalAltKm(camPos);
 
-    if (this.nextSpawnTimer <= 0) {
-      this.spawnFlash(camPos, camForward, false);
-      const inStorm = camPos[1] < 11.5;
-      if (this.rand() < (inStorm ? 0.30 : 0.24)) {
-        this.nextSpawnTimer = this.randRange(0.20, 0.48);
-      } else {
-        this.nextSpawnTimer = inStorm
-          ? this.randRange(0.85, 2.4)
-          : this.randRange(1.0, 2.7);
+    // Only run local 3D volumetric storm lightning below 230 km (above that, orbital sphere renders global storms!)
+    if (alt < 230.0) {
+      this.nextSpawnTimer -= dt;
+      if (this.nextSpawnTimer <= 0) {
+        this.spawnFlash(camPos, camForward, false);
+        const inStorm = alt < 96.0;
+        if (this.rand() < (inStorm ? 0.30 : 0.24)) {
+          this.nextSpawnTimer = this.randRange(0.22, 0.52);
+        } else {
+          this.nextSpawnTimer = inStorm
+            ? this.randRange(0.9, 2.6)
+            : this.randRange(1.1, 2.9);
+        }
       }
     }
 
@@ -309,7 +317,7 @@ export class LightningSystem {
       }
 
       f.age += dt;
-      if (f.age >= f.duration) {
+      if (f.age >= f.duration || alt > 260.0) {
         f.active = false;
         f.intensity = 0;
         this.posRadiusData[i * 4 + 3] = 0;
@@ -322,7 +330,7 @@ export class LightningSystem {
         const dtStroke = f.age - f.strokes[s];
         if (dtStroke >= 0) {
           const rise = Math.min(1.0, dtStroke / 0.012);
-          const decay = Math.exp(-dtStroke * 10.2);
+          const decay = Math.exp(-dtStroke * 9.5);
           env = Math.max(env, rise * decay * f.strokeWeights[s]);
         }
       }
@@ -331,7 +339,7 @@ export class LightningSystem {
       sumEnergy += f.intensity;
 
       const distToCam = len3(sub3(f.pos, camPos));
-      const nearContrib = (f.intensity / 5.0) / (1.0 + (distToCam / 9.0) * (distToCam / 9.0));
+      const nearContrib = (f.intensity / 4.5) / (1.0 + (distToCam / 35.0) * (distToCam / 35.0));
       if (nearContrib > maxNear) maxNear = nearContrib;
 
       this.posRadiusData[i * 4 + 0] = f.pos[0];

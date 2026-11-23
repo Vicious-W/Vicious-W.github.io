@@ -37,8 +37,8 @@ void main() {
   vec3 side = normalize(cross(dir, toCam) + vec3(1e-5, 0.0, 0.0));
 
   float distKm = length(uCamPos - worldPos);
-  // Wide soft outer corona envelope while the shader keeps the white-hot core razor-thin!
-  float worldWidth = (0.048 + distKm * 0.0052) * (0.35 + 0.65 * aParams.x);
+  // Scaled cleanly for 30-180 km Jovian superbolts while keeping the white-hot core razor-thin!
+  float worldWidth = (0.14 + distKm * 0.0056) * (0.35 + 0.65 * aParams.x);
   vec3 expanded = worldPos + side * (aQuad.y * worldWidth);
 
   vec4 clip = uViewProj * vec4(expanded, 1.0);
@@ -79,8 +79,8 @@ void main() {
   float behindKm = max(0.0, vDistKm - cloudDepth);
   float occlusion = mix(
     1.0,
-    clamp(cloudTrans * 0.8 + exp(-behindKm * 0.45) * 0.42, 0.04, 1.0),
-    smoothstep(0.0, 2.0, behindKm)
+    clamp(cloudTrans * 0.8 + exp(-behindKm * 0.09) * 0.45, 0.04, 1.0),
+    smoothstep(0.0, 9.0, behindKm)
   );
 
   vec3 col = vColor * (innerGlow + outerCorona) + vec3(0.95, 0.98, 1.0) * core * 1.45;

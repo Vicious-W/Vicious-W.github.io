@@ -1,7 +1,7 @@
 // Night Flight (夜航) — Entry point, URL deep-linking, main loop, and hidden ?debug=1 telemetry.
 
 import { NightFlightRenderer } from './render/renderer';
-import { PRESETS, getLayerName } from './world/atmosphereConfig';
+import { PRESETS, getLayerName, resolvePreset } from './world/atmosphereConfig';
 import { FlightController } from './world/flightController';
 import { LightningSystem } from './world/lightningSystem';
 
@@ -50,10 +50,10 @@ function bootstrap(): void {
 
   if (timeParam !== null && !Number.isNaN(Number(timeParam))) {
     flight.jumpToTime(Number(timeParam));
-  } else if (layerParam && PRESETS[layerParam]) {
-    flight.applyPreset(PRESETS[layerParam]);
+  } else if (layerParam && resolvePreset(layerParam)) {
+    flight.applyPreset(resolvePreset(layerParam)!);
   } else {
-    flight.applyPreset(PRESETS.orbit);
+    flight.applyPreset(PRESETS.deep);
   }
 
   if (yParam !== null && !Number.isNaN(Number(yParam))) {
@@ -66,10 +66,16 @@ function bootstrap(): void {
     flight.lookPitch = (Number(pitchParam) * Math.PI) / 180;
   }
 
-  // Trigger an opening atmospheric flash inside the distant/nearby storm deck right after start
+  // Trigger an opening atmospheric superbolt right as the fade-in settles when entering cloud layers!
   const initialCam = flight.getCameraBasis();
-  lightning.seed(flight.pos[1] * 13 + flight.pos[2] * 7 + 42);
+  lightning.seed(flight.altKm * 13 + flight.pos[2] * 7 + 42);
   lightning.triggerShowcaseFlash(initialCam.eye, initialCam.forward);
+  if (flight.altKm < 210) {
+    setTimeout(() => {
+      const camNow = flight.getCameraBasis();
+      lightning.triggerShowcaseFlash(camNow.eye, camNow.forward);
+    }, 2000);
+  }
 
   window.addEventListener('resize', () => renderer.resize());
 
@@ -80,12 +86,11 @@ function bootstrap(): void {
     });
   });
 
-  // Expose quiet verification handle for testing presets, flashes, and FPS
   const state = {
     fps: 0,
     frameMs: 0,
-    altKm: flight.pos[1],
-    layer: getLayerName(flight.pos[1]),
+    altKm: flight.altKm,
+    layer: getLayerName(flight.altKm),
     autoNav: flight.autoNav,
     speedKmS: 0,
     cloudDensity: 0,
@@ -93,7 +98,7 @@ function bootstrap(): void {
     resolution: `${renderer.width}x${renderer.height}`,
     cloudResolution: `${renderer.cloudWidth}x${renderer.cloudHeight}`,
     jumpPreset: (name: string) => {
-      const p = PRESETS[name];
+      const p = resolvePreset(name);
       if (!p) return;
       flight.applyPreset(p);
       renderer.invalidateHistory();
@@ -136,8 +141,8 @@ function bootstrap(): void {
     lightning.update(dt, cam.eye, cam.forward);
     renderer.renderFrame(flight, lightning);
 
-    state.altKm = Number(flight.pos[1].toFixed(2));
-    state.layer = getLayerName(flight.pos[1]);
+    state.altKm = Number(flight.altKm.toFixed(1));
+    state.layer = getLayerName(flight.altKm);
     state.autoNav = flight.autoNav;
     state.speedKmS = Number(flight.speedKmS.toFixed(3));
     state.cloudDensity = Number(flight.localCloudDensity.toFixed(2));
@@ -146,11 +151,15 @@ function bootstrap(): void {
     state.cloudResolution = `${renderer.cloudWidth}x${renderer.cloudHeight}`;
 
     if (debugMode && debugHud) {
+      const spdStr =
+        state.speedKmS >= 2.0
+          ? `${state.speedKmS.toFixed(1)} km/s`
+          : `${(state.speedKmS * 1000).toFixed(0)} m/s`;
       debugHud.textContent =
         `FPS: ${state.fps} (${state.frameMs} ms)\n` +
         `RES: ${state.resolution}  CLOUD: ${state.cloudResolution}\n` +
-        `ALT: ${state.altKm.toFixed(2)} km  [${state.layer}]\n` +
-        `NAV: ${state.autoNav ? 'AUTO (G)' : 'MANUAL (G)'}  SPD: ${(state.speedKmS * 1000).toFixed(0)} m/s  THR: ${Math.round(flight.throttle * 100)}%\n` +
+        `ALT: ${state.altKm.toFixed(1)} km  [${state.layer}]\n` +
+        `NAV: ${state.autoNav ? 'AUTO (G)' : 'MANUAL (G)'}  SPD: ${spdStr}  THR: ${Math.round(flight.throttle * 100)}%\n` +
         `DENS: ${state.cloudDensity.toFixed(2)}  FLASH: ${state.flashEnergy.toFixed(1)}`;
     }
 
