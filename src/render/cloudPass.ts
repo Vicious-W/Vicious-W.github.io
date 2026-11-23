@@ -1,11 +1,10 @@
-// True Jupiter-Scale Volumetric Raymarched Atmosphere + Temporal Reprojection Pass.
-// - Skips immediately in deep space (alt > 260 km -> 0 ms GPU cost!) and crossfades seamlessly
-//   across alt = 250 km -> 130 km right over the orbital planetary cloud sphere!
-// - 238 km vertical atmospheric scale (-130 km .. +108 km) & 440 km view reach with dark aerial perspective:
-//   * Layer 1 (+34..+94 km, 60 km thick!): towering 40-55km cumulonimbus massifs & grand cloud canyons
-//   * Layer 2 (-28..+34 km, 64 km tall!): multi-tiered drifting cloud shelves + 110km Jovian Mega-Cyclone
-//     (completely eliminates any "small ceiling/floor room" feeling!)
-//   * Layer 3 (-130..-28 km, 102 km deep!): colossal dark pressure chasms & deep alien underside superbolts!
+// True Real-Jupiter (R = 70,000 km) Volumetric Raymarched Atmosphere + Temporal Reprojection:
+// - Uses exact float64 ray-ceiling intersection (`uCVolCeiling`) & cancellation-free altitude
+// - Multiple diverse Jovian storm architectures with distinct sizes, spin speeds, directions & chemistry tints:
+//   1. Fast tight ammonia whirlwind (port canyon flank, r~24 km, brisk clockwise spin)
+//   2. Colossal slow Jovian Mega-Cyclone (r~115 km, rusty-ochre & slate-indigo wall towering 78 km)
+//   3. Counter-rotating distant dark-violet Twin Storm (r~72 km across western hazy chasm)
+//   4. Mineral-tinted dark cloud bands (ammonia-slate, smoked terracotta-rust NH4SH belts, abyssal indigo-cyan)
 
 import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
 import { Mat4, Vec3 } from '../core/math';
@@ -28,6 +27,8 @@ uniform sampler2D uWeatherTex;
 uniform sampler2D uBlueNoiseTex;
 
 uniform vec3 uCamPos;
+uniform vec3 uCamRelCenter;
+uniform float uCVolCeiling;
 uniform float uCamAltKm;
 uniform vec3 uCamRight;
 uniform vec3 uCamUp;
@@ -48,24 +49,27 @@ const float PLANET_R = ${PLANET_RADIUS_KM.toFixed(1)};
 const vec3 P_CENTER = vec3(${PLANET_CENTER[0].toFixed(1)}, ${PLANET_CENTER[1].toFixed(1)}, ${PLANET_CENTER[2].toFixed(1)});
 const float CLOUD_CEILING = 108.0;
 const float CLOUD_FLOOR = -130.0;
-const vec2 SUPERCELL_XZ = vec2(${LANDMARKS.supercellCenter[0].toFixed(2)}, ${LANDMARKS.supercellCenter[2].toFixed(2)});
-const vec2 VORTEX_XZ = vec2(${LANDMARKS.vortexCenter[0].toFixed(2)}, ${LANDMARKS.vortexCenter[2].toFixed(2)});
+
+const vec2 SUPERCELL_XZ  = vec2(${LANDMARKS.supercellCenter[0].toFixed(2)}, ${LANDMARKS.supercellCenter[2].toFixed(2)});
+const vec2 FAST_VORTEX   = vec2(${LANDMARKS.fastVortexCenter[0].toFixed(2)}, ${LANDMARKS.fastVortexCenter[2].toFixed(2)});
+const vec2 MEGA_VORTEX   = vec2(${LANDMARKS.vortexCenter[0].toFixed(2)}, ${LANDMARKS.vortexCenter[2].toFixed(2)});
+const vec2 TWIN_STORM    = vec2(${LANDMARKS.twinStormCenter[0].toFixed(2)}, ${LANDMARKS.twinStormCenter[2].toFixed(2)});
 
 float hg(float cosTheta, float g) {
   float g2 = g * g;
   return (1.0 - g2) / (4.0 * 3.14159265 * pow(max(0.06, 1.0 + g2 - 2.0 * g * cosTheta), 1.5));
 }
 
-// Exact cancellation-free spherical altitude above datum PLANET_R (zero precision jitter!).
+// Cancellation-free spherical altitude at true Jupiter R = 70,000 km!
+// Near local dive zone (|p.xz| < 600 km), curvature drop is dot(p.xz)/(2*R) with sub-meter precision!
 float getAlt(vec3 p) {
-  vec3 d = p - P_CENTER;
-  return (dot(p, p) + 2.0 * PLANET_R * p.y) / (length(d) + PLANET_R);
+  vec2 dh = p.xz;
+  return p.y - dot(dh, dh) / (2.0 * PLANET_R);
 }
 
-vec2 intersectSphere(vec3 oc, vec3 rd, float r) {
+vec2 intersectSphereExact(vec3 oc, vec3 rd, float cExact) {
   float b = dot(oc, rd);
-  float c = dot(oc, oc) - r * r;
-  float h = b * b - c;
+  float h = b * b - cExact;
   if (h < 0.0) return vec2(-1.0);
   h = sqrt(h);
   return vec2(-b - h, -b + h);
@@ -98,31 +102,52 @@ float sampleLightDensity(vec3 p) {
   return d;
 }
 
-// True Jupiter-scale multi-tier volumetric cloud field across 238 km vertical span!
-// Extinction values are calibrated in km^-1 for 440 km viewing scale (~0.25-0.38 km^-1 -> dense over 4-8 km!).
-float sampleCloud(vec3 p, float alt, float distKm, out float stormPot, out float heightFrac, out float layerMask) {
+// Multi-storm, mineral-varied Jovian volumetric cloud field across 238 km vertical span!
+// Outputs stormPot, heightFrac, layerMask, and regional chemistry tint chemTint (rust/ochre vs slate-ammonia vs deep indigo).
+float sampleCloud(
+  vec3 p, float alt, float distKm,
+  out float stormPot, out float heightFrac, out float layerMask, out vec3 chemTint
+) {
   stormPot = 0.0;
   heightFrac = 0.5;
   layerMask = 0.0;
+  chemTint = vec3(1.0);
 
   if (alt > CLOUD_CEILING || alt < CLOUD_FLOOR) return 0.0;
 
-  // Jovian altitude-sheared zonal jet-streams
-  float jetShear = (alt - 50.0) * 0.006;
-  vec2 windXZ = vec2(uTime * (0.24 + jetShear), uTime * 0.055);
+  // Counter-flowing Jovian zonal jets: alternating wind speeds & directions by altitude & latitude band!
+  float bandSign = sin(p.z * 0.011 + alt * 0.035);
+  vec2 windXZ = vec2(uTime * (0.28 * bandSign + 0.14), uTime * 0.055);
 
-  // Differential cyclonic swirl around the 110 km wide Layer 2 Jovian Mega-Cyclone!
-  vec2 dv = p.xz - VORTEX_XZ;
-  float rv = length(dv);
   vec3 pWorld = p;
-  if (rv < 145.0 && alt < 65.0) {
-    float swirl = (4.2 * exp(-rv * 0.016) + uTime * 0.028) * smoothstep(65.0, 26.0, alt);
-    float cs = cos(swirl);
-    float sn = sin(swirl);
-    pWorld.xz = VORTEX_XZ + mat2(cs, -sn, sn, cs) * dv;
+
+  // Swirl #1: Fast Tight Ammonia Whirlwind (brisk clockwise spin!)
+  vec2 dvFast = p.xz - FAST_VORTEX;
+  float rFast = length(dvFast);
+  if (rFast < 42.0 && alt > 18.0 && alt < 88.0) {
+    float sw = -(4.6 * exp(-rFast * 0.055) + uTime * 0.38);
+    float cs = cos(sw), sn = sin(sw);
+    pWorld.xz = FAST_VORTEX + mat2(cs, -sn, sn, cs) * dvFast;
   }
 
-  // Planetary weather map covering a gigantic 860 km x 860 km storm basin!
+  // Swirl #2: Colossal 115 km Slow Jovian Mega-Cyclone (ponderous counter-clockwise rotation!)
+  vec2 dvMega = p.xz - MEGA_VORTEX;
+  float rMega = length(dvMega);
+  if (rMega < 150.0 && alt < 65.0) {
+    float sw = (4.2 * exp(-rMega * 0.015) + uTime * 0.026) * smoothstep(65.0, 26.0, alt);
+    float cs = cos(sw), sn = sin(sw);
+    pWorld.xz = MEGA_VORTEX + mat2(cs, -sn, sn, cs) * dvMega;
+  }
+
+  // Swirl #3: Counter-Rotating Distant Dark-Violet Twin Storm across western chasm!
+  vec2 dvTwin = p.xz - TWIN_STORM;
+  float rTwin = length(dvTwin);
+  if (rTwin < 95.0 && alt < 52.0) {
+    float sw = -(3.6 * exp(-rTwin * 0.024) + uTime * 0.065) * smoothstep(52.0, 20.0, alt);
+    float cs = cos(sw), sn = sin(sw);
+    pWorld.xz = TWIN_STORM + mat2(cs, -sn, sn, cs) * dvTwin;
+  }
+
   vec2 wUv = (pWorld.xz + windXZ * 1.4) / 860.0;
   vec4 weather = texture(uWeatherTex, wUv);
   float baseCov = weather.r;
@@ -130,12 +155,14 @@ float sampleCloud(vec3 p, float alt, float distKm, out float stormPot, out float
   float lowerWave = weather.b;
   stormPot = weather.a;
 
-  // 3D divergence-free curl fluid advection (huge rolling planetary billows!)
+  // Regional Jovian atmospheric chemistry tint (subtle dark terracotta-rust NH4SH belts vs cool ammonia-slate!)
+  float rustBand = smoothstep(0.32, 0.78, sin(p.z * 0.0095 + weather.g * 2.8) * 0.5 + 0.5);
+  chemTint = mix(vec3(0.88, 0.94, 1.06), vec3(1.24, 0.92, 0.80), rustBand * 0.68);
+
   vec3 cCoord = (pWorld + vec3(windXZ.x, 0.0, windXZ.y)) * vec3(0.0085, 0.016, 0.0085);
   vec3 curlVec = (texture(uCurlTex, cCoord).rgb * 2.0 - 1.0) * 7.5;
   vec3 pFlow = pWorld + curlVec + vec3(windXZ.x * 1.6, 0.0, windXZ.y * 1.6);
 
-  // Macro fluid volume (~130km horiz x ~58km vert) + mid-scale billowing cliffs (~30km)
   vec4 shapeMacro = texture(uShapeTex, pFlow * vec3(0.0078, 0.017, 0.0078));
   vec4 shapeDetail = vec4(0.5);
   float detailWeight = smoothstep(230.0, 32.0, distKm);
@@ -144,7 +171,6 @@ float sampleCloud(vec3 p, float alt, float distKm, out float stormPot, out float
     shapeDetail = texture(uShapeTex, pFine * vec3(0.036, 0.056, 0.036));
   }
 
-  // Organic domain-warped continent-sized supercell massif + grand winding 40km-wide storm canyon
   float distSuper = length(p.xz - SUPERCELL_XZ);
   float superWall = smoothstep(210.0, 55.0, distSuper);
   float valleyCurve = 14.0 + 28.0 * sin(p.z * 0.012 + 0.85) + (shapeMacro.r - 0.5) * 42.0;
@@ -157,9 +183,7 @@ float sampleCloud(vec3 p, float alt, float distKm, out float stormPot, out float
 
   float totalDensity = 0.0;
 
-  // =========================================================================
   // STRATUM A: High Stratospheric Ammonia Cirrus Veil (+90 .. +108 km)
-  // =========================================================================
   if (alt > 89.0 && alt < 108.0) {
     float cFrac = (alt - 89.0) / 19.0;
     float cProf = smoothstep(0.0, 0.42, cFrac) * smoothstep(1.0, 0.22, cFrac);
@@ -168,9 +192,7 @@ float sampleCloud(vec3 p, float alt, float distKm, out float stormPot, out float
     heightFrac = max(heightFrac, 0.96);
   }
 
-  // =========================================================================
-  // STRATUM B: Layer 1 Colossal Ammonia Supercell Deck (+32 .. +95 km, 60 KM THICK!)
-  // =========================================================================
+  // STRATUM B: Layer 1 Colossal Ammonia-Rust Supercell Deck (+32 .. +95 km, 60 km thick!)
   if (alt > 31.0 && alt < 96.0) {
     float domeBoost = shapeMacro.r * 13.0 + (shapeDetail.r - 0.5) * 6.5 * detailWeight;
     float topAlt = mix(62.0, 88.0, anvilH) + domeBoost;
@@ -207,12 +229,8 @@ float sampleCloud(vec3 p, float alt, float distKm, out float stormPot, out float
     }
   }
 
-  // =========================================================================
-  // STRATUM C: Layer 2 Multi-Tiered Floating Cloud Shelves & Curtains (-24 .. +34 km)
-  // Breaks up the 64km-tall chasm into layered megalophobic depth — NEVER a flat box room!
-  // =========================================================================
+  // STRATUM C: Layer 2 Multi-Tiered Floating Cloud Shelves (-24 .. +34 km)
   if (alt > -25.0 && alt < 35.0) {
-    // Undulating tiered strata ribbons hanging at varying altitudes across the 64km gulf
     float tierWave = sin(alt * 0.145 + shapeMacro.r * 3.2) * 0.5 + 0.5;
     float shelfCov = smoothstep(0.54, 0.88, shapeMacro.g * 0.58 + weather.r * 0.42);
     float rawShelf = tierWave * shelfCov - 0.34;
@@ -228,39 +246,67 @@ float sampleCloud(vec3 p, float alt, float distKm, out float stormPot, out float
     }
   }
 
-  // =========================================================================
-  // STRATUM D: The 110-KM-WIDE Jovian Rotating Mega-Cyclone (-34 .. +44 km, 78 km tall!)
-  // =========================================================================
-  if (alt > -35.0 && alt < 46.0 && rv < 115.0) {
+  // STRATUM D1: Fast Tight Ammonia Whirlwind (+20 .. +84 km, brisk spinning silver-blue funnel!)
+  if (alt > 20.0 && alt < 84.0 && rFast < 52.0) {
+    float fH = clamp((alt - 20.0) / 64.0, 0.0, 1.0);
+    float wRad = mix(9.0, 24.0, pow(fH, 1.2));
+    float ringBand = exp(-pow((rFast - wRad) / mix(5.0, 9.5, fH), 2.0)) * smoothstep(52.0, 34.0, rFast);
+    float ang = atan(dvFast.y, dvFast.x);
+    float rib = 0.5 + 0.5 * sin(ang * 4.0 - rFast * 0.22 + fH * 6.5 + uTime * 0.55);
+    float dFast = ringBand * rib * smoothstep(0.20, 0.75, shapeMacro.g) * 0.34;
+    if (dFast > totalDensity) {
+      totalDensity = dFast;
+      heightFrac = fH * 0.85;
+      layerMask = 0.25;
+      chemTint = vec3(0.95, 1.02, 1.15); // Crisp icy-ammonia pale tone
+      stormPot = max(stormPot, 0.90);
+    }
+  }
+
+  // STRATUM D2: Colossal 115 km Slow Jovian Mega-Cyclone (-34 .. +44 km, rusty-ochre & slate wall!)
+  if (alt > -35.0 && alt < 46.0 && rMega < 138.0) {
     float vH = clamp((alt + 32.0) / 76.0, 0.0, 1.0);
-    // Colossal flared cyclone eye: 18km radius at abyss base flaring to 56km radius at upper deck!
-    float wallRadius = mix(18.0, 56.0, pow(vH, 1.25));
-    float ringBand = exp(-pow((rv - wallRadius) / mix(12.0, 26.0, vH), 2.0));
-    float angle = atan(dv.y, dv.x);
-    float spiralRibbon = 0.50 + 0.50 * sin(angle * 3.0 + rv * 0.12 - vH * 5.8 - uTime * 0.14);
+    float wallRadius = mix(18.0, 58.0, pow(vH, 1.25));
+    float ringBand = exp(-pow((rMega - wallRadius) / mix(12.0, 26.0, vH), 2.0)) * smoothstep(138.0, 102.0, rMega);
+    float angle = atan(dvMega.y, dvMega.x);
+    float spiralRibbon = 0.50 + 0.50 * sin(angle * 3.0 + rMega * 0.12 - vH * 5.8 - uTime * 0.12);
     float vNoise = mix(shapeMacro.g, shapeMacro.r, 0.32);
     if (detailWeight > 0.01) {
       vNoise *= mix(1.0, 0.62 + 0.65 * shapeDetail.g, detailWeight * 0.72);
     }
-    float dVortex = ringBand * spiralRibbon * smoothstep(0.18, 0.72, vNoise) * 0.32;
+    float dVortex = ringBand * spiralRibbon * smoothstep(0.18, 0.72, vNoise) * 0.33;
     if (dVortex > totalDensity) {
       totalDensity = dVortex;
       heightFrac = vH * 0.72;
       layerMask = 0.52;
+      chemTint = mix(vec3(1.28, 0.86, 0.72), vec3(0.85, 0.92, 1.08), spiralRibbon); // Rust-ochre coiled ribbons!
       stormPot = max(stormPot, 0.95);
     }
   }
 
-  // =========================================================================
+  // STRATUM D3: Counter-Rotating Distant Dark-Violet Twin Storm (-28 .. +46 km, western horizon!)
+  if (alt > -28.0 && alt < 46.0 && rTwin < 104.0) {
+    float tH = clamp((alt + 28.0) / 74.0, 0.0, 1.0);
+    float wRad = mix(14.0, 40.0, pow(tH, 1.2));
+    float ringBand = exp(-pow((rTwin - wRad) / mix(10.0, 20.0, tH), 2.0)) * smoothstep(104.0, 76.0, rTwin);
+    float ang = atan(dvTwin.y, dvTwin.x);
+    float rib = 0.5 + 0.5 * sin(ang * 3.0 - rTwin * 0.14 + tH * 4.8 + uTime * 0.24);
+    float dTwin = ringBand * rib * smoothstep(0.20, 0.74, mix(shapeMacro.g, shapeMacro.r, 0.4)) * 0.31;
+    if (dTwin > totalDensity) {
+      totalDensity = dTwin;
+      heightFrac = tH * 0.65;
+      layerMask = 0.65;
+      chemTint = vec3(1.05, 0.88, 1.18); // Brooding dark plum-indigo storm wall!
+      stormPot = max(stormPot, 0.88);
+    }
+  }
+
   // STRATUM E: Layer 3 Deep Water-Storm Ocean & Towering Abyssal Chasms (-130 .. -24 km)
-  // Sculpted vertical abyssal walls + cascading cavernous canyons (NOT a flat fog floor!)
-  // =========================================================================
   if (alt < -22.0) {
     float oceanTop = -28.0 + 12.0 * lowerWave + (shapeMacro.r - 0.5) * 11.0;
     float depthBelow = oceanTop - alt;
     if (depthBelow > 0.0) {
       float topFade = smoothstep(0.0, 14.0, depthBelow);
-      // Carve monumental 60km vertical abyssal pillars & canyons so Layer 3 feels architecturally immense!
       float canyonWave = 0.5 + 0.5 * sin(p.x * 0.022 + shapeMacro.r * 3.4) * cos(p.z * 0.019 - shapeMacro.g * 2.8);
       float deepStrata = 0.46 + 0.54 * sin(alt * 0.11 + shapeMacro.r * 2.6);
       float oceanNoise = mix(shapeMacro.g, shapeMacro.r, 0.45) * (0.55 + 0.65 * canyonWave);
@@ -275,6 +321,7 @@ float sampleCloud(vec3 p, float alt, float distKm, out float stormPot, out float
         totalDensity = dOcean;
         heightFrac = clamp((alt + 110.0) / 85.0, 0.0, 1.0);
         layerMask = 1.0;
+        chemTint = vec3(0.80, 0.98, 1.12); // Cold pressurized deep water-storm tint
         stormPot = max(stormPot, 0.72);
       }
     }
@@ -284,7 +331,6 @@ float sampleCloud(vec3 p, float alt, float distKm, out float stormPot, out float
 }
 
 void main() {
-  // Deep space optimization: above 265 km altitude, skyPass renders the crisp full-res orbital planet!
   float volBlend = smoothstep(260.0, 128.0, uCamAltKm);
   if (volBlend <= 0.002) {
     outCloud = vec4(0.0, 0.0, 0.0, 1.0);
@@ -303,12 +349,11 @@ void main() {
   float blue = texture(uBlueNoiseTex, bnUv).r;
   float jitter = fract(blue + float(uFrame % 64) * 0.61803398875);
 
-  vec3 oc = uCamPos - P_CENTER;
   float tStart = 0.25;
   float tMax = 440.0;
 
   if (uCamAltKm > CLOUD_CEILING) {
-    vec2 hitTop = intersectSphere(oc, rd, PLANET_R + CLOUD_CEILING);
+    vec2 hitTop = intersectSphereExact(uCamRelCenter, rd, uCVolCeiling);
     if (hitTop.y <= 0.0) {
       outCloud = vec4(0.0, 0.0, 0.0, 1.0);
       outDepth = vec4(tMax, 0.0, 0.0, 1.0);
@@ -335,7 +380,6 @@ void main() {
   float baseStep = (uCamAltKm > CLOUD_CEILING) ? 1.15 : 0.65;
   t += baseStep * jitter;
 
-  // 68 adaptive exponential steps sweep cleanly from 0.25 km out to 440 km!
   const int MAX_STEPS = 68;
   int emptyStreak = 0;
 
@@ -348,32 +392,31 @@ void main() {
     if (alt > CLOUD_CEILING + 2.0 && rd.y > 0.02) break;
     if (alt < CLOUD_FLOOR) break;
 
-    // Smooth exponential growth covers hundreds of kilometers cleanly with zero stipple seams
     float ds = baseStep * (1.0 + t * 0.044);
 
     float stormPot, hFrac, layerMask;
-    float density = sampleCloud(p, alt, t, stormPot, hFrac, layerMask);
+    vec3 chemTint;
+    float density = sampleCloud(p, alt, t, stormPot, hFrac, layerMask, chemTint);
     density *= smoothstep(tMax, tMax - 85.0, t) * volBlend;
 
     if (density > 0.00025) {
       emptyStreak = 0;
 
-      // 1. Dark Obsidian Base + Fast 1-tap Starlight/Ringlight Top Crest Relief (smooth blend!)
+      // 1. Dark Obsidian Base + Mineral-Tinted Starlight/Ringlight Top Relief
       float upTap = (t < 240.0) ? sampleLightDensity(p + ringLightDir * 6.5) : density * 0.55;
       float upSample = mix(upTap, density * 0.55, smoothstep(165.0, 240.0, t));
       float upVis = exp(-upSample * 9.5);
       float upperAtmExposure = smoothstep(28.0, 88.0, alt);
-      vec3 topRelief = vec3(0.082, 0.092, 0.120) * upVis
-                     * (0.25 + 0.75 * hFrac) * (0.65 + 0.95 * ringPhase) * mix(0.18, 1.0, upperAtmExposure);
+      vec3 topRelief = vec3(0.082, 0.090, 0.114) * chemTint * upVis
+                     * (0.25 + 0.75 * hFrac) * (0.65 + 0.95 * ringPhase) * mix(0.20, 1.0, upperAtmExposure);
 
       vec3 darkAmbient = mix(
-        vec3(0.006, 0.0085, 0.0155),
+        vec3(0.0065, 0.0082, 0.0145),
         vec3(0.0042, 0.0095, 0.0165),
         layerMask
-      ) * (0.35 + 0.65 * hFrac);
+      ) * chemTint * (0.35 + 0.65 * hFrac);
 
       // 2. Haunting Distant Deep-Storm Sheet Luminescence & Abyssal Under-Glow
-      // Keeps colossal 60km canyons & the 110km mega-cyclone subtly silhouetted even in quiet moments!
       float slowPulse = 0.5 + 0.5 * sin(uTime * 0.55 + p.x * 0.016 + p.z * 0.013);
       float sheetCell = smoothstep(0.58, 0.94, sin(p.x * 0.019 + uTime * 0.12) * cos(p.z * 0.017 - uTime * 0.09) * 0.5 + 0.5);
       float abyssHint = smoothstep(42.0, 18.0, alt) * 0.34 + layerMask * smoothstep(-10.0, -58.0, alt) * 0.72;
@@ -382,7 +425,7 @@ void main() {
 
       vec3 scatterLight = topRelief + darkAmbient + deepUnderGlow;
 
-      // 3. Sculptural Multi-Scattering Jovian Superbolt Illumination (Smooth C2 Window!)
+      // 3. Sculptural Multi-Scattering Jovian Superbolt Illumination
       for (int k = 0; k < ${MAX_VOLUMETRIC_FLASHES}; k++) {
         vec4 pr = uFlashPosRad[k];
         vec4 cp = uFlashColPow[k];
@@ -422,18 +465,17 @@ void main() {
         float atten = win / (1.0 + dist2 / (rad * rad * 0.26));
 
         vec3 deepScatterTint = mix(cp.rgb * vec3(0.42, 0.62, 1.05), cp.rgb, clamp(m0 / max(multiScatter, 0.001), 0.0, 1.0));
-        scatterLight += deepScatterTint * (power * atten * multiScatter * powder);
+        // Cloud mineral tint subtly colors the scattered storm glow (rust clouds scatter slightly warmer slate-violet!)
+        scatterLight += deepScatterTint * mix(vec3(1.0), chemTint, 0.32) * (power * atten * multiScatter * powder);
       }
 
-      // 4. Craft Crimson Anti-Collision Beacon Scatter (strictly close vapor < 1.2 km!)
+      // 4. Craft Crimson Anti-Collision Beacon Scatter
       if (uBeaconIntensity > 0.01 && t < 1.4) {
         float bWin = max(0.0, 1.0 - (t / 1.4) * (t / 1.4));
         float bAtten = (bWin * bWin) / (1.0 + (t * t) / 0.12);
         scatterLight += vec3(1.65, 0.06, 0.04) * (uBeaconIntensity * bAtten * 0.55);
       }
 
-      // Authentic Dark Planetary Aerial Perspective (crucial for 100-400 km megalophobic depth!)
-      // Distant giant cloud walls softly recede into brooding indigo-charcoal atmospheric haze!
       float aerial = 1.0 - exp(-t / 235.0);
       vec3 horizonMist = mix(vec3(0.006, 0.010, 0.020), vec3(0.004, 0.011, 0.020), layerMask);
       scatterLight = mix(scatterLight, horizonMist, aerial * 0.78);
@@ -458,7 +500,6 @@ void main() {
     t += ds;
   }
 
-  // Smooth aerial fog floor so distant abyss horizons never show hard geometric cuts
   float meanDepth = (depthDen > 0.001) ? (depthNum / depthDen) : tMax;
   outCloud = vec4(accumLight, transmittance);
   outDepth = vec4(meanDepth, 0.0, 0.0, 1.0);
@@ -555,6 +596,8 @@ export class CloudPass {
     volumes: VolumeTextures;
     lightning: LightningSystem;
     camPos: Vec3;
+    camRelCenter: Vec3;
+    cVolCeiling: number;
     camAltKm: number;
     right: Vec3;
     up: Vec3;
@@ -587,6 +630,8 @@ export class CloudPass {
     gl.uniform1i(this.uRay.loc('uBlueNoiseTex'), 3);
 
     gl.uniform3fv(this.uRay.loc('uCamPos'), params.camPos);
+    gl.uniform3fv(this.uRay.loc('uCamRelCenter'), params.camRelCenter);
+    gl.uniform1f(this.uRay.loc('uCVolCeiling'), params.cVolCeiling);
     gl.uniform1f(this.uRay.loc('uCamAltKm'), params.camAltKm);
     gl.uniform3fv(this.uRay.loc('uCamRight'), params.right);
     gl.uniform3fv(this.uRay.loc('uCamUp'), params.up);

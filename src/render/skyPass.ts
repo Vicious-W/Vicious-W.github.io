@@ -1,15 +1,22 @@
-// Full-resolution (2560x1600) Star System A Deep Space & Orbital Gas Giant Renderer:
-// - Crisp multi-magnitude starfield, faint galactic dust lane, and distant terrestrial outpost planet
-// - Exact analytic 3D Gas Giant Sphere (R = 6,000 km) with swirling Jupiter zonal bands (via 3D volume texture),
-//   great dark cyclone at the dive target, grazing sunlit crescent & thin Rayleigh atmospheric limb,
-//   and continent-sized silent blue-white lightning cells flickering across the dark night-side hemisphere!
-// - True 3D depth-ordered Cassini planetary rings (front arc passes across dark planet, back arc occluded,
-//   planetary umbra shadow cuts cleanly across the ring sweep!)
-// - Seamless transition down into the 3D volumetric Jovian cloud interior (alt < 120 km).
+// Full-resolution (2560x1600) Real Jupiter-Scale (R = 70,000 km) Deep Space & Orbital Renderer:
+// - Exact CPU float64 ray-sphere constants (zero precision shimmer from 230,000 km down to 1 meter!)
+// - Rich, diverse living Jovian atmosphere:
+//   * Counter-rotating multi-speed zonal jet streams & Kelvin-Helmholtz shear curls
+//   * Mineral-rich dark nocturnal bands (burnt rust-terracotta, smoked cream-ochre, umber, Juno polar steel-indigo)
+//   * 6 distinct Jovian storm systems of varied size, color, spin speed & direction:
+//     (Great Crimson-Rust Anticyclone ~18,000 km, Great Dark Entry Cyclone ~14,000 km,
+//      String of 3 Pearl-White Ovals, Amber-Ochre Turbulent Barge, Juno Polar Cyan-Slate Cyclones,
+//      plus fast shear eddies & varied night-side storm lightning clusters!)
+// - Exact 3D depth-sorted Cassini planetary rings with planet umbra shadow.
 
 import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
 import { Vec3 } from '../core/math';
-import { PLANET_CENTER, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from '../world/atmosphereConfig';
+import {
+  PLANET_ATMO_OUTER_R,
+  PLANET_CLOUD_TOP_R,
+  PLANET_RADIUS_KM,
+  PLANET_RING_NORMAL,
+} from '../world/atmosphereConfig';
 
 const SKY_FRAG = `#version 300 es
 precision highp float;
@@ -19,7 +26,10 @@ in vec2 vUv;
 out vec4 fragColor;
 
 uniform sampler3D uShapeTex;
-uniform vec3 uCamPos;
+uniform vec3 uCamRelCenter;   // Exact float64 (camPos - planetCenter)
+uniform float uCCloudTop;     // Exact float64 (|oc|-R_cloud)*(|oc|+R_cloud)
+uniform float uCAtmoOuter;    // Exact float64 (|oc|-R_atmo)*(|oc|+R_atmo)
+uniform float uCamAltKm;
 uniform vec3 uCamRight;
 uniform vec3 uCamUp;
 uniform vec3 uCamForward;
@@ -27,17 +37,15 @@ uniform float uTanHalfFov;
 uniform float uAspect;
 uniform float uTime;
 uniform float uGlobalFlash;
-uniform float uCamAltKm;
 
 const float PLANET_R = ${PLANET_RADIUS_KM.toFixed(1)};
-const float CLOUD_TOP_R = ${(PLANET_RADIUS_KM + 86.0).toFixed(1)};
-const float ATMO_OUTER_R = ${(PLANET_RADIUS_KM + 275.0).toFixed(1)};
-const vec3 P_CENTER = vec3(${PLANET_CENTER[0].toFixed(1)}, ${PLANET_CENTER[1].toFixed(1)}, ${PLANET_CENTER[2].toFixed(1)});
+const float CLOUD_TOP_R = ${PLANET_CLOUD_TOP_R.toFixed(1)};
+const float ATMO_OUTER_R = ${PLANET_ATMO_OUTER_R.toFixed(1)};
 const vec3 RING_N = vec3(${PLANET_RING_NORMAL[0].toFixed(5)}, ${PLANET_RING_NORMAL[1].toFixed(5)}, ${PLANET_RING_NORMAL[2].toFixed(5)});
 
-// Star System A distant sun behind-left of the planet:
-// Keeps the entire dive hemisphere in TRUE BROODING NIGHT while sculpting a haunting thin sunlit crescent limb!
-const vec3 SUN_DIR = normalize(vec3(-0.74, -0.44, -0.51));
+// Grazing back-left sun keeps the dive side in brooding night while lighting a haunting crescent terminator
+// that reveals the Great Crimson Anticyclone, Pearl Ovals, and swirling Jovian bands!
+const vec3 SUN_DIR = normalize(vec3(-0.74, -0.34, -0.58));
 
 float hash13(vec3 p3) {
   p3 = fract(p3 * 0.1031);
@@ -88,12 +96,10 @@ vec3 starLayer(vec3 dir, float scale, float density, float brightness) {
   return col * core * brightness * (0.28 + 0.72 * pow(rnd.y, 1.8)) * twinkle;
 }
 
-// Analytic ray-sphere intersection relative to sphere center (oc = ro - center).
-// Returns vec2(tNear, tFar); returns vec2(-1.0) on miss.
-vec2 intersectSphere(vec3 oc, vec3 rd, float r) {
+// Cancellation-free ray-sphere intersection using exact float64 cExact = (|oc|-R)*(|oc|+R).
+vec2 intersectSphereExact(vec3 oc, vec3 rd, float cExact) {
   float b = dot(oc, rd);
-  float c = dot(oc, oc) - r * r;
-  float h = b * b - c;
+  float h = b * b - cExact;
   if (h < 0.0) return vec2(-1.0);
   h = sqrt(h);
   return vec2(-b - h, -b + h);
@@ -107,16 +113,15 @@ vec4 evalRings(vec3 oc, vec3 rd, out float tRingOut) {
   float tRing = -dot(oc, RING_N) / denom;
   if (tRing <= 0.0) return vec4(0.0);
 
-  vec3 hit = oc + rd * tRing; // Planet-centered ring hit point
+  vec3 hit = oc + rd * tRing;
   float rDist = length(hit);
-  float rInner = PLANET_R * 1.26;
-  float rOuter = PLANET_R * 2.22;
+  float rInner = PLANET_R * 1.28;
+  float rOuter = PLANET_R * 2.26;
   if (rDist <= rInner || rDist >= rOuter) return vec4(0.0);
 
   tRingOut = tRing;
   float u = (rDist - rInner) / (rOuter - rInner);
 
-  // Ethereal asymmetric Cassini-style ring bands (C, B, Cassini Division, A, Encke Gap)
   float n0 = noise3(vec3(u * 14.0, 1.7, 3.2));
   float n1 = noise3(vec3(u * 44.0, 5.1, 2.3));
   float n2 = noise3(vec3(u * 120.0, 8.4, 0.9));
@@ -128,21 +133,44 @@ vec4 evalRings(vec3 oc, vec3 rd, out float tRingOut) {
   float micro = 0.72 + 0.20 * n1 + 0.08 * n2;
   float density = (ringC + ringB + ringA) * cassini * encke * micro;
 
-  // Cast crisp cylindrical planetary umbra shadow across the night-side ring sweep!
   float proj = dot(hit, SUN_DIR);
   float perpDist = length(hit - SUN_DIR * proj);
-  float inShadow = (proj < 0.0) ? smoothstep(CLOUD_TOP_R * 0.97, CLOUD_TOP_R * 1.045, perpDist) : 1.0;
+  float inShadow = (proj < 0.0) ? smoothstep(CLOUD_TOP_R * 0.97, CLOUD_TOP_R * 1.04, perpDist) : 1.0;
 
-  // Subtle forward/grazing ice-dust illumination (pale silver-taupe, cool dark shadow)
-  vec3 ringCol = mix(vec3(0.24, 0.25, 0.30), vec3(0.46, 0.44, 0.46), n1);
-  vec3 radiance = ringCol * density * mix(0.014, 0.52, inShadow);
-  float alpha = clamp(density * 0.78, 0.0, 0.85);
+  vec3 ringCol = mix(vec3(0.24, 0.24, 0.28), vec3(0.48, 0.43, 0.41), n1);
+  vec3 radiance = ringCol * density * mix(0.015, 0.50, inShadow);
+  float alpha = clamp(density * 0.76, 0.0, 0.84);
   return vec4(radiance, alpha);
 }
 
-// Render the colossal Jupiter-scale planet sphere when viewed from deep space / high orbit.
+// Helper: evaluate an elliptical swirling Jovian storm vortex on the unit sphere!
+// Returns vec2(stormMask, swirlPattern) with zero pole pinch!
+vec2 evalJovianStorm(
+  vec3 n, vec3 centerDir, vec3 axisY,
+  float radZonal, float radMerid, float spinSpeed, float swirlTwist, float turbVal
+) {
+  // Local tangent basis aligned with zonal (east-west) & meridional (north-south) directions
+  vec3 east = normalize(cross(axisY, centerDir));
+  vec3 north = cross(centerDir, east);
+  float ang = acos(clamp(dot(n, centerDir), -1.0, 1.0));
+  if (ang > max(radZonal, radMerid) * 1.85) return vec2(0.0);
+
+  vec3 d = n - centerDir * dot(n, centerDir);
+  vec2 uv = vec2(dot(d, east) / radZonal, dot(d, north) / radMerid);
+  float r = length(uv);
+  float mask = smoothstep(1.35, 0.22, r);
+  if (mask <= 0.001) return vec2(0.0);
+
+  float eyeSmooth = smoothstep(0.0, 0.14, r);
+  float theta = atan(uv.y, uv.x) + swirlTwist * exp(-r * 1.65) + uTime * spinSpeed;
+  float arms = mix(0.5, 0.5 + 0.5 * sin(theta * 3.0 + turbVal * 3.4 - r * 3.8), eyeSmooth);
+  // Subtle bright outer collar ring vs churning inner core
+  float collar = smoothstep(0.55, 0.92, r) * smoothstep(1.32, 0.92, r);
+  return vec2(mask, clamp(arms * 0.78 + collar * 0.35, 0.0, 1.0));
+}
+
+// Rich, multi-storm, counter-rotating NASA Juno-inspired nocturnal gas giant shader!
 vec3 shadeOrbitalPlanet(vec3 surfN, vec3 rd) {
-  // Build equatorial orthonormal basis aligned with RING_N so Jupiter belts wrap parallel to the rings!
   vec3 axisY = RING_N;
   vec3 axisX = normalize(cross(vec3(0.0, 1.0, 0.0), axisY));
   vec3 axisZ = cross(axisX, axisY);
@@ -151,53 +179,129 @@ vec3 shadeOrbitalPlanet(vec3 surfN, vec3 rd) {
   float lat = asin(clamp(eqP.y, -1.0, 1.0));
   float lon = atan(eqP.z, eqP.x);
 
-  // Subtle differential planetary rotation & Kelvin-Helmholtz fluid shear!
-  float drift = uTime * 0.0006;
-  vec3 n3 = surfN * 2.8 + vec3(drift, 0.0, -drift * 0.6);
-  vec4 f1 = texture(uShapeTex, fract(n3));
-  vec4 f2 = texture(uShapeTex, fract(surfN * 7.5 + (f1.rgb - 0.5) * 0.35 + vec3(drift * 1.8, 0.0, 0.0)));
+  // Counter-rotating multi-speed zonal jet streams! Different latitudes drift at opposite directions & speeds!
+  float jetDir = sin(lat * 15.0 + 0.4) * 0.0085 + sin(lat * 29.0) * 0.0042;
+  float shearLon = lon + uTime * jetDir;
+  vec3 advN = axisX * (cos(lat) * cos(shearLon)) + axisY * sin(lat) + axisZ * (cos(lat) * sin(shearLon));
 
-  // Swirl-warped zonal storm belts (classic brooding Jovian bands + eddies!)
-  float shearLat = lat + (f1.r - 0.5) * 0.14 + (f2.g - 0.5) * 0.055;
-  float belt1 = sin(shearLat * 18.0 + f1.g * 1.6) * 0.5 + 0.5;
-  float belt2 = sin(shearLat * 42.0 - f2.r * 2.1 + 0.8) * 0.5 + 0.5;
-  float festoon = smoothstep(0.32, 0.78, f2.b * 0.6 + f1.r * 0.4);
+  // Multi-scale 3D seamless fluid eddies & Kelvin-Helmholtz wave curls along band boundaries
+  vec4 fMacro = texture(uShapeTex, fract(advN * 2.6 + vec3(uTime * 0.0005, 0.0, 0.0)));
+  vec4 fMid   = texture(uShapeTex, fract(advN * 7.2 + (fMacro.rgb - 0.5) * 0.42));
+  vec4 fFine  = texture(uShapeTex, fract(advN * 18.0 + (fMid.rgb - 0.5) * 0.28));
 
-  // Colossal Great Dark Entry Cyclone centered right at the dive pole (0, +1, 0) — smooth eye with zero pinch!
-  float poleDist = acos(clamp(surfN.y, -1.0, 1.0));
-  float cycloneMask = smoothstep(0.26, 0.035, poleDist);
-  float eyeSmooth = smoothstep(0.0, 0.032, poleDist);
-  float swirlAng = atan(surfN.z, surfN.x) + 4.4 * exp(-poleDist * 9.0) + uTime * 0.015;
-  float cycloneArms = mix(0.5, 0.5 + 0.5 * sin(swirlAng * 3.0 + f2.r * 3.2), eyeSmooth);
-  float cycloneEye = smoothstep(0.05, 0.008, poleDist);
+  // Domain-warped latitude produces realistic sinuous Jovian belts, plumes & festoons
+  float shearLat = lat + (fMacro.r - 0.5) * 0.13 + (fMid.g - 0.5) * 0.055 + (fFine.b - 0.5) * 0.018;
+  float bMajor = sin(shearLat * 16.0 + fMacro.g * 1.5) * 0.5 + 0.5;
+  float bSub   = sin(shearLat * 38.0 - fMid.r * 2.4 + 0.9) * 0.5 + 0.5;
+  float bFine  = sin(shearLat * 76.0 + fFine.g * 3.1) * 0.5 + 0.5;
+  float festoon = smoothstep(0.28, 0.78, fMid.b * 0.58 + fFine.r * 0.42);
 
-  // Brooding, low-key dark gas giant albedo (muted charcoal-slate, pale cold ochre-gray belts, dark storm eye)
-  vec3 darkBelt = vec3(0.055, 0.062, 0.085);
-  vec3 midZone = vec3(0.16, 0.165, 0.19);
-  vec3 paleBand = vec3(0.28, 0.26, 0.26);
-  vec3 albedo = mix(darkBelt, midZone, belt1);
-  albedo = mix(albedo, paleBand, belt2 * festoon * 0.58);
-  albedo = mix(albedo, vec3(0.035, 0.046, 0.075) * (0.55 + 0.75 * cycloneArms), cycloneMask * 0.80);
-  albedo *= (1.0 - cycloneEye * 0.45);
+  // Authentic brooding mineral Jovian band chemistry (terracotta-rust, cream-ochre, dark umber, Juno polar slate-indigo!)
+  vec3 deepUmber   = vec3(0.075, 0.058, 0.062);
+  vec3 rustBelt    = vec3(0.235, 0.115, 0.082);
+  vec3 ochreZone   = vec3(0.325, 0.275, 0.228);
+  vec3 creamPlume  = vec3(0.415, 0.375, 0.330);
+  vec3 polarIndigo = vec3(0.065, 0.115, 0.205);
+  vec3 polarCyan   = vec3(0.115, 0.195, 0.285);
 
-  // Haunting grazing crescent sunlight + dramatic nightside darkness with subtle ring-shine relief
+  // Mix equatorial rusty/ochre belts with pale cream ammonia zones & dark umber lanes
+  vec3 albedo = mix(deepUmber, rustBelt, smoothstep(0.20, 0.72, bMajor));
+  albedo = mix(albedo, ochreZone, smoothstep(0.42, 0.85, bSub) * (0.55 + 0.45 * festoon));
+  albedo = mix(albedo, creamPlume, smoothstep(0.66, 0.95, bMajor * 0.5 + bFine * 0.5) * festoon * 0.70);
+
+  // Juno-inspired high-latitude cold slate-indigo & cyan-blue polar bands!
+  float polarMask = smoothstep(0.42, 0.86, abs(eqP.y));
+  vec3 polarCol = mix(polarIndigo, polarCyan, bSub * 0.6 + fMid.g * 0.4);
+  albedo = mix(albedo, polarCol, polarMask * 0.78);
+
+  // =========================================================================
+  // DIVERSE NAMED JOVIAN STORM ECOSYSTEM (Different sizes, colors, speeds, directions!)
+  // =========================================================================
+  float stormElectricBoost = 0.0;
+
+  // 1. THE GREAT CRIMSON-RUST ANTICYCLONE (~18,000 km across — Jupiter Great Red Spot scale!)
+  // Positioned prominently on the mid-left hemisphere catching dramatic grazing terminator light!
+  vec2 grs = evalJovianStorm(
+    surfN, normalize(vec3(-0.34, 0.80, 0.49)), axisY,
+    0.20, 0.125, -0.022, 4.6, fFine.r
+  );
+  if (grs.x > 0.001) {
+    vec3 grsCore = mix(vec3(0.28, 0.085, 0.055), vec3(0.46, 0.165, 0.095), grs.y);
+    vec3 grsRim = vec3(0.38, 0.30, 0.24);
+    vec3 grsCol = mix(grsCore, grsRim, smoothstep(0.55, 0.98, grs.y) * 0.42);
+    albedo = mix(albedo, grsCol, grs.x * 0.92);
+    stormElectricBoost = max(stormElectricBoost, grs.x * 0.65);
+  }
+
+  // 2. THE GREAT DARK ENTRY SUPER-CYCLONE (~14,000 km deep obsidian-indigo maelstrom at dive target!)
+  vec2 entryCyc = evalJovianStorm(
+    surfN, normalize(vec3(0.02, 0.985, 0.14)), axisY,
+    0.16, 0.145, 0.032, -4.4, fMid.g
+  );
+  if (entryCyc.x > 0.001) {
+    vec3 cycCol = mix(vec3(0.028, 0.042, 0.078), vec3(0.11, 0.155, 0.24), entryCyc.y);
+    albedo = mix(albedo, cycCol, entryCyc.x * 0.88);
+    stormElectricBoost = max(stormElectricBoost, entryCyc.x * 0.95);
+  }
+
+  // 3. STRING OF 3 FAST-SPINNING PEARL-WHITE / IVORY OVALS (~4,500-6,500 km each!)
+  vec2 p1 = evalJovianStorm(surfN, normalize(vec3(0.24, 0.86, 0.45)), axisY, 0.075, 0.058, 0.068, 3.8, fFine.g);
+  vec2 p2 = evalJovianStorm(surfN, normalize(vec3(0.45, 0.77, 0.44)), axisY, 0.068, 0.052, 0.075, 4.1, fFine.b);
+  vec2 p3 = evalJovianStorm(surfN, normalize(vec3(-0.06, 0.86, 0.50)), axisY, 0.062, 0.048, 0.082, 3.6, fFine.r);
+  float pearlMask = max(p1.x, max(p2.x, p3.x));
+  if (pearlMask > 0.001) {
+    float pSwirl = max(p1.x * p1.y, max(p2.x * p2.y, p3.x * p3.y));
+    vec3 pearlCol = mix(vec3(0.32, 0.30, 0.28), vec3(0.52, 0.48, 0.44), pSwirl);
+    albedo = mix(albedo, pearlCol, pearlMask * 0.85);
+    stormElectricBoost = max(stormElectricBoost, pearlMask * 0.55);
+  }
+
+  // 4. ELONGATED AMBER-OCHRE TURBULENT BARGE STORM (~11,500 km fast chaotic golden-umber wedge!)
+  vec2 barge = evalJovianStorm(
+    surfN, normalize(vec3(-0.46, 0.68, 0.56)), axisY,
+    0.16, 0.068, 0.055, -5.2, fFine.b
+  );
+  if (barge.x > 0.001) {
+    vec3 bargeCol = mix(vec3(0.18, 0.11, 0.055), vec3(0.42, 0.28, 0.14), barge.y);
+    albedo = mix(albedo, bargeCol, barge.x * 0.86);
+    stormElectricBoost = max(stormElectricBoost, barge.x * 0.60);
+  }
+
+  // 5. JUNO POLAR CYAN-SLATE CYCLONE CLUSTER (~8,500 km & ~6,500 km cool deep-teal storms on upper-right!)
+  vec2 pol1 = evalJovianStorm(surfN, normalize(vec3(0.38, 0.84, -0.38)), axisY, 0.115, 0.10, -0.048, 4.9, fFine.r);
+  vec2 pol2 = evalJovianStorm(surfN, normalize(vec3(0.16, 0.90, -0.40)), axisY, 0.085, 0.078, 0.058, -4.2, fMid.r);
+  float polMask = max(pol1.x, pol2.x);
+  if (polMask > 0.001) {
+    float polSwirl = max(pol1.x * pol1.y, pol2.x * pol2.y);
+    vec3 polStormCol = mix(vec3(0.045, 0.095, 0.165), vec3(0.16, 0.28, 0.38), polSwirl);
+    albedo = mix(albedo, polStormCol, polMask * 0.86);
+    stormElectricBoost = max(stormElectricBoost, polMask * 0.80);
+  }
+
+  // 6. SCATTERED SMALLER DARK VIOLET-UMBER SHEAR EDDIES across all band boundaries!
+  float eddyMask = smoothstep(0.68, 0.92, fMid.a * 0.65 + fFine.r * 0.35) * (1.0 - polarMask * 0.5);
+  albedo = mix(albedo, vec3(0.14, 0.095, 0.135), eddyMask * 0.45);
+
+  // =========================================================================
+  // BROODING NOCTURNAL LIGHTING: Grazing Crescent Terminator + Subtle Ring-Shine
+  // =========================================================================
   float ndl = dot(surfN, SUN_DIR);
-  float sunWrap = smoothstep(-0.10, 0.55, ndl);
-  float terminatorWarm = exp(-pow((ndl - 0.02) / 0.12, 2.0)) * 0.32;
+  float sunWrap = smoothstep(-0.12, 0.56, ndl);
+  float terminatorWarm = exp(-pow((ndl - 0.02) / 0.13, 2.0)) * 0.35;
 
-  // Subtle silvery ring-shine illuminates the dark nightside bands just enough to feel colossal & textured!
+  // Ring-shine gently illuminates the dark nightside bands & storms so their varied colors remain ominously legible!
   float ndv = max(0.0, dot(surfN, -rd));
-  float ringShine = (0.075 + 0.045 * abs(eqP.y)) * (0.45 + 0.55 * belt1);
+  float ringShine = (0.115 + 0.065 * abs(eqP.y)) * (0.50 + 0.50 * bMajor);
 
-  float limb = pow(1.0 - ndv, 3.4);
-  vec3 dayCol = albedo * (sunWrap * 1.25) + vec3(0.28, 0.22, 0.19) * terminatorWarm * albedo;
-  vec3 nightCol = albedo * ringShine * vec3(0.70, 0.82, 1.05);
-  vec3 limbScatter = vec3(0.18, 0.28, 0.46) * limb * smoothstep(-0.32, 0.28, ndl) * 0.90
-                   + vec3(0.022, 0.034, 0.058) * limb; // eerie faint airglow outlining the pitch-black night sphere!
+  float limb = pow(1.0 - ndv, 3.3);
+  vec3 dayCol = albedo * (sunWrap * 1.32) + vec3(0.32, 0.22, 0.16) * terminatorWarm * albedo;
+  vec3 nightCol = albedo * ringShine * vec3(0.84, 0.88, 1.04);
+  vec3 limbScatter = vec3(0.20, 0.30, 0.48) * limb * smoothstep(-0.32, 0.28, ndl) * 0.88
+                   + vec3(0.020, 0.032, 0.054) * limb;
 
   vec3 col = dayCol + nightCol + limbScatter;
 
-  // Cast crisp ring shadow onto the sunlit side of the planet!
+  // Cast crisp ring shadow onto the sunlit crescent!
   float denomR = dot(SUN_DIR, RING_N);
   if (ndl > -0.05 && abs(denomR) > 1e-4) {
     vec3 surfP = surfN * CLOUD_TOP_R;
@@ -205,8 +309,8 @@ vec3 shadeOrbitalPlanet(vec3 surfN, vec3 rd) {
     if (tRS > 0.0) {
       vec3 rHit = surfP + SUN_DIR * tRS;
       float rD = length(rHit);
-      if (rD > PLANET_R * 1.26 && rD < PLANET_R * 2.22) {
-        float ru = (rD - PLANET_R * 1.26) / (PLANET_R * 0.96);
+      if (rD > PLANET_R * 1.28 && rD < PLANET_R * 2.26) {
+        float ru = (rD - PLANET_R * 1.28) / (PLANET_R * 0.98);
         float rMask = smoothstep(0.0, 0.15, ru) * smoothstep(1.0, 0.85, ru)
                     * (1.0 - 0.85 * exp(-pow((ru - 0.585) / 0.028, 2.0)));
         col *= (1.0 - rMask * 0.58 * sunWrap);
@@ -214,34 +318,38 @@ vec3 shadeOrbitalPlanet(vec3 surfN, vec3 rd) {
     }
   }
 
-  // Continent-sized silent blue-white storm lightning flickering deep inside the dark night-side cloud bands!
-  float nightMask = smoothstep(0.18, -0.08, ndl);
+  // =========================================================================
+  // DIVERSE CONTINENT-SIZED NIGHT-SIDE STORM LIGHTNING (Zero square borders!)
+  // =========================================================================
+  float nightMask = smoothstep(0.22, -0.06, ndl);
   if (nightMask > 0.01) {
-    // Tiled spherical storm cells around the planet + extra activity inside the entry cyclone!
-    vec3 cellCoord = surfN * 26.0;
+    vec3 cellCoord = surfN * 28.0;
     vec3 cellId = floor(cellCoord);
     vec3 cellLocal = fract(cellCoord) - 0.5;
     vec3 rnd = hash33(cellId);
-    // Concentrate storms along active belts & around the Great Entry Cyclone
-    float stormActive = step(0.84 - cycloneMask * 0.28, rnd.x);
-    if (stormActive > 0.5) {
-      float period = 2.6 + rnd.y * 5.2;
-      float phase = mod(uTime + rnd.z * 37.0, period);
-      float s0 = exp(-phase * 14.0) * step(0.0, phase);
-      float s1 = exp(-(phase - 0.11) * 16.0) * step(0.11, phase) * 0.78;
-      float s2 = exp(-(phase - 0.24) * 18.0) * step(0.24, phase) * 0.52;
+    // Concentrate electrical bursts inside active storm systems & shear belts
+    float threshold = 0.82 - stormElectricBoost * 0.34;
+    if (rnd.x > threshold) {
+      // Varied cadence: fast crackling cells vs slow massive Jovian superbolts!
+      float period = mix(1.8, 6.2, rnd.y);
+      float phase = mod(uTime + rnd.z * 43.0, period);
+      float s0 = exp(-phase * mix(16.0, 8.0, rnd.y)) * step(0.0, phase);
+      float s1 = exp(-(phase - 0.11) * 15.0) * step(0.11, phase) * 0.78;
+      float s2 = exp(-(phase - 0.24) * 17.0) * step(0.24, phase) * 0.52;
       float pulse = max(s0, max(s1, s2));
       if (pulse > 0.01) {
         vec3 centerOff = (rnd - 0.5) * 0.34;
         float distCell = length(cellLocal - centerOff);
-        // Smooth circular window hits 0.0 at r = 0.32 (strictly inside cube face at 0.5 - 0.17 = 0.33 -> ZERO square borders!)
         float cellWin = smoothstep(0.32, 0.05, distCell);
         if (cellWin > 0.001) {
-          float coreGlow = exp(-distCell * distCell * 52.0);
-          float wideHalo = exp(-distCell * distCell * 12.0) * 0.42;
-          float cloudDiffuse = 0.60 + 0.40 * f2.r;
-          vec3 boltCol = mix(vec3(0.30, 0.62, 1.0), vec3(0.74, 0.88, 1.0), coreGlow);
-          col += boltCol * (coreGlow * 1.35 + wideHalo) * cellWin * cloudDiffuse * pulse * nightMask * (0.75 + 0.55 * cycloneMask);
+          float coreGlow = exp(-distCell * distCell * 54.0);
+          float wideHalo = exp(-distCell * distCell * 13.0) * 0.44;
+          float cloudDiffuse = 0.58 + 0.42 * fFine.r;
+          // Distinct electrical colors per storm type: classic blue-white, deep polar cyan, or subtle violet-blue!
+          vec3 boltBase = mix(vec3(0.30, 0.62, 1.0), vec3(0.22, 0.80, 1.0), step(0.62, rnd.z));
+          boltBase = mix(boltBase, vec3(0.56, 0.46, 1.0), step(0.84, rnd.z));
+          vec3 boltCol = mix(boltBase, vec3(0.78, 0.90, 1.0), coreGlow);
+          col += boltCol * (coreGlow * 1.45 + wideHalo) * cellWin * cloudDiffuse * pulse * nightMask * (0.72 + 0.62 * stormElectricBoost);
         }
       }
     }
@@ -258,13 +366,11 @@ void main() {
     uCamUp * (ndc.y * uTanHalfFov)
   );
 
-  vec3 oc = uCamPos - P_CENTER;
+  vec3 oc = uCamRelCenter;
   float camAlt = uCamAltKm;
 
-  // Exterior space visibility fades smoothly out as you descend beneath the 96km cloud ceiling!
   float upperAtmClear = smoothstep(78.0, 122.0, camAlt);
 
-  // 1. Deep starry space background
   vec3 col = vec3(0.0010, 0.0014, 0.0026);
 
   if (upperAtmClear > 0.002) {
@@ -307,63 +413,56 @@ void main() {
       col += vec3(0.24, 0.31, 0.42) * halo * upperAtmClear;
     }
 
-    // 2. Analytic 3D Planet Sphere, Outer Atmospheric Halo & Planetary Rings (exact depth sorting!)
-    vec2 hitPlanet = intersectSphere(oc, rd, CLOUD_TOP_R);
-    vec2 hitAtmo = intersectSphere(oc, rd, ATMO_OUTER_R);
+    // Exact float64-backed ray-sphere intersections at true Jupiter R = 70,000 km!
+    vec2 hitPlanet = intersectSphereExact(oc, rd, uCCloudTop);
+    vec2 hitAtmo = intersectSphereExact(oc, rd, uCAtmoOuter);
 
     float tPlanet = (hitPlanet.x > 0.0) ? hitPlanet.x : -1.0;
     float tRing = -1.0;
     vec4 ringEval = evalRings(oc, rd, tRing);
 
-    // 2a. Rear ring arc (behind planet or missing planet)
-    if (tRing > 0.0 && (tPlanet < 0.0 || tRing > tPlanet)) {
-      if (tPlanet < 0.0) {
-        // Unoccluded ring sweeping through starry space
-        col = col * (1.0 - ringEval.a * 0.65 * upperAtmClear) + ringEval.rgb * upperAtmClear;
-      }
+    // 2a. Rear ring arc (unoccluded by planet)
+    if (tRing > 0.0 && tPlanet < 0.0) {
+      col = col * (1.0 - ringEval.a * 0.65 * upperAtmClear) + ringEval.rgb * upperAtmClear;
     }
 
-    // 2b. Outer atmospheric limb halo (stays razor-thin & dark-night authentic even at alt = 140 km entry!)
+    // 2b. Razor-thin outer Rayleigh/haze atmospheric limb halo (stays dark starry night at entry!)
     if (hitAtmo.y > 0.0) {
       float t0 = max(0.0, hitAtmo.x);
       float t1 = (tPlanet > 0.0) ? min(tPlanet, hitAtmo.y) : hitAtmo.y;
       if (t1 > t0) {
-        // Compute ray's closest tangent approach to planet center; fade out steeply for overhead sky rays!
         vec3 closestP = oc + rd * clamp(-dot(oc, rd), t0, t1);
         float minR = length(closestP);
         float hNorm = clamp((minR - CLOUD_TOP_R) / (ATMO_OUTER_R - CLOUD_TOP_R), 0.0, 1.0);
-        // Grazing limb factor: bright ONLY when skimming near the curved horizon, zero straight overhead!
         float grazing = smoothstep(0.55, 0.0, max(0.0, dot(normalize(oc), rd)));
-        float pathFactor = clamp((t1 - t0) / 1400.0, 0.0, 1.0);
-        float haloExp = exp(-hNorm * 6.5) * pathFactor * mix(grazing, 1.0, smoothstep(260.0, 750.0, camAlt));
+        float pathFactor = clamp((t1 - t0) / 14000.0, 0.0, 1.0);
+        float haloExp = exp(-hNorm * 6.8) * pathFactor * mix(grazing, 1.0, smoothstep(400.0, 2400.0, camAlt));
 
         vec3 limbN = normalize(oc + rd * (0.5 * (t0 + t1)));
         float sunSide = smoothstep(-0.28, 0.35, dot(limbN, SUN_DIR));
-        // Dark starry night airglow on nightside + sharp silvery-blue crescent on sunlit rim!
         vec3 limbCol = mix(vec3(0.018, 0.032, 0.058), vec3(0.24, 0.38, 0.62), sunSide);
         limbCol += vec3(0.014, 0.030, 0.065) * clamp(uGlobalFlash * 0.05, 0.0, 0.40);
-        col += limbCol * haloExp * 1.15 * upperAtmClear;
+        col += limbCol * haloExp * 1.18 * upperAtmClear;
       }
     }
 
-    // 2c. Solid orbital gas giant cloud sphere (fades smoothly into interior darkness below 130km as 3D clouds take over!)
+    // 2c. Solid 70,000 km orbital Jupiter sphere (crossfades smoothly into 3D volumetric interior below 175 km!)
     if (tPlanet > 0.0) {
       vec3 hitP = oc + rd * tPlanet;
       vec3 surfN = normalize(hitP);
       vec3 planetCol = shadeOrbitalPlanet(surfN, rd);
-      // Smoothly darken orbital surface below 145km so 3D volumetric clouds seamlessly take over
       float orbitalShellVis = smoothstep(95.0, 175.0, camAlt);
       vec3 interiorDark = vec3(0.0035, 0.006, 0.012);
       col = mix(interiorDark, planetCol, orbitalShellVis);
     }
 
-    // 2d. Front ring arc (passes IN FRONT of the planet sphere!)
+    // 2d. Front ring arc passing IN FRONT of the colossal dark planet!
     if (tRing > 0.0 && tPlanet > 0.0 && tRing < tPlanet) {
       col = col * (1.0 - ringEval.a * 0.72 * upperAtmClear) + ringEval.rgb * upperAtmClear;
     }
   }
 
-  // 3. Deep interior atmospheric backdrop once submerged beneath the upper cloud ceiling (alt < 100 km)
+  // 3. Deep interior atmospheric backdrop once inside the cloud layers
   float deepFactor = smoothstep(35.0, -45.0, camAlt);
   vec3 deepInterior = mix(
     vec3(0.0035, 0.0055, 0.011),
@@ -389,7 +488,9 @@ export class SkyPass {
 
   render(params: {
     shapeTex3D: WebGLTexture;
-    camPos: Vec3;
+    camRelCenter: Vec3;
+    cCloudTop: number;
+    cAtmoOuter: number;
     camAltKm: number;
     right: Vec3;
     up: Vec3;
@@ -406,7 +507,9 @@ export class SkyPass {
     gl.bindTexture(gl.TEXTURE_3D, params.shapeTex3D);
     gl.uniform1i(this.u.loc('uShapeTex'), 0);
 
-    gl.uniform3fv(this.u.loc('uCamPos'), params.camPos);
+    gl.uniform3fv(this.u.loc('uCamRelCenter'), params.camRelCenter);
+    gl.uniform1f(this.u.loc('uCCloudTop'), params.cCloudTop);
+    gl.uniform1f(this.u.loc('uCAtmoOuter'), params.cAtmoOuter);
     gl.uniform1f(this.u.loc('uCamAltKm'), params.camAltKm);
     gl.uniform3fv(this.u.loc('uCamRight'), params.right);
     gl.uniform3fv(this.u.loc('uCamUp'), params.up);

@@ -1,8 +1,8 @@
-// Gravity craft 3D flight controller with altitude-adaptive Orbital-to-Abyss drive:
-// - In deep space (alt = 7,780 km -> 200 km): exponential fractional looming velocity so the giant planet
-//   swells steadily and relentlessly until it consumes the entire sky (~55-70 seconds at cruise!).
-// - Inside the colossal 238 km Jovian atmosphere: smooth realistic atmospheric cruise (~200-550 m/s)
-//   so crossing a 60 km supercell layer takes several unhurried, awe-inspiring minutes!
+// Gravity craft 3D flight controller for true 70,000 km Jupiter scale:
+// - Seamless exponential orbital approach from 230,600 km deep space -> 150 km atmospheric entry
+//   (~85-95s at default 62% cruise, ~55s at 100% throttle — constant hypnotic fractional looming!)
+// - Realistic grounded atmospheric flight inside the 238 km thick Jovian storm layers (~200-550 m/s)
+// - Full manual control (WASD/Arrows, Space/E ascend, Shift/Q/C descend, X hover, G toggle Auto-Nav)
 // - Decoupled 360-degree mouse-drag free look (stays where released; double-click / R recenters).
 
 import {
@@ -24,40 +24,40 @@ import {
   getSphericalAltKm,
 } from './atmosphereConfig';
 
-// Seamless Auto-Nav trajectory from 7,780 km deep space -> cloud entry -> 60km supercell -> 64km chasm -> deep abyss!
+// Seamless Auto-Nav trajectory from 230,600 km deep space -> orbital skim -> 238 km Jovian interior!
 const AUTO_ROUTE: Vec3[] = [
-  [0.0, 7400.0, 3200.0],    // 0: Deep Space Approach (entire ringed giant visible)
-  [0.0, 2200.0, 1020.0],    // 1: Rapidly swelling planet
-  [0.0, 520.0, 290.0],      // 2: Planet swallows entire horizon
-  [0.0, 142.0, 110.0],      // 3: Skimming upper glowing limb & rings
-  [4.0, 86.0, -30.0],       // 4: Piercing upper cirrus & supercell anvil top
-  [12.0, 60.0, -115.0],     // 5: Deep inside 60km Layer 1 ammonia supercell canyon
-  [18.0, 44.0, -170.0],     // 6: Signal #1 deep inside storm core
-  [12.0, 14.0, -210.0],     // 7: Breaking out into 64km-tall Layer 2 inter-deck chasm
-  [26.0, 4.0, -265.0],      // 8: Sweeping past the 110km Jovian Mega-Cyclone
-  [-18.0, -38.0, -335.0],   // 9: Diving into Layer 3 deep water-storm ocean
-  [-45.0, -68.0, -430.0],   // 10: Crushing deep abyssal depths
+  [0.0, 215000.0, 96000.0], // 0: 230,600 km deep space (full 70,000 km Jupiter + rings in starry void)
+  [0.0, 58000.0, 26500.0],  // 1: Rapidly growing colossal banded sphere
+  [0.0, 14500.0, 6800.0],   // 2: Planet swallows sky, Great Crimson Storm & Pearl Ovals loom
+  [0.0, 2800.0, 1380.0],    // 3: Curved horizon stretches edge-to-edge
+  [0.0, 520.0, 310.0],      // 4: Skimming outer atmospheric halo
+  [0.0, 148.0, 115.0],      // 5: Piercing glowing limb into volumetric storm ocean
+  [4.0, 86.0, -30.0],       // 6: Entering Layer 1 upper cirrus & supercell anvil top
+  [12.0, 60.0, -115.0],     // 7: Deep inside 60 km Layer 1 ammonia-rust supercell canyon
+  [18.0, 44.0, -170.0],     // 8: Signal #1 deep inside storm core
+  [12.0, 14.0, -210.0],     // 9: Breaking into 64 km Layer 2 inter-deck chasm
+  [26.0, 4.0, -265.0],      // 10: Sweeping past the 115 km Jovian Mega-Cyclone
+  [-18.0, -38.0, -335.0],   // 11: Diving into Layer 3 deep water-storm ocean
+  [-45.0, -68.0, -430.0],   // 12: Crushing deep abyssal depths
 ];
 
 export class FlightController {
-  pos: Vec3 = [0, 7400, 3200];
-  vel: Vec3 = [0, -100, -45];
+  pos: Vec3 = [0, 215000, 96000];
+  vel: Vec3 = [0, -14000, -6200];
   craftYaw = 0;
   craftRoll = 0;
-  craftPitch = -1.16;
+  craftPitch = -1.25;
 
-  // Decoupled 360-degree view orientation relative to craft heading
   lookYawOffset = 0;
-  lookPitch = -1.16;
+  lookPitch = -1.25;
   private recentering = false;
 
-  throttle = 0.58;
+  throttle = 0.62;
   autoNav = true;
   routeIndex = 1;
   elapsed = 0;
 
-  // Dynamic physical state exposed to renderer & audio
-  altKm = 7780;
+  altKm = 230600;
   localCloudDensity = 0;
   turbulence = 0;
   beaconIntensity = 0;
@@ -110,7 +110,6 @@ export class FlightController {
   }
 
   private findNextRouteIndex(p: Vec3): number {
-    // Pick the first waypoint meaningfully below/ahead of current altitude
     const curAlt = getSphericalAltKm(p);
     for (let i = 1; i < AUTO_ROUTE.length; i++) {
       const wpAlt = getSphericalAltKm(AUTO_ROUTE[i]);
@@ -122,13 +121,11 @@ export class FlightController {
   }
 
   // Altitude-adaptive gravity drive speed (km/s):
-  // - In deep space (alt > 120 km): exponential approach proportional to altitude -> constant visual looming!
-  // - Inside atmosphere (alt <= 100 km): grounded 0..0.95 km/s flight so 60km storm layers feel truly immense!
+  // Exponential fractional approach above 105 km -> steady ~8% visual planet growth/sec from 230,000 km down to 120 km!
   private throttleToSpeed(t: number, altKm: number): number {
     const aboveAtmo = Math.max(0, altKm - 105.0);
-    // Orbital transit boost ramps smoothly from 0 at atmospheric entry up to ~280 km/s at 8,000 km!
-    const orbitalCruise = aboveAtmo * 0.048;
-    const atmoMax = 0.92; // At 50% throttle -> ~460 m/s inside 60km-thick Jupiter decks!
+    const orbitalCruise = aboveAtmo * 0.135;
+    const atmoMax = 0.92;
     const maxForward = atmoMax + orbitalCruise;
     if (t >= 0) {
       return t * maxForward;
@@ -238,7 +235,7 @@ export class FlightController {
         target[1] - this.pos[1],
         target[2] - this.pos[2]
       );
-      const captureDist = this.altKm > 300 ? Math.max(45.0, this.altKm * 0.14) : 14.0;
+      const captureDist = this.altKm > 300 ? Math.max(45.0, this.altKm * 0.16) : 14.0;
       if (d < captureDist && this.routeIndex < AUTO_ROUTE.length - 1) {
         this.routeIndex++;
         target = AUTO_ROUTE[this.routeIndex];
@@ -266,10 +263,14 @@ export class FlightController {
     const desiredPitch = Math.atan2(toTarget[1], Math.max(horizDist, 1.0));
     this.craftPitch = damp(this.craftPitch, clamp(desiredPitch, -1.28, 0.35), 0.9, dt);
 
-    // During untouched Auto-Nav orbital descent, gently level gaze as you enter the atmosphere
-    // ONLY if user hasn't rotated manually (smooth cinematic leveling from looking down at planet -> forward horizon!)
+    // Smoothly level gaze from looking down at the giant planet in deep space -> sweeping forward horizon on entry
     if (!this.dragging && Math.abs(this.lookYawOffset) < 0.02 && this.altKm > 85.0) {
-      const targetViewPitch = clamp(this.craftPitch * 0.85, -1.2, -0.14);
+      const entryBlend = smoothstep(2500.0, 120.0, this.altKm);
+      const targetViewPitch = clamp(
+        this.craftPitch * (1.0 - 0.72 * entryBlend) - 0.08 * entryBlend,
+        -1.26,
+        -0.16
+      );
       this.lookPitch = damp(this.lookPitch, targetViewPitch, 0.45, dt);
     }
 
@@ -322,7 +323,7 @@ export class FlightController {
       this.craftPitch = damp(this.craftPitch, altInput * 0.24, 2.5, safeDt);
 
       const spd = this.throttleToSpeed(this.throttle, this.altKm);
-      const vertSpeedScale = 0.65 + Math.max(0, this.altKm - 105.0) * 0.036;
+      const vertSpeedScale = 0.65 + Math.max(0, this.altKm - 105.0) * 0.085;
       const fwdX = Math.sin(this.craftYaw);
       const fwdZ = -Math.cos(this.craftYaw);
 
@@ -335,7 +336,7 @@ export class FlightController {
       this.vel[2] = damp(this.vel[2], targetVz, 2.4, safeDt);
 
       this.pos[0] += this.vel[0] * safeDt;
-      this.pos[1] = clamp(this.pos[1] + this.vel[1] * safeDt, -122.0, 12000.0);
+      this.pos[1] = clamp(this.pos[1] + this.vel[1] * safeDt, -122.0, 320000.0);
       this.pos[2] += this.vel[2] * safeDt;
       this.altKm = getSphericalAltKm(this.pos);
     }
@@ -357,7 +358,6 @@ export class FlightController {
     this.turbulence = damp(this.turbulence, targetTurb, 3.2, safeDt);
     this.speedKmS = Math.hypot(this.vel[0], this.vel[1], this.vel[2]);
 
-    // Periodic crimson anti-collision strobe (active mainly inside/near atmosphere)
     const cycle = this.elapsed % 1.45;
     const p1 = Math.exp(-Math.pow((cycle - 0.08) / 0.035, 2));
     const p2 = Math.exp(-Math.pow((cycle - 0.24) / 0.04, 2)) * 0.85;

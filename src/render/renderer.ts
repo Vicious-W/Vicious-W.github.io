@@ -18,6 +18,7 @@ import {
   mat4Multiply,
   mat4Perspective,
 } from '../core/math';
+import { getPlanetRelInfo } from '../world/atmosphereConfig';
 import { FlightController } from '../world/flightController';
 import { LightningSystem } from '../world/lightningSystem';
 import { VolumeTextures, createVolumeTextures } from '../world/volumeTextures';
@@ -126,19 +127,24 @@ export class NightFlightRenderer {
     const cam = flight.getCameraBasis();
 
     const view = mat4FromBasis(cam.right, cam.up, cam.forward, cam.eye);
-    const farClip = flight.altKm > 300 ? 25000.0 : 800.0;
-    const nearClip = flight.altKm > 300 ? 0.5 : 0.003;
+    const farClip = flight.altKm > 300 ? 450000.0 : 900.0;
+    const nearClip = flight.altKm > 300 ? 1.0 : 0.005;
     const proj = mat4Perspective(FOV_Y_RAD, aspect, nearClip, farClip);
     const viewProj = mat4Multiply(proj, view);
 
-    // 1. Full-res Sky, Stars, Outpost Planet, Orbital Gas Giant & Planetary Rings
+    // Exact IEEE-754 float64 planetary relative coordinates & sphere constants (zero precision shimmer at R = 70,000 km!)
+    const pRel = getPlanetRelInfo(cam.eye);
+
+    // 1. Full-res Sky, Stars, Outpost Planet, Real-Jupiter 70,000 km Sphere & Planetary Rings
     gl.bindVertexArray(this.emptyVao);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.skyRT.fbo);
     gl.viewport(0, 0, this.width, this.height);
     this.skyPass.render({
       shapeTex3D: this.volumes.shapeTex3D,
-      camPos: cam.eye,
-      camAltKm: flight.altKm,
+      camRelCenter: pRel.oc,
+      cCloudTop: pRel.cCloudTop,
+      cAtmoOuter: pRel.cAtmoOuter,
+      camAltKm: pRel.altKm,
       right: cam.right,
       up: cam.up,
       forward: cam.forward,
@@ -156,7 +162,9 @@ export class NightFlightRenderer {
       volumes: this.volumes,
       lightning,
       camPos: cam.eye,
-      camAltKm: flight.altKm,
+      camRelCenter: pRel.oc,
+      cVolCeiling: pRel.cVolCeiling,
+      camAltKm: pRel.altKm,
       right: cam.right,
       up: cam.up,
       forward: cam.forward,
