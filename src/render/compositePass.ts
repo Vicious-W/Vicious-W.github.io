@@ -174,8 +174,10 @@ export class CompositePass {
   private hdrRT: RenderTarget | null = null;
   private bloomDown: (RenderTarget | null)[] = [null, null, null];
   private bloomUp: (RenderTarget | null)[] = [null, null];
+  private emptyVao: WebGLVertexArrayObject;
 
   constructor(private gl: WebGL2RenderingContext) {
+    this.emptyVao = gl.createVertexArray()!;
     this.compProg = createProgram(gl, FULLSCREEN_VERT, SCENE_COMPOSITE_FRAG, 'sceneComposite');
     this.prefilterProg = createProgram(gl, FULLSCREEN_VERT, BLOOM_PREFILTER_FRAG, 'bloomPrefilter');
     this.downProg = createProgram(gl, FULLSCREEN_VERT, KAWASE_DOWN_FRAG, 'kawaseDown');
@@ -221,13 +223,15 @@ export class CompositePass {
     height: number;
     frame: number;
     nearFlash: number;
+    renderHdrOverlay?: () => void;
   }): void {
     if (!this.hdrRT || !this.bloomDown[0] || !this.bloomDown[1] || !this.bloomDown[2] || !this.bloomUp[0] || !this.bloomUp[1]) {
       return;
     }
     const gl = this.gl;
 
-    // 1. Composite HDR scene into hdrRT
+    // 1. Composite exterior HDR scene into hdrRT
+    gl.bindVertexArray(this.emptyVao);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.hdrRT.fbo);
     gl.viewport(0, 0, this.hdrRT.width, this.hdrRT.height);
     gl.useProgram(this.compProg);
@@ -241,6 +245,14 @@ export class CompositePass {
     gl.bindTexture(gl.TEXTURE_2D, params.fxTex);
     gl.uniform1i(this.uComp.loc('uFxTex'), 2);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // 1b. Render cockpit glass weather, spherical glass bubble, and 3D holographic globe into Linear HDR hdrRT
+    if (params.renderHdrOverlay) {
+      params.renderHdrOverlay();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.hdrRT.fbo);
+      gl.viewport(0, 0, this.hdrRT.width, this.hdrRT.height);
+      gl.bindVertexArray(this.emptyVao);
+    }
 
     // 2. Bloom prefilter -> bloomDown[0]
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.bloomDown[0].fbo);
@@ -319,5 +331,6 @@ export class CompositePass {
     gl.deleteProgram(this.downProg);
     gl.deleteProgram(this.upProg);
     gl.deleteProgram(this.finalProg);
+    gl.deleteVertexArray(this.emptyVao);
   }
 }

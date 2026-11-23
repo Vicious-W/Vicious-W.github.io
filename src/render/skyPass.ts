@@ -462,7 +462,7 @@ void main() {
     }
   }
 
-  // 3. Deep interior atmospheric backdrop once inside the cloud layers
+  // 3. Deep interior atmospheric backdrop once inside the cloud layers -> supercritical H2 -> metallic H -> core edge!
   float deepFactor = smoothstep(35.0, -45.0, camAlt);
   vec3 deepInterior = mix(
     vec3(0.0035, 0.0055, 0.011),
@@ -471,6 +471,33 @@ void main() {
   );
   vec3 flashAir = mix(vec3(0.007, 0.015, 0.034), vec3(0.005, 0.020, 0.032), deepFactor)
                 * clamp(uGlobalFlash * 0.05, 0.0, 0.38);
+
+  // Below -140 km: Supercritical Fluid Hydrogen Ocean -> Liquid Metallic Hydrogen Dynamo -> Core Edge!
+  float supercritBlend = smoothstep(-140.0, -1800.0, camAlt);
+  if (supercritBlend > 0.002) {
+    float metallicBlend = smoothstep(-10000.0, -32000.0, camAlt);
+    float coreProx = smoothstep(-36000.0, -56000.0, camAlt);
+
+    vec3 swirlCoord = rd * vec3(2.2, 3.8, 2.2) + vec3(uTime * 0.018, -uTime * 0.012, uTime * 0.014);
+    float f1 = texture(uShapeTex, fract(swirlCoord * 0.25)).g;
+    float f2 = texture(uShapeTex, fract(swirlCoord * 0.62 + vec3(f1 * 0.25))).r;
+
+    // Dense pressurized supercritical fluid currents (deep dark indigo-teal)
+    vec3 scCol = vec3(0.003, 0.011, 0.022) + vec3(0.008, 0.024, 0.042) * f1 * f2;
+
+    // Liquid metallic hydrogen dynamo: slow undulating magnetic current filaments in deep violet/cyan-indigo
+    float dynamoVein = smoothstep(0.58, 0.90, f1 * 0.55 + f2 * 0.45) * (0.55 + 0.45 * sin(uTime * 0.65 + rd.x * 4.0));
+    vec3 metCol = vec3(0.004, 0.006, 0.018) + vec3(0.028, 0.045, 0.115) * dynamoVein;
+
+    // Ominous deep thermal furnace nadir glow radiating from the unimaginable planetary core directly below!
+    float nadir = pow(clamp(-rd.y * 0.85 + 0.15, 0.0, 1.0), 2.4);
+    float thermalPulse = 0.78 + 0.22 * sin(uTime * 0.85 + f2 * 5.0);
+    vec3 coreFurnace = vec3(0.24, 0.045, 0.018) * nadir * coreProx * thermalPulse * (0.45 + 0.55 * f1);
+
+    vec3 abyssDeep = mix(scCol, metCol, metallicBlend) + coreFurnace;
+    deepInterior = mix(deepInterior, abyssDeep, supercritBlend);
+  }
+
   col = mix(deepInterior + flashAir, col, upperAtmClear);
 
   fragColor = vec4(col, 1.0);

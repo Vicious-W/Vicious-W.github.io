@@ -1,9 +1,10 @@
-// Orchestrates all WebGL2 render passes for Night Flight:
-// 1. Full-res Star System A sky, rings, outpost planet -> skyRT
+// Orchestrates all WebGL2 render passes for Night Flight (M1 + M2):
+// 1. Full-res Star System A sky, rings, outpost planet, 70,000 km Jupiter & deep interior -> skyRT
 // 2. Half-res volumetric gas giant fluid clouds + MRT depth -> cloudRawRT
 // 3. Temporal cloud reprojection resolve -> cloudHistRT[writeIdx]
 // 4. Full-res additive 3D branching lightning bolts + near-field mist advection -> fxRT
-// 5. Composite + 3-tier Dual-Kawase optical bloom + ACES Filmic + Blue-Noise dither -> screen
+// 5. Linear HDR composite (hdrRT) + GlassWeatherPass -> CockpitPass -> HoloGlobePass
+// 6. 3-tier Dual-Kawase optical bloom + ACES Filmic Tone Mapping + Blue-Noise dither -> screen
 
 import {
   RenderTarget,
@@ -13,6 +14,8 @@ import {
 } from '../core/gl';
 import {
   Mat4,
+  buildCameraBasis,
+  clamp,
   mat4FromBasis,
   mat4Identity,
   mat4Multiply,
@@ -21,10 +24,14 @@ import {
 import { getPlanetRelInfo } from '../world/atmosphereConfig';
 import { FlightController } from '../world/flightController';
 import { LightningSystem } from '../world/lightningSystem';
+import { ShipTelemetry } from '../world/shipState';
 import { VolumeTextures, createVolumeTextures } from '../world/volumeTextures';
 import { BoltPass } from './boltPass';
 import { CloudPass } from './cloudPass';
+import { CockpitPass, CockpitRenderParams } from './cockpitPass';
 import { CompositePass } from './compositePass';
+import { GlassWeatherPass } from './glassWeatherPass';
+import { HoloGlobePass } from './holoGlobePass';
 import { MistPass } from './mistPass';
 import { SkyPass } from './skyPass';
 
@@ -41,6 +48,9 @@ export class NightFlightRenderer {
   private cloudPass: CloudPass;
   private boltPass: BoltPass;
   private mistPass: MistPass;
+  private glassWeatherPass: GlassWeatherPass;
+  private cockpitPass: CockpitPass;
+  private holoGlobePass: HoloGlobePass;
   private compositePass: CompositePass;
 
   private skyRT: RenderTarget | null = null;
@@ -70,6 +80,9 @@ export class NightFlightRenderer {
     this.cloudPass = new CloudPass(gl);
     this.boltPass = new BoltPass(gl);
     this.mistPass = new MistPass(gl);
+    this.glassWeatherPass = new GlassWeatherPass(gl);
+    this.cockpitPass = new CockpitPass(gl);
+    this.holoGlobePass = new HoloGlobePass(gl);
     this.compositePass = new CompositePass(gl);
 
     this.resize();
@@ -92,7 +105,6 @@ export class NightFlightRenderer {
     this.width = w;
     this.height = h;
 
-    // Adaptive cloud resolution: ~1360px wide cap keeps 2560x1600 silky smooth & >= 45-60 fps!
     const aspect = w / h;
     this.cloudWidth = Math.max(480, Math.min(1360, Math.round(w * 0.54)));
     this.cloudHeight = Math.max(270, Math.round(this.cloudWidth / aspect));
@@ -116,7 +128,7 @@ export class NightFlightRenderer {
     this.resetHistory = true;
   }
 
-  renderFrame(flight: FlightController, lightning: LightningSystem): void {
+  renderFrame(flight: FlightController, lightning: LightningSystem, telemetry: ShipTelemetry): void {
     this.resize();
     if (!this.skyRT || !this.fxRT || !this.cloudRawRT || !this.cloudHistRT[0] || !this.cloudHistRT[1]) {
       return;
@@ -132,10 +144,9 @@ export class NightFlightRenderer {
     const proj = mat4Perspective(FOV_Y_RAD, aspect, nearClip, farClip);
     const viewProj = mat4Multiply(proj, view);
 
-    // Exact IEEE-754 float64 planetary relative coordinates & sphere constants (zero precision shimmer at R = 70,000 km!)
     const pRel = getPlanetRelInfo(cam.eye);
 
-    // 1. Full-res Sky, Stars, Outpost Planet, Real-Jupiter 70,000 km Sphere & Planetary Rings
+    // 1. Full-res Sky, Stars, Outpost Planet, Real-Jupiter 70,000 km Sphere, Rings & Deep Interior
     gl.bindVertexArray(this.emptyVao);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.skyRT.fbo);
     gl.viewport(0, 0, this.width, this.height);
@@ -200,7 +211,7 @@ export class NightFlightRenderer {
       resetHistory: this.resetHistory,
     });
 
-    // 4. Full-res Additive FX: 3D Branching Lightning Bolts + Near-Field Vapor/Ice Advection
+    // 4. Full-res Additive Exterior FX: 3D Branching Lightning Bolts + Near-Field Vapor/Ice Advection
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fxRT.fbo);
     gl.viewport(0, 0, this.width, this.height);
     gl.clearColor(0, 0, 0, 0);
@@ -229,7 +240,33 @@ export class NightFlightRenderer {
       lightning,
     });
 
-    // 5. Final Composite + Optical Bloom + ACES Filmic Tone Mapping + Dither -> Screen
+    // Craft-local head gaze basis:
+    // The internal gravity core gently stabilizes the cockpit floor to the horizon inside the atmosphere
+    // while aligning smoothly with orbital approach pitch in deep space — keeping the sleek lower console
+    // & floating 3D holographic globe cleanly framed at the bottom ~20% across every layer!
+    const orbitalPitchWeight =
+      flight.altKm > 300 ? 1.0 : flight.altKm > 105 ? (flight.altKm - 105) / 195 : 0.0;
+    const refPitch = flight.craftPitch * (0.22 + 0.78 * orbitalPitchWeight);
+    const localPitch = clamp(flight.lookPitch - refPitch - 0.09, -1.48, 1.48);
+    const t = flight.elapsed;
+    const headShakeYaw = Math.sin(t * 11.3) * 0.0022 * flight.turbulence;
+    const headShakePitch = Math.cos(t * 9.7) * 0.0025 * flight.turbulence;
+    const localCam = buildCameraBasis(
+      flight.lookYawOffset + headShakeYaw,
+      clamp(localPitch + headShakePitch, -1.52, 1.52),
+      0
+    );
+
+    const cockpitParams: CockpitRenderParams = {
+      camLookRight: localCam.right,
+      camLookUp: localCam.up,
+      camLookForward: localCam.forward,
+      tanHalfFov: TAN_HALF_FOV,
+      aspect,
+      telemetry,
+    };
+
+    // 5. Linear HDR Composite + GlassWeather -> Cockpit -> 3D HoloGlobe -> Bloom -> ACES -> Dither
     gl.bindVertexArray(this.emptyVao);
     this.compositePass.render({
       skyTex: this.skyRT.textures[0],
@@ -240,6 +277,13 @@ export class NightFlightRenderer {
       height: this.height,
       frame: this.frameCount,
       nearFlash: lightning.nearFlashStrength,
+      renderHdrOverlay: () => {
+        // Exact order per Pipeline Contract #6:
+        // Glass weather on outer/inner dome -> Opaque pedestal & glass Fresnel -> Floating 3D HoloGlobe!
+        this.glassWeatherPass.render(cockpitParams);
+        this.cockpitPass.render(cockpitParams);
+        this.holoGlobePass.render(cockpitParams);
+      },
     });
 
     this.prevViewProj = viewProj;
@@ -259,6 +303,9 @@ export class NightFlightRenderer {
     this.cloudPass.dispose();
     this.boltPass.dispose();
     this.mistPass.dispose();
+    this.glassWeatherPass.dispose();
+    this.cockpitPass.dispose();
+    this.holoGlobePass.dispose();
     this.compositePass.dispose();
     this.volumes.dispose();
     gl.deleteVertexArray(this.emptyVao);

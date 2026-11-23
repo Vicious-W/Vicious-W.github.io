@@ -155,24 +155,24 @@ export const PRESETS: Record<string, LayerPreset> = {
     throttle: 0.42,
     autoNav: true,
   },
-  // Deep Metallic Hydrogen Transition & Pressure Warning Zone (~46,000 km deep -> intense gravity shield strain!)
+  // Deep Metallic Hydrogen Transition & Pressure Warning Zone (~46,500 km deep -> ~2.25 Mbar crimson shield warning!)
   pressure: {
     name: 'pressure',
     label: 'Layer 4 · Pressure Warning Zone',
-    pos: [-40.0, -45500.0, -420.0],
+    pos: [-40.0, -46500.0, -420.0],
     yaw: 0.10,
-    pitch: -0.10,
-    throttle: 0.35,
+    pitch: -0.06,
+    throttle: 0.12,
     autoNav: false,
   },
-  // Core Boundary Critical Crush Zone (~56,000 km deep, ~14,000 km from planetary center!)
+  // Core Boundary Critical Crush Zone (~56,500 km deep -> ~3.7 Mbar -> shatters & implodes in ~5.5s!)
   core: {
     name: 'core',
     label: 'Layer 4 · Core Boundary (Critical)',
     pos: [-45.0, -56500.0, -450.0],
     yaw: 0.08,
-    pitch: -0.14,
-    throttle: 0.25,
+    pitch: -0.10,
+    throttle: 0.08,
     autoNav: false,
   },
 };
