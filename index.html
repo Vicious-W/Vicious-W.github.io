@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>夜航</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #000000;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      #gl-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        cursor: grab;
+      }
+      #gl-canvas.dragging {
+        cursor: grabbing;
+      }
+      #fade-curtain {
+        position: fixed;
+        inset: 0;
+        background: #000000;
+        pointer-events: none;
+        opacity: 1;
+        transition: opacity 2.6s cubic-bezier(0.22, 0.61, 0.36, 1);
+        z-index: 10;
+      }
+      #fade-curtain.revealed {
+        opacity: 0;
+      }
+      #debug-hud {
+        display: none;
+        position: fixed;
+        top: 10px;
+        left: 12px;
+        padding: 8px 11px;
+        background: rgba(2, 6, 14, 0.68);
+        border: 1px solid rgba(110, 165, 255, 0.25);
+        color: rgba(185, 215, 255, 0.88);
+        font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        pointer-events: none;
+        z-index: 20;
+        white-space: pre;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="gl-canvas"></canvas>
+    <div id="fade-curtain"></div>
+    <div id="debug-hud"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
