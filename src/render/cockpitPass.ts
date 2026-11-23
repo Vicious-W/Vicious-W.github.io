@@ -1,16 +1,12 @@
-// Spherical glass-bubble gravity craft interior & curved optical canopy renderer.
+// Hard-sci-fi spherical glass-bubble gravity craft interior, recessed radar-green avionics,
+// machined linear throttle rail, heavy louvered floor gravity core, and collimated glass vector HUD.
 // Renders in craft-local 3D space (eye at origin, forward -Z, up +Y, right +X) into
-// the Linear HDR RGBA16F scene target BEFORE Kawase Bloom & ACES Filmic tonemapping:
-// - Compact matte dark-charcoal composite floor pedestal leaving >85% unobstructed 360° glass
-// - Recessed dark-glass Gravity Core with true 3D cavity parallax (amber -> pulsing crimson warning -> blackout)
-// - Low sculpted crescent console with purely graphic minimal amber/green indicators (zero text/digits)
-// - Recessed Holo-Projector Emitter aperture cleanly aligned below HoloGlobePass at (0, -0.44, -0.88)
-// - Articulated right-arm dark-metal Throttle / Speed Lever tilting smoothly with telemetry.throttle
-// - Subtle 360° curved spherical glass Fresnel envelope & physical interior reflections
-// Uses tight AABB early-out so >80% of sky pixels skip SDF marching completely (~0.3ms @ 2560x1600).
+// the Linear HDR RGBA16F scene target BEFORE Kawase Bloom & ACES Filmic tonemapping.
+// Aesthetic: utilitarian aerospace / deep-submersible hardware (matte anodized titanium & carbon composite,
+// planar chamfered facets, recessed bezels, crisp 1-2px P31 radar phosphor green, zero cartoon/plastic look).
 
 import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
-import { Vec3, buildCameraBasis, clamp, dot3 } from '../core/math';
+import { Vec3, clamp, dot3 } from '../core/math';
 import { ShipTelemetry } from '../world/shipState';
 
 export interface CockpitRenderParams {
@@ -40,7 +36,10 @@ uniform float uAspect;
 
 uniform float uTime;
 uniform float uThrottle;
+uniform vec3 uThrustInput;
+uniform float uBraking;
 uniform float uAutoNav;
+uniform float uSpeedKmS;
 uniform float uTurbulence;
 uniform float uLocalCloudDensity;
 uniform float uBeaconIntensity;
@@ -49,50 +48,50 @@ uniform float uTotalFlash;
 uniform vec3 uFlashColor;
 uniform float uGravityCorePower;
 
-uniform float uSignalAzimuth;  // Craft-local signal bearing in radians (-PI..PI, 0 = ahead)
-uniform float uSignalElev;     // Craft-local signal elevation in radians (-PI/2..PI/2)
-uniform float uSignalPulse;    // 0..1 rhythmic mysterious signal pulse
+uniform vec3 uProgradeLocal;   // Craft-local unit velocity direction (+X right, +Y up, -Z forward)
+uniform float uHasVelocity;    // 0..1 smooth mask for speedKmS > 0.002
+uniform vec3 uSignalLocal;     // Craft-local unit signal direction
+uniform float uSignalAzimuth;  // Craft-local signal azimuth (-PI..PI)
+uniform float uSignalElev;     // Craft-local signal elevation (-PI/2..PI/2)
+uniform float uSignalPulse;    // 0..1 rhythmic signal pulse
 
 uniform float uShieldLoad;     // 0..1 nominal, 1.0..1.45 pressure warning, >=1.45 crush
 uniform float uWarningLevel;   // 0..1 pressure warning intensity
 uniform float uIntegrity;      // 1.0 intact -> 0.0 imploded
 uniform float uCalmPocket;     // 0..1 anomalous calm pocket
+uniform float uMapZoom;        // 0 = compact console radar, 1 = expanded centered inspection
 uniform float uAltKm;
 
 const vec3 SPHERE_CENTER = vec3(${GLASS_SPHERE_CENTER[0].toFixed(3)}, ${GLASS_SPHERE_CENTER[1].toFixed(3)}, ${GLASS_SPHERE_CENTER[2].toFixed(3)});
 const float SPHERE_R = ${GLASS_SPHERE_RADIUS.toFixed(3)};
 
-// Tight bounding box enclosing 100% of solid interior geometry (pedestal, console, lever, rear lip).
-const vec3 SOLID_BMIN = vec3(-0.90, -1.04, -1.16);
-const vec3 SOLID_BMAX = vec3( 0.90, -0.40,  0.64);
+// Tight bounding box enclosing 100% of solid interior hardware (pedestal, faceted console, rail throttle, rear frame)
+const vec3 SOLID_BMIN = vec3(-0.78, -1.02, -1.08);
+const vec3 SOLID_BMAX = vec3( 0.78, -0.40,  0.58);
 
-const vec3 CORE_POS = vec3(0.0, -0.82, -0.56);
-const vec3 EMITTER_POS = vec3(0.0, -0.618, -0.88);
-const vec3 HOLO_POS = vec3(0.0, -0.44, -0.88);
-const vec3 LEVER_PIVOT = vec3(0.475, -0.610, -0.685);
+const vec3 CORE_POS = vec3(0.0, -0.822, -0.56);
+const vec3 EMITTER_POS = vec3(0.0, -0.594, -0.88);
+const vec3 HOLO_POS = vec3(0.0, -0.425, -0.88);
+const vec3 RAIL_CENTER = vec3(0.482, -0.585, -0.742);
 
-// Palette in Linear HDR (calibrated for ACES + Dual-Kawase bloom threshold 0.85)
-const vec3 COL_AMBER = vec3(0.82, 0.28, 0.036);      // Restrained dark amber (#b86e24 linear)
-const vec3 COL_GREEN = vec3(0.055, 0.44, 0.16);      // Muted instrument green (#2d9a5c linear)
-const vec3 COL_CRIMSON = vec3(1.45, 0.045, 0.025);   // Ominous pressure-warning crimson
+// Hard-sci-fi P31 aviation/radar phosphor green + restrained dark amber + tactical warning red (Linear HDR)
+const vec3 COL_RADAR = vec3(0.060, 0.560, 0.240);
+const vec3 COL_RADAR_DIM = vec3(0.018, 0.165, 0.072);
+const vec3 COL_AMBER_DIM = vec3(0.460, 0.155, 0.022);
+const vec3 COL_CRIMSON = vec3(1.180, 0.038, 0.022);
+const vec3 COL_CYAN_CALM = vec3(0.080, 0.480, 0.540);
 
 const float PI = 3.14159265;
 
 // Material IDs
 const float MAT_PEDESTAL = 1.0;
 const float MAT_CONSOLE = 2.0;
-const float MAT_CORE_WELL = 3.0;
-const float MAT_LEVER = 4.0;
-const float MAT_LEVER_GRIP = 5.0;
-
-float smin(float a, float b, float k) {
-  float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
-  return mix(b, a, h) - k * h * (1.0 - h);
-}
-
-float smax(float a, float b, float k) {
-  return -smin(-a, -b, k);
-}
+const float MAT_CORE_CAVITY = 3.0;
+const float MAT_THROTTLE_METAL = 4.0;
+const float MAT_THROTTLE_GRIP = 5.0;
+const float MAT_COLLIMATOR = 6.0;
+const float MAT_SCREEN_L = 7.0;
+const float MAT_SCREEN_R = 8.0;
 
 float sdBox(vec3 p, vec3 b) {
   vec3 q = abs(p) - b;
@@ -109,6 +108,14 @@ float sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
 float sdCylinderY(vec3 p, float r, float h) {
   vec2 d = abs(vec2(length(p.xz), p.y)) - vec2(r, h);
   return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+}
+
+// Regular octagonal prism in XZ for grounded aerospace/submersible faceted deck & collars
+float sdOctagonY(vec3 p, float r, float h) {
+  vec2 q = abs(p.xz);
+  float oct = max(max(q.x, q.y), (q.x + q.y) * 0.70710678) - r;
+  float dy = abs(p.y) - h;
+  return min(max(oct, dy), 0.0) + length(max(vec2(oct, dy), 0.0));
 }
 
 float hash21(vec2 p) {
@@ -132,7 +139,6 @@ float noise2(vec2 p) {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-// Ray-AABB intersection returning (tNear, tFar); misses when tFar < max(tNear, 0.0)
 vec2 intersectBox(vec3 ro, vec3 invRd, vec3 bMin, vec3 bMax) {
   vec3 t0 = (bMin - ro) * invRd;
   vec3 t1 = (bMax - ro) * invRd;
@@ -143,132 +149,193 @@ vec2 intersectBox(vec3 ro, vec3 invRd, vec3 bMin, vec3 bMax) {
   return vec2(tNear, tFar);
 }
 
-// Analytical intersection from inside the glass sphere
 float intersectGlassSphere(vec3 rd) {
-  vec3 oc = -SPHERE_CENTER; // ro = 0
+  vec3 oc = -SPHERE_CENTER;
   float b = dot(oc, rd);
   float c = dot(oc, oc) - SPHERE_R * SPHERE_R;
   float disc = max(0.0, b * b - c);
   return -b + sqrt(disc);
 }
 
-// Crescent console deck upper surface height at craft-local (r, theta)
-float consoleSurfaceY(float r, float theta) {
-  // Slopes slightly upward away from pilot so instrument wings face the pilot cleanly
-  float baseSlope = -0.578 + (r - 0.78) * 0.255;
-  // Smooth cradle dip under the floating 3D HoloGlobe at (0, -0.44, -0.88) for generous clearance
-  float centerDip = -0.072 * exp(-theta * theta * 14.5);
-  // Outer wings curve gracefully down at the tips
-  float wingDrop = -0.040 * smoothstep(0.54, 0.85, abs(theta));
-  return baseSlope + centerDip + wingDrop;
+// Transform craft-local point into left (side=-1) or right (side=+1) angled planar avionics wing frame.
+// Local frame: +X outward along screen, +Y normal out of screen toward pilot, -Z upward along screen.
+vec3 toWingLocal(vec3 p, float side) {
+  vec3 q = p - vec3(side * 0.312, -0.569, -0.860);
+  // Rotate inward toward pilot around Y (18.3 deg)
+  const float cy = 0.94924;
+  float sy = side * 0.31456;
+  vec3 qy = vec3(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
+  // Tilt planar screen face back toward pilot's eyes around local X (24 deg)
+  const float cx = 0.91355;
+  const float sx = 0.40674;
+  return vec3(qy.x, qy.y * cx + qy.z * sx, -qy.y * sx + qy.z * cx);
 }
 
-// Returns vec2(signedDistance, materialId) for solid craft interior geometry
+// Transform craft-local point into right-side machined linear throttle rail frame (10 deg ergonomic cant)
+vec3 toRailLocal(vec3 p) {
+  vec3 q = p - RAIL_CENTER;
+  const float c = 0.98481;
+  const float s = 0.17365;
+  return vec3(q.x * c + q.z * s, q.y, -q.x * s + q.z * c);
+}
+
+// Returns vec2(signedDistance, materialId) for grounded hard-sci-fi interior hardware.
+// Uses mathematically exact bounding-box branch guards to minimize ALU/register pressure at 2560x1600!
 vec2 mapInterior(vec3 p) {
-  // 1. Compact elliptical matte floor pedestal beneath pilot & console
-  vec3 pf = p - vec3(0.0, -0.885, -0.24);
-  // Smooth teardrop footprint: narrower near seat, slightly wider around console & throttle arm
-  float xScale = 0.64 + 0.08 * smoothstep(0.15, -0.65, p.z);
-  float ellip = (length(vec2(pf.x / xScale, pf.z / 0.84)) - 1.0) * 0.64;
-  float floorThick = abs(pf.y) - 0.056;
-  float dFloor = length(max(vec2(ellip, floorThick), 0.0)) + min(max(ellip, floorThick), 0.0) - 0.016;
+  // -------------------------------------------------------------------------
+  // 1. Compact Faceted Octagonal Floor Pedestal & Structural A-Frame Struts
+  // -------------------------------------------------------------------------
+  vec3 pf = p - vec3(0.0, -0.884, -0.22);
+  vec3 pfScaled = vec3(pf.x, pf.y, pf.z * 0.78);
+  float dFloor = sdOctagonY(pfScaled, 0.62, 0.056) - 0.008;
 
-  // Recessed chamfered Gravity Core housing well carved into the forward floor deck
-  vec3 pc = p - CORE_POS;
-  float rCore = length(pc.xz);
-  // Subtle raised dark-titanium bezel collar around the core aperture
-  float dCoreBezel = max(abs(rCore - 0.168) - 0.020, abs(pc.y + 0.002) - 0.014) - 0.005;
-  dFloor = smin(dFloor, dCoreBezel, 0.014);
+  // Low structural rear seat frame lip (skip unless near rear)
+  if (p.z > 0.16) {
+    float dSeat = sdBox(p - vec3(0.0, -0.785, 0.39), vec3(0.31, 0.065, 0.13)) - 0.008;
+    dFloor = min(dFloor, dSeat);
+  }
 
-  // Carve recessed cavity (radius 0.146m) and place dark smoked-glass lens slightly recessed
-  float dWellCut = max(rCore - 0.146, -(pc.y + 0.022));
-  dFloor = smax(dFloor, -dWellCut, 0.006);
-
-  // Flush recessed dark optical quartz disc covering the Gravity Core
-  float dCoreGlass = sdCylinderY(pc - vec3(0.0, -0.012, 0.0), 0.145, 0.006);
-
-  // Low sculpted rear seat bolster far below eye level (gives physical grounding when turning 180 deg)
-  vec3 ps = p - vec3(0.0, -0.76, 0.38);
-  float seatArc = abs(length(vec2(ps.x * 1.15, ps.z - 0.12)) - 0.34) - 0.045;
-  float seatBox = sdBox(ps, vec3(0.32, 0.11, 0.18)) - 0.03;
-  float dSeat = max(seatBox, seatArc);
-  dFloor = smin(dFloor, dSeat, 0.04);
-
-  // Right armrest quadrant housing supporting the articulated throttle lever
-  vec3 pq = p - vec3(0.475, -0.715, -0.685);
-  float dQuad = sdBox(pq, vec3(0.068, 0.118, 0.145)) - 0.024;
-  // Carve narrow central lever track groove into top of quadrant
-  float dTrackCut = sdBox(p - vec3(0.475, -0.585, -0.685), vec3(0.013, 0.026, 0.088));
-  dQuad = smax(dQuad, -dTrackCut, 0.004);
-  dFloor = smin(dFloor, dQuad, 0.032);
-
-  // 2. Sleek low floating crescent console brow
-  float rXZ = length(p.xz);
-  float theta = safeAtan(p.x, -p.z);
-  float surfY = consoleSurfaceY(rXZ, theta);
-
-  // Radial span of crescent wing (thinner at sides, graceful at center)
-  float rMid = 0.905;
-  float rHalf = 0.122 - 0.028 * smoothstep(0.42, 0.84, abs(theta));
-  float dRad = abs(rXZ - rMid) - rHalf;
-  float dAng = (abs(theta) - 0.80) * max(rXZ, 0.6);
-  float dVert = abs(p.y - (surfY - 0.024)) - 0.022;
-  float dConsole = (length(max(vec3(dRad, dAng, dVert), 0.0)) +
-                   min(max(dRad, max(dAng, dVert)), 0.0) - 0.011) * 0.88;
-
-  // Two sleek dark-composite support stanchions connecting crescent console cleanly to the floor pedestal
+  // Twin stout load-bearing chamfered struts bolting front console chassis to floor deck
   vec3 pSym = vec3(abs(p.x), p.y, p.z);
-  float dStanchion = sdCapsule(pSym, vec3(0.31, -0.84, -0.77), vec3(0.38, -0.575, -0.87), 0.028);
-  // Subtle lower front chin bridge under the emitter dish
-  float dChin = sdCapsule(p, vec3(0.0, -0.85, -0.82), vec3(0.0, -0.640, -0.89), 0.036);
-  dFloor = smin(dFloor, min(dStanchion, dChin), 0.026);
+  float dStrutSide = sdCapsule(pSym, vec3(0.28, -0.83, -0.74), vec3(0.30, -0.605, -0.84), 0.024);
+  float dStrutCenter = sdBox(p - vec3(0.0, -0.735, -0.865), vec3(0.080, 0.105, 0.062)) - 0.006;
+  dFloor = min(dFloor, min(dStrutSide, dStrutCenter));
 
-  // Merge pedestal + console cleanly while tracking material ID
   vec2 res = vec2(dFloor, MAT_PEDESTAL);
-  if (dConsole < res.x) {
-    res = vec2(dConsole, MAT_CONSOLE);
+
+  // Heavy chamfered octagonal Gravity Core collar, cavity & angled floor louvers (strictly guarded y < -0.76!)
+  if (p.y < -0.76 && p.z < -0.34 && p.z > -0.78 && abs(p.x) < 0.24) {
+    vec3 pc = p - CORE_POS;
+    float rCore = length(pc.xz);
+    float dCoreCollar = max(sdOctagonY(pc - vec3(0.0, 0.004, 0.0), 0.176, 0.012) - 0.004, -(rCore - 0.140));
+    res.x = min(res.x, dCoreCollar);
+
+    float dWellCut = max(rCore - 0.140, -(pc.y + 0.036));
+    res.x = max(res.x, -dWellCut);
+
+    // 5 heavy dark angled structural shielding louver slats spanning across the recessed well
+    if (rCore < 0.146 && pc.y > -0.032 && pc.y < 0.018) {
+      float slatPeriod = 0.048;
+      float zLocal = mod(pc.z + 0.5 * slatPeriod, slatPeriod) - 0.5 * slatPeriod;
+      float sY = pc.y + 0.004;
+      vec2 slatRot = vec2(zLocal * 0.8988 - sY * 0.4384, zLocal * 0.4384 + sY * 0.8988);
+      float dSlat = max(abs(slatRot.x) - 0.0085, abs(slatRot.y) - 0.0045) - 0.0012;
+      dSlat = max(dSlat, rCore - 0.141);
+      res.x = min(res.x, dSlat);
+    }
+
+    float dCoreBase = sdCylinderY(pc - vec3(0.0, -0.032, 0.0), 0.140, 0.005);
+    if (dCoreBase < res.x) {
+      res = vec2(dCoreBase, MAT_CORE_CAVITY);
+    }
   }
-  if (dCoreGlass < res.x) {
-    res = vec2(dCoreGlass, MAT_CORE_WELL);
+
+  // -------------------------------------------------------------------------
+  // 2. Center Recessed Optical Collimator Bay at (0.0, -0.594, -0.88)
+  // -------------------------------------------------------------------------
+  float dCenBound = sdBox(p - vec3(0.0, -0.625, -0.880), vec3(0.26, 0.08, 0.14));
+  if (dCenBound < res.x) {
+    vec3 pCen = p - vec3(0.0, -0.626, -0.880);
+    float dCenBox = sdBox(pCen, vec3(0.144, 0.027, 0.106)) - 0.005;
+    float dCenLip = sdBox(p - vec3(0.0, -0.589, -0.976), vec3(0.146, 0.011, 0.012)) - 0.003;
+    float dChassisBridge = sdBox(p - vec3(0.0, -0.629, -0.868), vec3(0.220, 0.024, 0.078)) - 0.004;
+    dCenBox = min(min(dCenBox, dCenLip), dChassisBridge);
+
+    vec3 pEm = p - EMITTER_POS;
+    float rEm = length(pEm.xz);
+    float dEmCut = max(rEm - 0.056, -(pEm.y + 0.015));
+    dCenBox = max(dCenBox, -dEmCut);
+    float dEmRim = max(abs(rEm - 0.061) - 0.006, abs(pEm.y - 0.001) - 0.003) - 0.001;
+    dCenBox = min(dCenBox, dEmRim);
+
+    if (dCenBox < res.x) {
+      res = vec2(dCenBox, MAT_CONSOLE);
+    }
+    float dCollimator = sdCylinderY(pEm - vec3(0.0, -0.013, 0.0), 0.055, 0.003);
+    if (dCollimator < res.x) {
+      res = vec2(dCollimator, MAT_COLLIMATOR);
+    }
   }
 
-  // 3. Articulated right-side Throttle / Speed Lever (rotates cleanly with uThrottle in [-0.25..1.0])
-  float tNorm = clamp((uThrottle + 0.25) / 1.25, 0.0, 1.0);
-  float leverAng = mix(0.34, -0.52, tNorm); // Negative pitches forward toward -Z for higher thrust
-  float ca = cos(leverAng);
-  float sa = sin(leverAng);
+  // -------------------------------------------------------------------------
+  // 3. Left & Right Planar Faceted Avionics Housings + Overhang Glareshields
+  // -------------------------------------------------------------------------
+  float dWingBound = sdBox(vec3(abs(p.x) - 0.312, p.y + 0.569, p.z + 0.860), vec3(0.195, 0.10, 0.165));
+  if (dWingBound < res.x) {
+    float side = (p.x >= 0.0) ? 1.0 : -1.0;
+    vec3 qw = toWingLocal(p, side);
 
-  vec3 pl = p - LEVER_PIVOT;
-  // Rotate point into lever-local coordinates (rotation in YZ plane around X axis)
-  vec3 plRot = vec3(
-    pl.x,
-    pl.y * ca + pl.z * sa,
-    -pl.y * sa + pl.z * ca
-  );
+    float dWingBody = sdBox(qw, vec3(0.160, 0.025, 0.084)) - 0.005;
+    float dCowling = sdBox(qw - vec3(0.0, 0.034, -0.078), vec3(0.162, 0.013, 0.018)) - 0.003;
+    float dCheek = sdBox(vec3(abs(qw.x) - 0.155, qw.y - 0.026, qw.z + 0.018), vec3(0.010, 0.012, 0.068)) - 0.002;
+    dWingBody = min(dWingBody, min(dCowling, dCheek));
 
-  // Tapered dark-metal stalk + machined pivot collar
-  float dStalk = sdCapsule(plRot, vec3(0.0, 0.0, 0.0), vec3(0.0, 0.138, 0.0), 0.0095);
-  float dPivotBall = length(plRot) - 0.018;
-  float dLeverMetal = smin(dStalk, dPivotBall, 0.008);
+    float dRecessCut = sdBox(qw - vec3(0.0, 0.026, 0.004), vec3(0.136, 0.014, 0.058));
+    dWingBody = max(dWingBody, -dRecessCut);
 
-  // Ergonomic cylindrical horizontal T-grip handle at top of stalk
-  vec3 pg = plRot - vec3(0.0, 0.146, 0.0);
-  float dGrip = sdCapsule(pg, vec3(-0.044, 0.0, 0.0), vec3(0.044, 0.0, 0.0), 0.0165);
-  // Slight flattened thumb crown on top of grip
-  dGrip = smax(dGrip, pg.y - 0.0135, 0.004);
-
-  if (dLeverMetal < res.x) {
-    res = vec2(dLeverMetal, MAT_LEVER);
+    if (dWingBody < res.x) {
+      res = vec2(dWingBody, MAT_CONSOLE);
+    }
+    float dScreen = sdBox(qw - vec3(0.0, 0.015, 0.004), vec3(0.135, 0.004, 0.057));
+    if (dScreen < res.x) {
+      res = vec2(dScreen, (side < 0.0) ? MAT_SCREEN_L : MAT_SCREEN_R);
+    }
   }
-  if (dGrip < res.x) {
-    res = vec2(dGrip, MAT_LEVER_GRIP);
+
+  // -------------------------------------------------------------------------
+  // 4. Industrial Machined Linear Throttle Rail + Knurled Cylindrical Grip
+  // -------------------------------------------------------------------------
+  float dRailBound = sdBox(p - vec3(0.475, -0.615, -0.742), vec3(0.11, 0.24, 0.15));
+  if (dRailBound < res.x) {
+    vec3 qr = toRailLocal(p);
+    float dRailHousing = sdBox(qr, vec3(0.038, 0.030, 0.094)) - 0.004;
+    float dRailBase = sdBox(qr - vec3(0.0, -0.125, 0.008), vec3(0.034, 0.120, 0.082)) - 0.006;
+    dRailHousing = min(dRailHousing, dRailBase);
+
+    float dSlotCut = sdBox(qr - vec3(0.0, 0.026, 0.0), vec3(0.008, 0.022, 0.068));
+    dRailHousing = max(dRailHousing, -dSlotCut);
+
+    if (abs(qr.x + 0.014) < 0.016 && abs(qr.z) < 0.066 && qr.y > 0.016) {
+      float notchStep = 0.020;
+      float zNotch = mod(qr.z + 0.5 * notchStep, notchStep) - 0.5 * notchStep;
+      float dDetent = sdBox(vec3(qr.x + 0.012, qr.y - 0.033, zNotch), vec3(0.008, 0.006, 0.0020));
+      dRailHousing = max(dRailHousing, -dDetent);
+    }
+
+    if (dRailHousing < res.x) {
+      res = vec2(dRailHousing, MAT_CONSOLE);
+    }
+
+    // Sliding linear throttle carriage + heavy knurled cylindrical grip handle clearly visible bottom-right!
+    float tNorm = clamp((uThrottle + 0.25) / 1.25, 0.0, 1.0);
+    float zSlide = mix(0.052, -0.054, tNorm);
+    vec3 qc = qr - vec3(0.0, 0.024, zSlide);
+
+    float dCarriage = sdBox(qc, vec3(0.015, 0.010, 0.016)) - 0.002;
+    vec3 qStalk = qc - vec3(0.0, 0.044, -0.007);
+    vec3 qStalkRot = vec3(qStalk.x, qStalk.y * 0.9659 - qStalk.z * 0.2588, qStalk.y * 0.2588 + qStalk.z * 0.9659);
+    float dStalk = sdBox(qStalkRot, vec3(0.0072, 0.042, 0.010)) - 0.002;
+
+    vec3 qGrip = qc - vec3(-0.022, 0.088, -0.016);
+    float dCapL = sdCylinderY(vec3(qGrip.y, qGrip.x + 0.036, qGrip.z), 0.0180, 0.0042) - 0.0012;
+    float dCapR = sdCylinderY(vec3(qGrip.y, qGrip.x - 0.036, qGrip.z), 0.0180, 0.0042) - 0.0012;
+    float dThrottleMetal = min(min(dCarriage, dStalk), min(dCapL, dCapR));
+
+    float dGripCyl = sdCylinderY(vec3(qGrip.y, qGrip.x, qGrip.z), 0.0168, 0.032) - 0.0015;
+
+    if (dThrottleMetal < res.x) {
+      res = vec2(dThrottleMetal, MAT_THROTTLE_METAL);
+    }
+    if (dGripCyl < res.x) {
+      res = vec2(dGripCyl, MAT_THROTTLE_GRIP);
+    }
   }
 
   return res;
 }
 
 vec3 calcNormal(vec3 p) {
-  const vec2 e = vec2(0.0018, -0.0018);
+  const vec2 e = vec2(0.0012, -0.0012);
   return normalize(
     e.xyy * mapInterior(p + e.xyy).x +
     e.yyx * mapInterior(p + e.yyx).x +
@@ -277,435 +344,582 @@ vec3 calcNormal(vec3 p) {
   );
 }
 
-// Fast 3-tap SDF ambient occlusion for crisp grounded interior crevices
 float calcAO(vec3 p, vec3 n) {
   float ao = 0.0;
-  float w = 0.55;
+  float w = 0.58;
   for (int i = 1; i <= 3; i++) {
-    float h = 0.022 * float(i) * float(i);
+    float h = 0.018 * float(i) * float(i);
     float d = mapInterior(p + n * h).x;
     ao += (h - d) * w;
-    w *= 0.52;
+    w *= 0.50;
   }
-  return clamp(1.0 - ao * 4.2, 0.16, 1.0);
+  return clamp(1.0 - ao * 4.8, 0.14, 1.0);
 }
 
-// Gravity core reactive color & intensity (shared between core cavity, bounce light, and glass reflection)
+// Restrained gravity core thermal state (subtle dark-amber deep in floor louvers; pulsing dark red on overload)
 void evalCoreState(out vec3 coreCol, out float corePulse) {
   float pwr = clamp(uGravityCorePower, 0.0, 1.0);
-  float warn = clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.85 * uCalmPocket);
-  float strain = clamp(uShieldLoad, 0.0, 1.5);
-
-  float rate = mix(1.35, 6.8, warn);
+  float warn = clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket);
+  float rate = mix(0.95, 5.4, warn);
   float wave = 0.5 + 0.5 * sin(uTime * rate);
-  float heartbeat = mix(0.76 + 0.24 * wave, 0.32 + 0.68 * pow(wave, 2.2), warn);
-  float turbFlicker = 1.0 + sin(uTime * 19.3) * 0.05 * uTurbulence;
-
-  vec3 nominalCol = mix(COL_AMBER, vec3(1.05, 0.26, 0.03), smoothstep(0.65, 1.0, strain));
-  coreCol = mix(nominalCol, COL_CRIMSON * 1.15, smoothstep(0.02, 0.72, warn));
-  corePulse = pwr * heartbeat * turbFlicker * mix(0.85, 1.65, warn);
+  float beat = mix(0.84 + 0.16 * wave, 0.28 + 0.72 * pow(wave, 2.2), warn);
+  coreCol = mix(COL_AMBER_DIM, COL_CRIMSON, smoothstep(0.05, 0.70, warn));
+  corePulse = pwr * beat * mix(0.60, 1.25, warn);
 }
 
-// Purely graphic minimal instrument emissives on the angled crescent console (ZERO text or digits!)
-vec3 evalConsoleGraphics(vec3 p, vec3 n, vec3 coreCol, float corePulse, float aaWidth) {
-  // Only illuminate the upper pilot-facing deck surface of the crescent
-  if (n.y < 0.52) return vec3(0.0);
+// Crisp anti-aliased hairline segment helper in 2D screen coordinates
+float segDist2D(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a;
+  vec2 ba = b - a;
+  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+  return length(pa - ba * h);
+}
 
+// ---------------------------------------------------------------------------
+// Left Recessed Precision Instrument Screen (1-2px Radar Green, Zero Text!)
+// Upper: Logarithmic Pressure / Shield Margin scale + 8-bar Hull Integrity hairline
+// Lower: Logarithmic Inertial Velocity scale + 3-axis Thrust micro-cross + Match-Velocity Brake indicator
+// ---------------------------------------------------------------------------
+vec3 evalLeftScreen(vec3 p, float tHit) {
   float pwr = clamp(uGravityCorePower, 0.0, 1.0);
   if (pwr < 0.01) return vec3(0.0);
 
-  float r = length(p.xz);
-  float theta = safeAtan(p.x, -p.z);
-  float aa = max(aaWidth, 0.0018);
+  vec3 qw = toWingLocal(p, -1.0);
+  // Screen local coords: u in [-1, 1] left-to-right, v in [-1, 1] bottom-to-top (-qw.z is up!)
+  vec2 uv = vec2(qw.x / 0.130, -(qw.z - 0.004) / 0.054);
+  if (abs(uv.x) > 1.02 || abs(uv.y) > 1.02) return vec3(0.0);
 
+  // Convert physical pixel angular size into screen UV units (~1.2px sharp hairline AA!)
+  float pxU = max(tHit * uTanHalfFov * 0.0014 / 0.130, 0.0062);
+  float pxV = max(tHit * uTanHalfFov * 0.0014 / 0.054, 0.014);
+  // Isotropic distance coords (aspect ~ 2.41 : 1)
+  vec2 q = vec2(uv.x * 2.41, uv.y);
+  float px = max(tHit * uTanHalfFov * 0.0015 / 0.054, 0.015);
+
+  float warn = clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket);
+  float warnPulse = 0.45 + 0.55 * pow(0.5 + 0.5 * sin(uTime * mix(4.2, 8.0, warn)), 1.8);
   vec3 em = vec3(0.0);
-  float warn = clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.85 * uCalmPocket);
-  float warnPulse = 0.45 + 0.55 * pow(0.5 + 0.5 * sin(uTime * mix(4.2, 8.2, warn)), 1.8);
 
-  // --- 0. Recessed Holo-Projector Emitter Aperture directly below (0, -0.44, -0.88) ---
-  float rEmit = length(p.xz - EMITTER_POS.xz);
-  float emitRingOuter = smoothstep(aa * 1.4, 0.0, abs(rEmit - 0.068) - 0.0022);
-  float emitRingInner = smoothstep(aa * 1.4, 0.0, abs(rEmit - 0.036) - 0.0016);
-  float emitGlow = exp(-rEmit * rEmit * 520.0) * 0.28;
-  vec3 emitCol = mix(COL_GREEN * 0.85 + COL_AMBER * 0.25, COL_CRIMSON * 0.85, warn * 0.65);
-  em += emitCol * (emitRingOuter * 0.65 + emitRingInner * 0.45 + emitGlow);
+  // 1. Hairline tactical radar frame border & horizontal section divider
+  float borderD = abs(max(abs(uv.x) - 0.94, abs(uv.y) - 0.88));
+  float borderLine = smoothstep(pxV * 1.15, pxV * 0.25, borderD);
+  float divLine = smoothstep(pxV * 1.1, pxV * 0.2, abs(uv.y - 0.04)) * step(abs(uv.x), 0.90);
+  em += COL_RADAR_DIM * (borderLine * 0.55 + divLine * 0.35);
 
-  // Subtle recessed dark glass bezel border framing the crescent strip
-  float stripFrame = smoothstep(aa * 1.3, 0.0, abs(r - 0.895) - 0.068);
+  // 2. UPPER PANEL (v in [0.16..0.76]): Precision Logarithmic Pressure / Shield Margin Scale
+  float scaleX = clamp((uv.x + 0.84) / 1.68, 0.0, 1.0);
+  float inScale = step(-0.84, uv.x) * step(uv.x, 0.84);
 
-  // --- 1. LEFT ARC (theta in [-0.73, -0.23]): Hull Pressure & Gravity Shield Load Gauge ---
-  if (theta < -0.20 && theta > -0.77) {
-    float u = clamp((theta - (-0.73)) / 0.50, 0.0, 1.0); // 0 = outer left, 1 = inner toward center
-    // Main curved pressure load arc at r = 0.908
-    float dTrack = abs(r - 0.908);
-    float inSpan = smoothstep(0.0, 0.015, u) * smoothstep(1.0, 0.985, u);
+  // Crisp 1.5px baseline ruler at v = 0.48
+  float baseLine = smoothstep(pxV * 1.1, pxV * 0.2, abs(uv.y - 0.48)) * inScale;
+  em += COL_RADAR_DIM * baseLine * 0.65;
 
-    // Subtle dim background rail
-    float rail = smoothstep(aa * 1.3, 0.0, dTrack - 0.0042) * inSpan;
-    em += COL_AMBER * rail * 0.10;
+  // 16 precision vertical graduation ticks (taller major ticks every 4 divisions; redline tick at 1.0 load = 0.69)
+  float tickCell = fract(scaleX * 16.0 + 0.5) - 0.5;
+  float tickIdx = floor(scaleX * 16.0 + 0.5);
+  float isMajor = step(0.95, cos(tickIdx * PI * 0.5));
+  float tickH = mix(0.075, 0.145, isMajor);
+  float tickLine = smoothstep(pxU * 1.1, pxU * 0.2, abs(tickCell) / 16.0 * 1.68) *
+                   step(0.48, uv.y) * step(uv.y, 0.48 + tickH) * inScale;
+  vec3 tickCol = mix(COL_RADAR_DIM * 1.15, COL_CRIMSON * 0.55, step(11.0, tickIdx));
+  em += tickCol * tickLine;
 
-    // Fine radial tick marks along the pressure arc (10 divisions, zero numbers!)
-    float tickPhase = fract(u * 10.0 + 0.5) - 0.5;
-    float tickLine = smoothstep(aa * 1.3, 0.0, abs(tickPhase) * 0.048 - 0.0011) *
-                     smoothstep(aa * 1.3, 0.0, abs(r - 0.922) - 0.0065) * inSpan;
-    em += mix(COL_AMBER, COL_CRIMSON, step(0.68, u) * (0.4 + 0.6 * warn)) * tickLine * 0.34;
+  // Shield load precision hairline indicator + sharp vernier tick
+  float effLoad = uShieldLoad * (1.0 - 0.82 * uCalmPocket);
+  float loadNorm = clamp(effLoad / 1.45, 0.0, 1.0);
+  float loadBar = smoothstep(pxV * 1.5, pxV * 0.35, abs(uv.y - 0.42)) *
+                  step(0.0, scaleX) * smoothstep(loadNorm + 0.008, loadNorm - 0.004, scaleX) * inScale;
+  // Crisp vertical pointer cursor right at current shield load
+  float curX = -0.84 + loadNorm * 1.68;
+  float loadCursor = smoothstep(pxU * 1.5, pxU * 0.3, abs(uv.x - curX)) *
+                     step(0.32, uv.y) * step(uv.y, 0.66);
 
-    // Illuminated load fill bar (0..1.45 mapped smoothly across [0..1])
-    float effLoad = uShieldLoad * (1.0 - 0.82 * uCalmPocket);
-    float fillRatio = clamp(effLoad / 1.45, 0.0, 1.0);
-    // Tiny baseline pulse so bar stays quietly alive even in low-pressure upper space
-    fillRatio = max(fillRatio, 0.04 + 0.015 * smoothstep(200.0, 50.0, uAltKm));
-    float fillMask = smoothstep(fillRatio + 0.014, fillRatio - 0.008, u) * inSpan;
-    float bar = smoothstep(aa * 1.3, 0.0, dTrack - 0.0038) * fillMask;
-
-    // Color transitions amber -> heated amber -> ominous crimson pulse in Warning Zone!
-    vec3 barCol = mix(COL_AMBER * 1.05, vec3(1.15, 0.24, 0.03), smoothstep(0.55, 0.72, u));
-    barCol = mix(barCol, COL_CRIMSON * (1.0 + 0.85 * warnPulse), smoothstep(0.66, 0.76, u) * (0.35 + 0.65 * warn) + warn * 0.65);
-    if (uCalmPocket > 0.5) {
-      barCol = mix(barCol, COL_GREEN * 0.9, 0.65);
-    }
-    em += barCol * bar * 1.15;
-
-    // Secondary crisp segmented Hull Integrity hairline at r = 0.862 (8 micro-segments)
-    float segIdx = floor(u * 8.0);
-    float segFrac = fract(u * 8.0);
-    float segGap = smoothstep(0.08, 0.14, segFrac) * smoothstep(0.92, 0.86, segFrac);
-    float segActive = step(segIdx / 8.0, clamp(uIntegrity, 0.0, 1.0) - 0.001);
-    float segLine = smoothstep(aa * 1.3, 0.0, abs(r - 0.862) - 0.0024) * segGap * inSpan;
-    vec3 integCol = mix(COL_GREEN * 0.88, COL_CRIMSON * (0.9 + 0.9 * warnPulse), smoothstep(0.92, 0.35, uIntegrity) + warn * 0.55);
-    em += integCol * segLine * mix(0.08, 0.92, segActive);
+  vec3 loadCol = COL_RADAR;
+  if (uCalmPocket > 0.5) {
+    loadCol = COL_CYAN_CALM;
+  } else if (warn > 0.04) {
+    loadCol = mix(COL_RADAR, COL_CRIMSON * (0.9 + 0.6 * warnPulse), smoothstep(0.04, 0.45, warn));
+  } else {
+    loadCol = mix(COL_RADAR, COL_AMBER_DIM * 1.5, smoothstep(0.75, 0.98, effLoad));
   }
+  em += loadCol * (loadBar * 0.95 + loadCursor * 1.35);
 
-  // --- 2. CENTER ARC (theta in [-0.20, +0.20]): Signal Bearing Dot + Auto-Nav Chevron ---
-  if (abs(theta) < 0.22) {
-    // Horizon compass arc slightly forward of the Holo-Emitter dish (r = 0.978)
-    float compassSpan = smoothstep(0.205, 0.185, abs(theta));
-    float compassArc = smoothstep(aa * 1.3, 0.0, abs(r - 0.978) - 0.0016) * compassSpan;
-    // Center nose reference tick
-    float centerTick = smoothstep(aa * 1.3, 0.0, abs(theta) * 0.98 - 0.0014) *
-                       smoothstep(aa * 1.3, 0.0, abs(r - 0.978) - 0.0085);
-    em += COL_AMBER * (compassArc * 0.18 + centerTick * 0.45);
+  // Ultra-thin 8-segment Hull Integrity hairline at v = 0.21
+  float segIdx = floor(scaleX * 8.0);
+  float segFrac = fract(scaleX * 8.0);
+  float segActive = step(segIdx / 8.0, clamp(uIntegrity, 0.0, 1.0) - 0.001);
+  float segLine = smoothstep(pxV * 1.25, pxV * 0.25, abs(uv.y - 0.21)) *
+                  step(0.08, segFrac) * step(segFrac, 0.92) * inScale;
+  vec3 intCol = mix(COL_RADAR * 0.78, COL_CRIMSON * (0.85 + 0.7 * warnPulse), smoothstep(0.95, 0.35, uIntegrity) + warn * 0.5);
+  em += intCol * segLine * mix(0.10, 0.88, segActive);
 
-    // Gliding Signal Bearing Dot mapped from craft-local signal azimuth
-    float clampedBear = clamp(uSignalAzimuth / 1.45, -1.0, 1.0);
-    float dotTheta = clampedBear * 0.182;
-    float dDot = length(vec2((theta - dotTheta) * 0.978, r - 0.978));
-    float isBehind = smoothstep(1.38, 1.55, abs(uSignalAzimuth));
-    float pulseBoost = 0.65 + 0.85 * uSignalPulse;
-    // Solid luminous amber bead when ahead, hollow subtle ring when pinned behind
-    float dotCore = mix(
-      smoothstep(0.0072 + aa, 0.0028, dDot),
-      smoothstep(aa * 1.4, 0.0, abs(dDot - 0.0062) - 0.0016),
-      isBehind
-    );
-    float dotHalo = exp(-dDot * dDot * 14000.0) * 0.55;
-    vec3 sigCol = mix(COL_AMBER * 1.45, vec3(1.45, 0.82, 0.28), uSignalPulse * 0.6);
-    em += sigCol * (dotCore * 1.25 + dotHalo) * pulseBoost;
+  // 3. LOWER PANEL (v in [-0.76..-0.12]): Logarithmic Inertial Velocity Ruler + Thrust Vector + Brake Status
+  // Left 65% (uv.x in [-0.84..+0.26]): Logarithmic speed bar (0 m/s -> 20,000 km/s smoothly!)
+  float spdU = clamp((uv.x + 0.84) / 1.10, 0.0, 1.0);
+  float inSpd = step(-0.84, uv.x) * step(uv.x, 0.26);
+  float spdAxis = smoothstep(pxV * 1.1, pxV * 0.2, abs(uv.y + 0.44)) * inSpd;
+  em += COL_RADAR_DIM * spdAxis * 0.65;
 
-    // Tiny vertical elevation pip directly radial to the bearing dot (above/below arc shows dive vs climb!)
-    float elevOff = clamp(uSignalElev / 1.1, -1.0, 1.0) * 0.014;
-    float dElev = length(vec2((theta - dotTheta) * 0.978, r - (0.978 + elevOff)));
-    float elevPip = smoothstep(0.0032 + aa, 0.0012, dElev) * smoothstep(0.08, 0.22, abs(uSignalElev));
-    em += COL_GREEN * elevPip * 0.85 * pulseBoost;
+  // Fine velocity ticks (10 divisions)
+  float sTickCell = fract(spdU * 10.0 + 0.5) - 0.5;
+  float sTick = smoothstep(pxU * 1.1, pxU * 0.2, abs(sTickCell) / 10.0 * 1.10) *
+                step(-0.44, uv.y) * step(uv.y, -0.34) * inSpd;
+  em += COL_RADAR_DIM * sTick * 0.85;
 
-    // Auto-Nav Active Minimalist Chevron (near inner lip, r = 0.795)
-    vec2 chevP = vec2(theta * 0.795, r - 0.795);
-    float chevLine = abs(chevP.y + abs(chevP.x) * 0.58 - 0.008);
-    float chevSpan = smoothstep(0.024, 0.020, abs(chevP.x));
-    float chevShape = smoothstep(aa * 1.3, 0.0, chevLine - 0.0019) * chevSpan;
-    // Second twin subtle arc below chevron when active
-    float chev2 = smoothstep(aa * 1.3, 0.0, abs(chevP.y + abs(chevP.x) * 0.58 + 0.003) - 0.0014) *
-                  smoothstep(0.015, 0.012, abs(chevP.x));
-    float navPulse = 0.84 + 0.16 * sin(uTime * 2.2);
-    vec3 navCol = mix(vec3(0.06, 0.07, 0.07), COL_GREEN * 1.35 * navPulse, uAutoNav);
-    em += navCol * (chevShape + chev2 * uAutoNav * 0.7);
-  }
+  // Logarithmic speed normalization: 0.001 km/s (1 m/s) -> 0.03, 0.4 km/s -> 0.45, 5000 km/s -> 0.95
+  float logSpd = clamp(log2(1.0 + max(uSpeedKmS, 0.0) * 60.0) / 18.0, 0.0, 1.0);
+  float spdBar = smoothstep(pxV * 1.4, pxV * 0.3, abs(uv.y + 0.50)) *
+                 smoothstep(logSpd + 0.01, logSpd - 0.005, spdU) * inSpd;
+  float spdPtrX = -0.84 + logSpd * 1.10;
+  float spdCursor = smoothstep(pxU * 1.5, pxU * 0.3, abs(uv.x - spdPtrX)) *
+                    step(-0.62, uv.y) * step(uv.y, -0.28);
+  vec3 spdCol = mix(COL_RADAR, COL_AMBER_DIM * 1.6, uBraking * 0.55);
+  em += spdCol * (spdBar * 0.85 + spdCursor * 1.25);
 
-  // --- 3. RIGHT ARC (theta in [+0.23, +0.73]): Throttle & Gravity Drive Arc ---
-  if (theta > 0.20 && theta < 0.77) {
-    float u = clamp((theta - 0.23) / 0.50, 0.0, 1.0); // 0 = inner near center, 1 = outer right
-    float dTrack = abs(r - 0.908);
-    float inSpan = smoothstep(0.0, 0.015, u) * smoothstep(1.0, 0.985, u);
+  // Right 35% of lower panel (q centered around (1.42, -0.44)): Thrust Micro-Cross + Match-Velocity Brake Brackets!
+  vec2 qThr = q - vec2(1.42, -0.44);
+  float thrRing = smoothstep(px * 1.15, px * 0.25, abs(length(qThr) - 0.24));
+  float thrCross = (smoothstep(px * 1.0, px * 0.2, abs(qThr.x)) * step(abs(qThr.y), 0.22) +
+                    smoothstep(px * 1.0, px * 0.2, abs(qThr.y)) * step(abs(qThr.x), 0.22)) * 0.38;
+  em += COL_RADAR_DIM * (thrRing * 0.70 + thrCross);
 
-    // Subtle dim background rail
-    float rail = smoothstep(aa * 1.3, 0.0, dTrack - 0.0042) * inSpan;
-    em += COL_AMBER * rail * 0.10;
+  // Live 3-axis thrust deflection vector dot (X = strafe, Y = vertical/fwd)
+  vec2 thrVec = clamp(vec2(uThrustInput.x, uThrustInput.y * 0.65 + uThrustInput.z * 0.65), vec2(-1.0), vec2(1.0)) * 0.19;
+  float thrDot = smoothstep(0.055, 0.016, length(qThr - thrVec));
+  float thrLine = smoothstep(px * 1.1, px * 0.2, segDist2D(qThr, vec2(0.0), thrVec));
+  float hasThr = smoothstep(0.05, 0.20, length(uThrustInput));
+  em += COL_RADAR * (thrDot * mix(0.45, 1.35, hasThr) + thrLine * hasThr * 0.85);
 
-    // Fine ticks + distinct hover zero-notch at u = 0.20 (maps throttle -0.25 -> 0.0, 0.0 -> 0.20, 1.0 -> 1.0)
-    float zeroU = 0.20;
-    float tickPhase = fract(u * 10.0 + 0.5) - 0.5;
-    float tickLine = smoothstep(aa * 1.3, 0.0, abs(tickPhase) * 0.048 - 0.0011) *
-                     smoothstep(aa * 1.3, 0.0, abs(r - 0.922) - 0.0065) * inSpan;
-    float zeroNotch = smoothstep(aa * 1.3, 0.0, abs(u - zeroU) * 0.45 - 0.0018) *
-                      smoothstep(aa * 1.3, 0.0, abs(r - 0.908) - 0.013);
-    em += COL_AMBER * (tickLine * 0.28 + zeroNotch * 0.65);
-
-    // Throttle fill extending from zeroU to current throttle position
-    float tU = clamp((uThrottle + 0.25) / 1.25, 0.0, 1.0);
-    float lo = min(zeroU, tU);
-    float hi = max(zeroU, tU);
-    float fillMask = smoothstep(lo - 0.008, lo + 0.008, u) * smoothstep(hi + 0.008, hi - 0.008, u) * inSpan;
-    float bar = smoothstep(aa * 1.3, 0.0, dTrack - 0.0038) * fillMask;
-    // Restrained amber for thrust, gentle green tint when auto-nav cruise is locked
-    vec3 thrCol = mix(COL_AMBER * 1.15, mix(COL_AMBER, COL_GREEN * 1.2, 0.55), uAutoNav * step(zeroU, u));
-    em += thrCol * bar * 1.08;
-
-    // Subtle secondary Gravity Core stability / atmospheric turbulence waveform hairline at r = 0.862
-    float waveY = sin(u * 24.0 - uTime * (2.6 + uTurbulence * 7.5)) * (0.0015 + uTurbulence * 0.0055);
-    float stabLine = smoothstep(aa * 1.3, 0.0, abs(r - (0.862 + waveY)) - 0.0016) * inSpan;
-    em += mix(COL_GREEN * 0.65, coreCol * 0.9, clamp(uTurbulence * 0.7 + warn * 0.8, 0.0, 1.0)) *
-          stabLine * (0.35 + 0.45 * corePulse);
-  }
-
-  // Tiny recessed console groove hairline framing the panel
-  em += COL_AMBER * (1.0 - stripFrame) * 0.008 * smoothstep(0.80, 0.72, abs(theta));
+  // Match-Velocity Brake (X) twin crisp vertical clamp brackets flanking the thrust scope
+  float brkX = abs(abs(qThr.x) - 0.35);
+  float brkBar = smoothstep(px * 1.25, px * 0.25, brkX) * step(abs(qThr.y), 0.22);
+  float brkCap = smoothstep(px * 1.25, px * 0.25, abs(abs(qThr.y) - 0.22)) * step(0.28, abs(qThr.x)) * step(abs(qThr.x), 0.36);
+  float brkPulse = 0.72 + 0.28 * sin(uTime * 11.0);
+  vec3 brkCol = mix(COL_RADAR_DIM * 0.35, COL_RADAR * 1.45 * brkPulse, uBraking);
+  em += brkCol * clamp(brkBar + brkCap, 0.0, 1.0);
 
   return em * pwr;
 }
 
-// Recessed 3D Parallax Gravity Core cavity shaded beneath the dark quartz floor lens
-vec3 shadeGravityCoreWell(vec3 p, vec3 rd, vec3 n, vec3 coreCol, float corePulse) {
-  vec3 pc = p - CORE_POS;
-  float rTop = length(pc.xz);
+// ---------------------------------------------------------------------------
+// Right Recessed Precision Instrument Screen (1-2px Radar Green, Zero Text!)
+// Upper: 2D Orthogonal Signal Receiver / Bearing Reticle
+// Lower: Precision Drive / Throttle Reference Ruler + Recessed Auto-Nav LED
+// ---------------------------------------------------------------------------
+vec3 evalRightScreen(vec3 p, float tHit) {
+  float pwr = clamp(uGravityCorePower, 0.0, 1.0);
+  if (pwr < 0.01) return vec3(0.0);
 
-  // Refract slightly downward into the recessed magnetic chamber for rich 3D depth parallax!
-  vec3 refr = normalize(rd + vec3(0.0, -0.18, 0.0));
-  float tStep = 0.072 / max(-refr.y, 0.25);
-  vec3 pDeep = pc + refr * tStep;
-  float rDeep = length(pDeep.xz);
+  vec3 qw = toWingLocal(p, 1.0);
+  vec2 uv = vec2(qw.x / 0.130, -(qw.z - 0.004) / 0.054);
+  if (abs(uv.x) > 1.02 || abs(uv.y) > 1.02) return vec3(0.0);
 
-  // Mid-depth concentric containment coil rings
-  vec3 pMid = pc + refr * (tStep * 0.48);
-  float rMid = length(pMid.xz);
-  float midRing = smoothstep(0.006, 0.0015, abs(rMid - 0.098)) +
-                  smoothstep(0.005, 0.0015, abs(rMid - 0.056)) * 0.8;
-  float spokes = smoothstep(0.92, 0.985, cos(safeAtan(pMid.z, pMid.x) * 6.0 + uTime * 0.22)) *
-                 smoothstep(0.04, 0.06, rMid) * smoothstep(0.135, 0.11, rMid);
+  float pxU = max(tHit * uTanHalfFov * 0.0014 / 0.130, 0.0062);
+  float pxV = max(tHit * uTanHalfFov * 0.0014 / 0.054, 0.014);
+  vec2 q = vec2(uv.x * 2.41, uv.y);
+  float px = max(tHit * uTanHalfFov * 0.0015 / 0.054, 0.015);
 
-  // Deep glowing gravitational core sphere at bottom of cavity
-  float coreHeart = exp(-rDeep * rDeep * 260.0);
-  float coreHalo = exp(-rDeep * rDeep * 48.0) * 0.42;
-  float fineRipple = 0.86 + 0.14 * sin(rDeep * 95.0 - uTime * 3.8);
+  vec3 em = vec3(0.0);
 
-  // Dark obsidian interior base + restrained glowing core heart
-  vec3 interior = vec3(0.004, 0.005, 0.007);
-  interior += coreCol * (coreHeart * 1.45 * fineRipple + coreHalo * 0.55) * corePulse;
-  // Containment rings catch warm rim light from the core
-  interior += (vec3(0.025, 0.028, 0.032) + coreCol * 0.32 * corePulse) * (midRing * 0.65 + spokes * 0.35);
+  // 1. Hairline radar frame border & divider
+  float borderD = abs(max(abs(uv.x) - 0.94, abs(uv.y) - 0.88));
+  float borderLine = smoothstep(pxV * 1.15, pxV * 0.25, borderD);
+  float divLine = smoothstep(pxV * 1.1, pxV * 0.2, abs(uv.y - 0.04)) * step(abs(uv.x), 0.90);
+  em += COL_RADAR_DIM * (borderLine * 0.55 + divLine * 0.35);
 
-  // Dark smoked-glass surface Fresnel specular over the well (catches external lightning & beacon!)
-  float ndv = clamp(dot(n, -rd), 0.0, 1.0);
-  float fres = 0.04 + 0.38 * pow(1.0 - ndv, 4.0);
-  vec3 reflLight = vec3(0.015, 0.022, 0.038) +
-                   uFlashColor * (uNearFlash * 0.75 + uTotalFlash * 0.08) +
-                   COL_CRIMSON * (uBeaconIntensity * 0.18);
+  // 2. UPPER PANEL (v in [0.14..0.78]): Signal Receiver Bearing Scope (Azimuth + Elevation)
+  float azLine = smoothstep(pxV * 1.1, pxV * 0.2, abs(uv.y - 0.46)) * step(abs(uv.x), 0.84);
+  float centerMark = smoothstep(pxU * 1.1, pxU * 0.2, abs(uv.x)) * step(0.22, uv.y) * step(uv.y, 0.70);
+  // Subtle azimuth graduation ticks every 30 deg
+  float azTickCell = fract((uv.x + 0.84) / 1.68 * 8.0 + 0.5) - 0.5;
+  float azTicks = smoothstep(pxU * 1.1, pxU * 0.2, abs(azTickCell) / 8.0 * 1.68) *
+                  step(0.41, uv.y) * step(uv.y, 0.51) * step(abs(uv.x), 0.84);
+  em += COL_RADAR_DIM * (azLine * 0.60 + centerMark * 0.50 + azTicks * 0.75);
 
-  // Vignette nicely into the recessed metal collar
-  float rimVig = smoothstep(0.148, 0.105, rTop);
-  return mix(vec3(0.008, 0.009, 0.012), interior, rimVig) + reflLight * fres;
+  // Pinpoint Signal Bearing Pip in (azimuth, elevation)
+  float sigU = clamp(uSignalAzimuth / 1.65, -1.0, 1.0) * 0.80;
+  float sigV = 0.46 + clamp(uSignalElev / 1.25, -1.0, 1.0) * 0.24;
+  vec2 qSig = q - vec2(sigU * 2.41, sigV);
+  float rSig = length(qSig);
+  float isBehind = smoothstep(1.50, 1.72, abs(uSignalAzimuth));
+  float pulse = 0.65 + 0.75 * uSignalPulse;
+  float sigCore = mix(
+    smoothstep(0.068, 0.020, rSig),
+    smoothstep(px * 1.2, px * 0.2, abs(rSig - 0.068)),
+    isBehind
+  );
+  // Subtle receiver phase ring expanding softly with signalPulse
+  float phaseRingR = 0.08 + uSignalPulse * 0.14;
+  float phaseRing = smoothstep(px * 1.1, px * 0.2, abs(rSig - phaseRingR)) * (1.0 - uSignalPulse) * 0.55;
+  em += COL_RADAR * (sigCore * 1.35 + phaseRing) * pulse;
+
+  // 3. LOWER PANEL (v in [-0.76..-0.12]): Drive Output Hairline Ruler + Tiny Recessed Auto-Nav LED
+  float thrU = clamp((uv.x + 0.84) / 1.24, 0.0, 1.0);
+  float inThr = step(-0.84, uv.x) * step(uv.x, 0.40);
+  float thrAxis = smoothstep(pxV * 1.1, pxV * 0.2, abs(uv.y + 0.44)) * inThr;
+  float zeroU = 0.20;
+  float zeroTick = smoothstep(pxU * 1.3, pxU * 0.25, abs(thrU - zeroU) * 1.24) *
+                   step(-0.60, uv.y) * step(uv.y, -0.28) * inThr;
+  float tTicksCell = fract(thrU * 10.0 + 0.5) - 0.5;
+  float tTicks = smoothstep(pxU * 1.05, pxU * 0.2, abs(tTicksCell) / 10.0 * 1.24) *
+                 step(-0.44, uv.y) * step(uv.y, -0.35) * inThr;
+  em += COL_RADAR_DIM * (thrAxis * 0.65 + zeroTick * 1.15 + tTicks * 0.70);
+
+  float curT = clamp((uThrottle + 0.25) / 1.25, 0.0, 1.0);
+  float loT = min(zeroU, curT);
+  float hiT = max(zeroU, curT);
+  float thrBar = smoothstep(pxV * 1.4, pxV * 0.3, abs(uv.y + 0.50)) *
+                 step(loT, thrU) * step(thrU, hiT) * inThr;
+  float thrCurX = -0.84 + curT * 1.24;
+  float thrCursor = smoothstep(pxU * 1.5, pxU * 0.3, abs(uv.x - thrCurX)) *
+                    step(-0.62, uv.y) * step(uv.y, -0.28);
+  em += COL_RADAR * (thrBar * 0.85 + thrCursor * 1.25);
+
+  // Tiny recessed physical Auto-Nav status LED jewel at lower right corner (q ~ (1.66, -0.44))
+  vec2 qLed = q - vec2(1.66, -0.44);
+  float rLed = length(qLed);
+  float ledBezel = smoothstep(px * 1.2, px * 0.25, abs(rLed - 0.145));
+  float ledCore = smoothstep(0.105, 0.035, rLed);
+  float navBreath = 0.86 + 0.14 * sin(uTime * 2.0);
+  em += COL_RADAR_DIM * ledBezel * 0.65;
+  em += mix(vec3(0.008, 0.014, 0.010), COL_RADAR * 1.45 * navBreath, uAutoNav) * ledCore;
+
+  return em * pwr;
 }
 
-// Shade solid interior geometry with physical craft-local light sources
+// Deeply seated low-key thermal/magnetic cavity visible only through floor grating slats when looking down
+vec3 shadeGravityCoreCavity(vec3 p, vec3 coreCol, float corePulse) {
+  vec3 pc = p - CORE_POS;
+  float r = length(pc.xz);
+  // Subtle deeply recessed thermal/magnetic emitter core (never flashy neon!)
+  float heart = exp(-r * r * 140.0);
+  float coils = smoothstep(0.005, 0.001, abs(fract(r * 38.0) - 0.5) - 0.36) * smoothstep(0.138, 0.05, r);
+  vec3 base = vec3(0.003, 0.004, 0.005);
+  vec3 glow = coreCol * (heart * 0.55 + coils * 0.12) * corePulse;
+  return base + glow;
+}
+
+// Shade solid grounded matte anodized titanium & carbon-composite interior hardware
 vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, float corePulse) {
   float ao = calcAO(p, n);
   vec3 v = -rd;
   float ndv = max(dot(n, v), 0.0);
 
-  // Material base properties (restrained dark matte charcoal composite & dark anodized metal)
-  vec3 albedo = vec3(0.024, 0.027, 0.033);
-  float rough = 0.48;
-  float metal = 0.18;
+  if (matId == MAT_CORE_CAVITY) {
+    return shadeGravityCoreCavity(p, coreCol, corePulse);
+  }
+
+  // Grounded matte aerospace material defaults (bead-blasted dark titanium / carbon composite)
+  vec3 albedo = vec3(0.018, 0.020, 0.024);
+  float rough = 0.66;
+  float metal = 0.38;
   vec3 emissive = vec3(0.0);
 
-  if (matId == MAT_CORE_WELL) {
-    return shadeGravityCoreWell(p, rd, n, coreCol, corePulse);
-  } else if (matId == MAT_PEDESTAL) {
-    // Subtle machined carbon-ceramic grain & concentric floor grooves
-    float grain = noise2(p.xz * 48.0) * 0.18 + noise2(p.xz * 120.0) * 0.08;
-    float ringGroove = smoothstep(0.004, 0.0, abs(fract(length(p.xz - CORE_POS.xz) * 14.0) - 0.5) - 0.46);
-    albedo = vec3(0.020, 0.023, 0.028) * (0.90 + grain * 0.25) * (1.0 - 0.22 * ringGroove);
-    rough = 0.54;
-    metal = 0.16;
+  if (matId == MAT_PEDESTAL) {
+    // High-frequency bead-blasted composite micro-grain + subtle panel seam lines + tiny bolt dimples
+    float grain = noise2(p.xz * 140.0) * 0.55 + noise2(p.xz * 320.0) * 0.45;
+    float seamX = smoothstep(0.0028, 0.0008, abs(abs(p.x) - 0.24)) * step(-0.78, p.z) * step(p.z, 0.32);
+    float seamZ = smoothstep(0.0028, 0.0008, abs(p.z + 0.28)) * step(abs(p.x), 0.58);
+    float seam = max(seamX, seamZ);
+    // Tiny dark recessed collar bolt heads around octagonal Gravity Core flange
+    vec3 pc = p - CORE_POS;
+    float aBolt = safeAtan(pc.z, pc.x);
+    float boltCell = fract(aBolt / (PI * 0.25) + 0.5) - 0.5;
+    float dBolt = length(vec2(length(pc.xz) - 0.160, boltCell * 0.160 * (PI * 0.25)));
+    float boltDimple = smoothstep(0.0052, 0.0022, dBolt) * step(0.7, n.y);
 
-    // Faint glowing recessed throttle quadrant slot rim on right armrest
-    vec3 pq = p - vec3(0.475, -0.595, -0.685);
-    if (abs(pq.x) < 0.032 && abs(pq.z) < 0.095 && pq.y > -0.02) {
-      float slotEdge = smoothstep(0.006, 0.001, abs(abs(pq.x) - 0.015)) * smoothstep(0.09, 0.075, abs(pq.z));
-      emissive += COL_AMBER * slotEdge * 0.28 * clamp(uGravityCorePower, 0.0, 1.0);
-    }
+    albedo = vec3(0.016, 0.018, 0.022) * (0.88 + 0.22 * grain) * (1.0 - 0.45 * seam) * (1.0 - 0.55 * boltDimple);
+    rough = 0.72;
+    metal = 0.30;
   } else if (matId == MAT_CONSOLE) {
-    // Sleek dark anodized satin composite + dark optical instrument strip
-    float r = length(p.xz);
-    float inGlassStrip = smoothstep(0.080, 0.068, abs(r - 0.905)) * step(0.55, n.y);
-    albedo = mix(vec3(0.024, 0.027, 0.034), vec3(0.010, 0.012, 0.016), inGlassStrip);
-    rough = mix(0.42, 0.16, inGlassStrip);
-    metal = mix(0.24, 0.08, inGlassStrip);
-    float aaWidth = tHit * uTanHalfFov * 0.0024;
-    emissive = evalConsoleGraphics(p, n, coreCol, corePulse, aaWidth);
-  } else if (matId == MAT_LEVER) {
-    // Dark brushed titanium stalk
-    albedo = vec3(0.048, 0.053, 0.062);
-    rough = 0.26;
-    metal = 0.72;
-  } else if (matId == MAT_LEVER_GRIP) {
-    // Tactile ribbed matte dark grip with subtle amber/green tip light bar
+    // Matte dark anodized aerospace aluminum with brushed micro-grain & corner hex fasteners
+    float grain = noise2(p.xz * 190.0 + p.y * 80.0) * 0.6 + noise2(p.xy * 360.0) * 0.4;
+    // Tiny dark recessed corner fasteners on center bay flange
+    vec2 fCen = abs(p.xz - vec2(0.0, -0.88)) - vec2(0.125, 0.080);
+    float boltCen = smoothstep(0.0046, 0.0018, length(fCen)) * step(0.75, n.y);
+    // Tiny fasteners on wing bezels
+    float side = (p.x >= 0.0) ? 1.0 : -1.0;
+    vec3 qw = toWingLocal(p, side);
+    vec2 fWing = abs(vec2(qw.x, qw.z - 0.004)) - vec2(0.146, 0.068);
+    float boltWing = smoothstep(0.0042, 0.0016, length(fWing)) * step(0.75, n.y);
+    float bolt = max(boltCen, boltWing);
+
+    albedo = vec3(0.019, 0.022, 0.026) * (0.90 + 0.20 * grain) * (1.0 - 0.55 * bolt);
+    rough = 0.62;
+    metal = 0.45;
+  } else if (matId == MAT_COLLIMATOR) {
+    // Realistic dark recessed anti-reflective optical collimator lens (NO glowing concentric bullseye!)
+    vec3 pEm = p - EMITTER_POS;
+    float rEm = length(pEm.xz);
+    albedo = vec3(0.003, 0.006, 0.005);
+    rough = 0.14;
+    metal = 0.06;
+    // Whisper-dim dark emerald optical lens glint deep inside aperture when radar is powered
+    float lensCenter = exp(-rEm * rEm * 1400.0) * 0.042;
+    float subtleLensEdge = smoothstep(0.0035, 0.0008, abs(rEm - 0.046)) * 0.028;
+    emissive = COL_RADAR * (lensCenter + subtleLensEdge) * clamp(uGravityCorePower, 0.0, 1.0);
+  } else if (matId == MAT_SCREEN_L) {
+    // Recessed matte low-glare instrument glass + razor-sharp radar-green left telemetry
+    albedo = vec3(0.004, 0.007, 0.006);
+    rough = 0.18;
+    metal = 0.05;
+    emissive = evalLeftScreen(p, tHit);
+  } else if (matId == MAT_SCREEN_R) {
+    // Recessed matte low-glare instrument glass + razor-sharp radar-green right telemetry
+    albedo = vec3(0.004, 0.007, 0.006);
+    rough = 0.18;
+    metal = 0.05;
+    emissive = evalRightScreen(p, tHit);
+  } else if (matId == MAT_THROTTLE_METAL) {
+    // Dark brushed anodized titanium carriage & yoke
+    float brush = noise2(p.yz * 280.0);
+    albedo = vec3(0.028, 0.032, 0.037) * (0.90 + 0.18 * brush);
+    rough = 0.42;
+    metal = 0.68;
+  } else if (matId == MAT_THROTTLE_GRIP) {
+    // Industrial diamond-knurled matte dark cylindrical throttle handle (zero cartoon glow bar!)
+    vec3 qr = toRailLocal(p);
     float tNorm = clamp((uThrottle + 0.25) / 1.25, 0.0, 1.0);
-    float leverAng = mix(0.34, -0.52, tNorm);
-    float ca = cos(leverAng);
-    float sa = sin(leverAng);
-    vec3 pl = p - LEVER_PIVOT;
-    vec3 pg = vec3(pl.x, pl.y * ca + pl.z * sa, -pl.y * sa + pl.z * ca) - vec3(0.0, 0.146, 0.0);
-
-    float ribs = 0.5 + 0.5 * sin(pg.x * 420.0);
-    albedo = vec3(0.022, 0.025, 0.030) * (0.88 + 0.18 * ribs);
-    rough = 0.45;
-    metal = 0.25;
-
-    // Subtle inlaid luminous amber/green tip bar along top ridge of throttle handle
-    float tipBar = smoothstep(0.032, 0.026, abs(pg.x)) *
-                   smoothstep(0.0045, 0.0018, abs(pg.z)) *
-                   smoothstep(0.009, 0.0125, pg.y);
-    vec3 tipCol = mix(COL_AMBER * 1.2, COL_GREEN * 1.25, uAutoNav * 0.75);
-    tipCol = mix(tipCol, COL_CRIMSON * 1.2, clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.85 * uCalmPocket) * 0.7);
-    emissive += tipCol * tipBar * clamp(uGravityCorePower, 0.0, 1.0);
+    float zSlide = mix(0.052, -0.054, tNorm);
+    vec3 qGrip = qr - vec3(-0.022, 0.112, zSlide - 0.016);
+    float gAng = safeAtan(qGrip.z, qGrip.y);
+    // Crisp cross-hatched diamond knurling micro-relief
+    float knurl = sin(qGrip.x * 540.0 + gAng * 22.0) * sin(qGrip.x * 540.0 - gAng * 22.0);
+    albedo = vec3(0.017, 0.019, 0.022) * (0.86 + 0.24 * (0.5 + 0.5 * knurl));
+    rough = 0.76;
+    metal = 0.22;
+    // Tiny subtle recessed 2mm status slit on top of grip (quiet radar green, dims with power)
+    float slit = smoothstep(0.011, 0.008, abs(qGrip.x)) *
+                 smoothstep(0.0022, 0.0008, abs(qGrip.z)) *
+                 step(0.011, qGrip.y);
+    vec3 slitCol = mix(COL_RADAR * 0.75, COL_CRIMSON * 0.9, clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket));
+    emissive = slitCol * slit * clamp(uGravityCorePower, 0.0, 1.0);
   }
 
-  vec3 f0 = mix(vec3(0.04), albedo * 1.8 + vec3(0.04), metal);
-  float specPow = mix(96.0, 10.0, rough * rough);
-  float specNorm = mix(0.65, 0.12, rough);
+  // Physically restrained specular parameters (matte bead-blasted metal, NEVER glossy plastic!)
+  vec3 f0 = mix(vec3(0.032), albedo * 1.45 + vec3(0.025), metal);
+  float specPow = mix(64.0, 12.0, rough * rough);
+  float specScale = mix(0.45, 0.07, rough);
 
-  // 1. Subtle ambient midnight dome skylight (deepens in clear space, slightly catches storm glow in clouds)
+  // 1. Subtle nocturnal sky/cloud ambient fill (keeps faceted silhouette readable without washing blacks)
   float hemi = 0.5 + 0.5 * n.y;
-  float cloudFill = 1.0 + clamp(uLocalCloudDensity, 0.0, 1.0) * 0.55;
-  vec3 ambSky = mix(vec3(0.005, 0.007, 0.011), vec3(0.020, 0.028, 0.046), hemi) * cloudFill;
+  float cloudFill = 1.0 + clamp(uLocalCloudDensity, 0.0, 1.0) * 0.45;
+  vec3 ambSky = mix(vec3(0.004, 0.006, 0.009), vec3(0.018, 0.025, 0.038), hemi) * cloudFill;
   vec3 col = albedo * ambSky * ao;
 
-  // 2. Gravity Core warm amber (or pulsing crimson) point-light spill from recessed floor well
-  vec3 toCore = (CORE_POS + vec3(0.0, 0.08, 0.0)) - p;
-  float dCore2 = dot(toCore, toCore) + 0.06;
-  vec3 lCore = normalize(toCore);
-  float ndlCore = max(dot(n, lCore), 0.0);
-  vec3 hCore = normalize(lCore + v);
-  float specCore = pow(max(dot(n, hCore), 0.0), specPow) * specNorm;
-  vec3 coreRad = coreCol * (corePulse * 0.22 / dCore2);
-  col += (albedo * ndlCore + f0 * specCore) * coreRad * (0.45 + 0.55 * ao);
-
-  // 3. Soft HoloGlobe & console bounce fill from (0, -0.44, -0.88)
-  vec3 toHolo = HOLO_POS - p;
-  float dHolo2 = dot(toHolo, toHolo) + 0.09;
-  vec3 lHolo = normalize(toHolo);
-  float ndlHolo = max(dot(n, lHolo), 0.0);
-  vec3 hHolo = normalize(lHolo + v);
-  float specHolo = pow(max(dot(n, hHolo), 0.0), specPow * 0.7) * specNorm * 0.65;
-  vec3 holoLightCol = mix(COL_GREEN * 0.55 + COL_AMBER * 0.45, COL_CRIMSON * 0.7, clamp(uWarningLevel, 0.0, 1.0) * 0.6);
-  vec3 holoRad = holoLightCol * (0.095 * clamp(uGravityCorePower, 0.0, 1.0) / dHolo2);
-  col += (albedo * ndlHolo + f0 * specHolo) * holoRad * (0.5 + 0.5 * ao);
-
-  // 4. External Lightning Flash dramatic directional + dome illumination!
-  float flashStrength = clamp(uNearFlash * 1.45 + uTotalFlash * 0.14, 0.0, 2.2);
-  if (flashStrength > 0.005) {
-    vec3 lFlash = normalize(vec3(sin(uTime * 0.9) * 0.45, 0.55, -0.72));
-    float ndlF = max(dot(n, lFlash), 0.0) * 0.8 + 0.2 * hemi;
-    vec3 hF = normalize(lFlash + v);
-    float specF = pow(max(dot(n, hF), 0.0), specPow) * specNorm * 1.35;
-    col += (albedo * ndlF * 1.85 + f0 * specF) * uFlashColor * flashStrength * ao;
+  // 2. Subtle localized Gravity Core thermal glow (strictly confined around floor louvers!)
+  vec3 toCore = (CORE_POS + vec3(0.0, 0.04, 0.0)) - p;
+  float dCore2 = dot(toCore, toCore) + 0.04;
+  if (dCore2 < 0.45) {
+    vec3 lCore = normalize(toCore);
+    float ndlC = max(dot(n, lCore), 0.0);
+    float fallC = smoothstep(0.45, 0.04, dCore2);
+    col += albedo * ndlC * coreCol * (corePulse * 0.14 * fallC / dCore2) * ao;
   }
 
-  // 5. Anti-collision crimson beacon rim spill during atmospheric flight
+  // 3. Whisper-soft radar-green spill from HoloGlobe directly onto center collimator & inner wings
+  vec3 toHolo = HOLO_POS - p;
+  float dHolo2 = dot(toHolo, toHolo) + 0.10;
+  vec3 lHolo = normalize(toHolo);
+  float ndlH = max(dot(n, lHolo), 0.0);
+  vec3 hH = normalize(lHolo + v);
+  float specH = pow(max(dot(n, hH), 0.0), specPow) * specScale;
+  vec3 holoCol = mix(COL_RADAR, COL_CRIMSON, clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket) * 0.65);
+  vec3 holoRad = holoCol * (0.045 * clamp(uGravityCorePower, 0.0, 1.0) / dHolo2);
+  col += (albedo * ndlH + f0 * specH) * holoRad * (0.55 + 0.45 * ao);
+
+  // 4. External Lightning Flash crisp directional relief across chamfered matte titanium edges!
+  float flashStrength = clamp(uNearFlash * 1.55 + uTotalFlash * 0.12, 0.0, 2.2);
+  if (flashStrength > 0.005) {
+    vec3 lFlash = normalize(vec3(sin(uTime * 0.73) * 0.42, 0.58, -0.70));
+    float ndlF = max(dot(n, lFlash), 0.0) * 0.85 + 0.15 * hemi;
+    vec3 hF = normalize(lFlash + v);
+    float specF = pow(max(dot(n, hF), 0.0), specPow) * specScale * 1.6;
+    col += (albedo * ndlF * 1.75 + f0 * specF) * uFlashColor * flashStrength * ao;
+  }
+
+  // 5. Anti-collision crimson beacon faint upper edge kiss
   if (uBeaconIntensity > 0.005) {
     vec3 lBeac = normalize(vec3(0.0, 0.92, -0.38));
     float ndlB = max(dot(n, lBeac), 0.0);
     vec3 hB = normalize(lBeac + v);
-    float specB = pow(max(dot(n, hB), 0.0), specPow * 0.6) * specNorm;
-    col += (albedo * ndlB * 0.65 + f0 * specB * 0.8) * COL_CRIMSON * (uBeaconIntensity * 0.22) * ao;
+    float specB = pow(max(dot(n, hB), 0.0), specPow) * specScale * 0.85;
+    col += (albedo * ndlB * 0.45 + f0 * specB) * COL_CRIMSON * (uBeaconIntensity * 0.18) * ao;
   }
 
-  // Subtle rim edge definition so dark charcoal silhouette separates cleanly from obsidian night clouds
-  float rim = pow(1.0 - ndv, 3.5);
-  col += (vec3(0.012, 0.018, 0.030) + uFlashColor * flashStrength * 0.08 + coreCol * corePulse * 0.025) * rim * ao;
+  // Crisp subtle edge rim separating dark matte hardware cleanly from obsidian night clouds
+  float rim = pow(1.0 - ndv, 4.2);
+  col += (vec3(0.008, 0.012, 0.019) + uFlashColor * flashStrength * 0.065) * rim * ao;
 
   return col + emissive;
 }
 
-// Physical 360-degree curved spherical glass dome Fresnel envelope & interior reflections
-vec4 shadeGlassEnvelope(vec3 rd, vec3 coreCol, float corePulse) {
-  float tGlass = intersectGlassSphere(rd);
-  vec3 pGlass = rd * tGlass;
-  vec3 sDir = normalize(pGlass - SPHERE_CENTER);
-  vec3 nIn = -sDir; // Inward-pointing surface normal
+// ---------------------------------------------------------------------------
+// Collimated Optical Glass Vector HUD (Outer Wilds Reference Frame — Zero Text!)
+// Renders 1px hairline phosphor-green optical collimation markers in craft-local 3D space:
+// - Boresight forward cross-ticks at (0, 0, -1)
+// - Prograde Velocity Marker (+) at +normalize(vel)
+// - Retrograde Velocity Marker (x) at -normalize(vel) (pulses gently when braking)
+// - Faint Signal Bearing corner bracket at signalDirLocal
+// ---------------------------------------------------------------------------
+vec3 evalCollimatedHud(vec3 rd) {
+  float hudVis = smoothstep(0.20, 0.60, clamp(uGravityCorePower, 0.0, 1.0)) *
+                 smoothstep(0.32, 0.05, clamp(uMapZoom, 0.0, 1.0));
+  if (hudVis < 0.005) return vec3(0.0);
 
-  // Physical Fresnel using off-center curved incidence + subtle optical dome edge curvature
-  float cosInc = clamp(dot(-rd, nIn), 0.0, 1.0);
-  float physFres = 0.016 + 0.28 * pow(1.0 - cosInc, 3.4);
-  // Subtle curved lens grazing along view edges (makes spherical glass subtly tangible without clouding view)
-  vec2 screenCentered = vUv * 2.0 - 1.0;
-  float edgeCurv = pow(clamp(length(screenCentered * vec2(0.85, 0.95)), 0.0, 1.35), 2.8);
-  float glassFres = physFres + edgeCurv * 0.022;
+  // Angular pixel width (~1.05px @ 2560x1600, TanHalfFov=0.6745)
+  float pxAng = uTanHalfFov * 0.00125;
+  vec3 hud = vec3(0.0);
 
-  // Concave inner-surface reflection ray back into the cockpit interior!
-  vec3 rRef = reflect(rd, nIn);
-  float pwr = clamp(uGravityCorePower, 0.0, 1.0);
-  float warn = clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.85 * uCalmPocket);
-
-  vec3 refl = vec3(0.0);
-
-  // 1. Soft curved interior reflection of the crescent amber/green console glow
-  if (pwr > 0.01 && rRef.y < -0.05) {
-    float tPlane = (-0.58 - pGlass.y) / min(rRef.y, -0.05);
-    if (tPlane > 0.0 && tPlane < 3.4) {
-      vec3 hit = pGlass + rRef * tPlane;
-      float rHit = length(hit.xz);
-      float thHit = safeAtan(hit.x, -hit.z);
-      // Softly blurred reflection band of the crescent instrument strip
-      float bandR = exp(-pow((rHit - 0.90) / 0.13, 2.0));
-      float bandAng = smoothstep(0.88, 0.52, abs(thHit));
-      vec3 cTint = mix(COL_AMBER, COL_GREEN, 0.30 * uAutoNav * exp(-thHit * thHit * 18.0));
-      cTint = mix(cTint, COL_CRIMSON, warn * smoothstep(0.05, -0.45, thHit) * 0.85);
-      refl += cTint * bandR * bandAng * (0.042 * pwr);
-
-      // Soft curved reflection of the Gravity Core in lower/side canopy glass
-      float dCoreRef = length(hit.xz - CORE_POS.xz);
-      float coreRefl = exp(-dCoreRef * dCoreRef * 7.5);
-      refl += coreCol * coreRefl * (0.048 * corePulse);
+  // 1. Subtle Craft Nose Boresight at (0, 0, -1): four ultra-thin 4-5px ticks with empty center
+  float cosFwd = -rd.z;
+  if (cosFwd > 0.992) {
+    vec2 bf = rd.xy / max(cosFwd, 0.1);
+    float rB = length(bf);
+    if (rB < 0.022) {
+      float hTick = smoothstep(pxAng * 1.1, pxAng * 0.2, abs(bf.y)) *
+                    step(0.0055, abs(bf.x)) * step(abs(bf.x), 0.0115);
+      float vTick = smoothstep(pxAng * 1.1, pxAng * 0.2, abs(bf.x)) *
+                    step(0.0055, abs(bf.y)) * step(abs(bf.y), 0.0115);
+      hud += COL_RADAR * clamp(hTick + vTick, 0.0, 1.0) * 0.28;
     }
   }
 
-  // 2. Whisper-subtle reflection of the floating 3D HoloGlobe on the forward curved glass
-  if (pwr > 0.01) {
+  // 2. Prograde Velocity Marker (circle + 3 outer wing/fin ticks) at +uProgradeLocal
+  if (uHasVelocity > 0.01) {
+    float cosPro = dot(rd, uProgradeLocal);
+    if (cosPro > 0.990) {
+      vec3 upRef = (abs(uProgradeLocal.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+      vec3 pRight = normalize(cross(uProgradeLocal, upRef));
+      vec3 pUp = cross(pRight, uProgradeLocal);
+      vec3 dv = rd - uProgradeLocal * cosPro;
+      vec2 pv = vec2(dot(dv, pRight), dot(dv, pUp));
+      float rP = length(pv);
+      if (rP < 0.028) {
+        float circ = smoothstep(pxAng * 1.2, pxAng * 0.22, abs(rP - 0.0105));
+        float wings = smoothstep(pxAng * 1.15, pxAng * 0.2, abs(pv.y)) *
+                      step(0.0105, abs(pv.x)) * step(abs(pv.x), 0.0185);
+        float fin = smoothstep(pxAng * 1.15, pxAng * 0.2, abs(pv.x)) *
+                    step(0.0105, pv.y) * step(pv.y, 0.0170);
+        float brkBoost = 1.0 + uBraking * (0.35 + 0.25 * sin(uTime * 10.0));
+        hud += COL_RADAR * clamp(circ + wings + fin, 0.0, 1.0) * 0.62 * uHasVelocity * brkBoost;
+      }
+    }
+
+    // 3. Retrograde Velocity Marker (circle + inner X ticks) at -uProgradeLocal
+    vec3 retroDir = -uProgradeLocal;
+    float cosRet = dot(rd, retroDir);
+    if (cosRet > 0.990) {
+      vec3 upRef = (abs(retroDir.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+      vec3 rRight = normalize(cross(retroDir, upRef));
+      vec3 rUp = cross(rRight, retroDir);
+      vec3 dv = rd - retroDir * cosRet;
+      vec2 rv = vec2(dot(dv, rRight), dot(dv, rUp));
+      float rR = length(rv);
+      if (rR < 0.024) {
+        float circ = smoothstep(pxAng * 1.2, pxAng * 0.22, abs(rR - 0.0100));
+        // Diagonal inner X ticks
+        float d1 = abs(rv.x - rv.y) * 0.70710678;
+        float d2 = abs(rv.x + rv.y) * 0.70710678;
+        float xCross = smoothstep(pxAng * 1.15, pxAng * 0.2, min(d1, d2)) *
+                       step(0.0028, rR) * step(rR, 0.0095);
+        float brkPulse = mix(0.48, 0.85 + 0.35 * sin(uTime * 11.5), uBraking);
+        vec3 retCol = mix(COL_RADAR, COL_AMBER_DIM * 1.85, uBraking * 0.45);
+        hud += retCol * clamp(circ + xCross, 0.0, 1.0) * uHasVelocity * brkPulse;
+      }
+    }
+  }
+
+  // 4. Faint Radar-Green Signal Bearing Corner Bracket at uSignalLocal
+  float cosSig = dot(rd, uSignalLocal);
+  if (cosSig > 0.985) {
+    vec3 upRef = (abs(uSignalLocal.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 sRight = normalize(cross(uSignalLocal, upRef));
+    vec3 sUp = cross(sRight, uSignalLocal);
+    vec3 dv = rd - uSignalLocal * cosSig;
+    vec2 sv = abs(vec2(dot(dv, sRight), dot(dv, sUp)));
+    if (max(sv.x, sv.y) < 0.026) {
+      float boxS = 0.0165;
+      float cornerH = smoothstep(pxAng * 1.15, pxAng * 0.2, abs(sv.y - boxS)) *
+                      step(boxS - 0.0055, sv.x) * step(sv.x, boxS + 0.0008);
+      float cornerV = smoothstep(pxAng * 1.15, pxAng * 0.2, abs(sv.x - boxS)) *
+                      step(boxS - 0.0055, sv.y) * step(sv.y, boxS + 0.0008);
+      float sigAlpha = 0.22 + 0.24 * uSignalPulse;
+      hud += COL_RADAR * clamp(cornerH + cornerV, 0.0, 1.0) * sigAlpha;
+    }
+  }
+
+  return hud * hudVis;
+}
+
+// Physical 360-degree ultra-clean spherical glass envelope, subtle reflections, & collimated HUD
+vec4 shadeGlassEnvelope(vec3 rd) {
+  float tGlass = intersectGlassSphere(rd);
+  vec3 pGlass = rd * tGlass;
+  vec3 sDir = normalize(pGlass - SPHERE_CENTER);
+  vec3 nIn = -sDir;
+
+  float cosInc = clamp(dot(-rd, nIn), 0.0, 1.0);
+  float physFres = 0.010 + 0.18 * pow(1.0 - cosInc, 3.8);
+  vec2 screenCentered = vUv * 2.0 - 1.0;
+  float edgeCurv = pow(clamp(length(screenCentered * vec2(0.84, 0.94)), 0.0, 1.35), 3.0);
+
+  vec3 rRef = reflect(rd, nIn);
+  float pwr = clamp(uGravityCorePower, 0.0, 1.0);
+  float warn = clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket);
+
+  vec3 refl = vec3(0.0);
+
+  // 1. Subtle physical inner-glass reflection of the recessed radar-green screens & HoloGlobe
+  if (pwr > 0.01 && rRef.y < -0.05) {
+    float tPlane = (-0.59 - pGlass.y) / min(rRef.y, -0.05);
+    if (tPlane > 0.0 && tPlane < 3.2) {
+      vec3 hit = pGlass + rRef * tPlane;
+      // Two soft recessed screen patches reflected subtly on lower curved canopy
+      float dScreenL = length((hit.xz - vec2(-0.34, -0.86)) * vec2(2.6, 5.2));
+      float dScreenR = length((hit.xz - vec2( 0.34, -0.86)) * vec2(2.6, 5.2));
+      float scrRef = exp(-dScreenL * dScreenL * 1.4) + exp(-dScreenR * dScreenR * 1.4);
+      vec3 scrCol = mix(COL_RADAR, COL_CRIMSON, warn * 0.45 * step(hit.x, 0.0));
+      refl += scrCol * scrRef * (0.018 * pwr);
+    }
+  }
+
+  // 2. Whisper-subtle HoloGlobe green glass glint on front dome
+  if (pwr > 0.01 && uMapZoom < 0.5) {
     vec3 toH = HOLO_POS - pGlass;
     float proj = dot(toH, rRef);
     if (proj > 0.0) {
       float perp2 = dot(toH, toH) - proj * proj;
-      float holoRefl = exp(-perp2 * 18.0) * smoothstep(0.25, -0.35, rd.z);
-      vec3 hCol = mix(COL_GREEN * 0.65 + COL_AMBER * 0.35, COL_CRIMSON * 0.75, warn * 0.65);
-      refl += hCol * holoRefl * (0.036 * pwr);
+      float holoRefl = exp(-perp2 * 22.0) * smoothstep(0.20, -0.35, rd.z);
+      refl += mix(COL_RADAR, COL_CRIMSON, warn * 0.5) * holoRefl * (0.018 * pwr);
     }
   }
 
-  // 3. Periodic crimson anti-collision strobe beacon reflection kissing the curved upper/side glass
+  // 3. Periodic crimson anti-collision strobe beacon rim kiss
   if (uBeaconIntensity > 0.005) {
-    float upperKiss = smoothstep(-0.25, 0.78, sDir.y) * 0.65 + edgeCurv * 0.45;
-    refl += COL_CRIMSON * (uBeaconIntensity * upperKiss * 0.075);
+    float upperKiss = smoothstep(-0.20, 0.80, sDir.y) * 0.55 + edgeCurv * 0.40;
+    refl += COL_CRIMSON * (uBeaconIntensity * upperKiss * 0.055);
   }
 
-  // 4. External electric lightning catching subtle optical canopy dust & micro-polish rim
-  float flashStrength = clamp(uNearFlash * 1.25 + uTotalFlash * 0.08, 0.0, 1.8);
+  // 4. External electric lightning catching subtle curved optical glass surface
+  float flashStrength = clamp(uNearFlash * 1.15 + uTotalFlash * 0.06, 0.0, 1.6);
   if (flashStrength > 0.005) {
-    // High-frequency subtle optical surface grain locked to the 3D glass sphere
     vec2 spUv = vec2(safeAtan(sDir.x, -sDir.z), asin(clamp(sDir.y, -1.0, 1.0)));
-    float microSpec = pow(noise2(spUv * 54.0), 3.2) * 0.45 + 0.55;
-    float flashRim = (0.012 + edgeCurv * 0.038 + glassFres * 0.42) * microSpec;
+    float microSpec = pow(noise2(spUv * 62.0), 3.4) * 0.40 + 0.60;
+    float flashRim = (0.009 + edgeCurv * 0.032 + physFres * 0.35) * microSpec;
     refl += uFlashColor * flashStrength * flashRim;
   }
 
-  // 5. Ultra-subtle cool optical rim sheen + barely perceptible lower bonding seam where glass meets base
-  vec3 coolTint = vec3(0.008, 0.013, 0.022) * (edgeCurv * 0.55 + physFres * 0.85);
-  float lowerSeam = smoothstep(0.014, 0.002, abs(sDir.y + 0.64)) * 0.22;
-  vec3 seamCol = (vec3(0.014, 0.018, 0.025) + coreCol * corePulse * 0.04) * lowerSeam;
+  // 5. Barely perceptible lower structural titanium seal ring where glass mates with lower hull
+  vec3 coolRim = vec3(0.005, 0.009, 0.015) * (edgeCurv * 0.45 + physFres * 0.70);
+  float lowerSeam = smoothstep(0.012, 0.002, abs(sDir.y + 0.65)) * 0.20;
+  vec3 seamCol = vec3(0.012, 0.015, 0.020) * lowerSeam;
 
-  // Keep glass ultra-clean (>96% transparent in center!) with premultiplied alpha blending
-  float absorbAlpha = clamp(0.008 + edgeCurv * 0.024 + lowerSeam * 0.45, 0.0, 0.22);
-  vec3 outRgb = clamp(refl + coolTint + seamCol, vec3(0.0), vec3(6.0));
+  // 6. Collimated optical phosphor-green vector HUD projected cleanly on the glass
+  vec3 hudCol = evalCollimatedHud(rd);
+
+  float absorbAlpha = clamp(0.005 + edgeCurv * 0.018 + lowerSeam * 0.45, 0.0, 0.18);
+  vec3 outRgb = clamp(refl + coolRim + seamCol + hudCol, vec3(0.0), vec3(6.0));
   return vec4(outRgb, absorbAlpha);
 }
 
@@ -721,7 +935,7 @@ void main() {
   float corePulse;
   evalCoreState(coreCol, corePulse);
 
-  // Fast AABB test: >80% of 360-degree glass view pixels skip SDF raymarching completely!
+  // Tight AABB early-out: >80% of 360-degree glass view skips SDF marching completely (~0.3ms GPU!)
   vec3 safeRd = vec3(
     abs(rd.x) < 1e-5 ? (rd.x < 0.0 ? -1e-5 : 1e-5) : rd.x,
     abs(rd.y) < 1e-5 ? (rd.y < 0.0 ? -1e-5 : 1e-5) : rd.y,
@@ -735,11 +949,11 @@ void main() {
     float tMax = min(boxHit.y, 1.54);
     float hitMat = -1.0;
 
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < 32; i++) {
       vec3 p = rd * t;
       vec2 res = mapInterior(p);
       float d = res.x;
-      float pxRadius = t * uTanHalfFov * 0.0014;
+      float pxRadius = t * uTanHalfFov * 0.0013;
       if (d < pxRadius * 0.65) {
         hitMat = res.y;
         break;
@@ -753,14 +967,12 @@ void main() {
       vec3 n = calcNormal(pHit);
       vec3 solidCol = shadeSolid(pHit, rd, n, hitMat, t, coreCol, corePulse);
       solidCol = clamp(solidCol, vec3(0.0), vec3(10.0));
-      // Solid interior occludes exterior clouds & glass weather cleanly (premultiplied alpha = 1.0)
       fragColor = vec4(solidCol, 1.0);
       return;
     }
   }
 
-  // Ray missed solid interior -> evaluate ultra-clean curved spherical glass envelope & reflections
-  fragColor = shadeGlassEnvelope(rd, coreCol, corePulse);
+  fragColor = shadeGlassEnvelope(rd);
 }
 `;
 
@@ -781,15 +993,28 @@ export class CockpitPass {
     const gl = this.gl;
     const tel = params.telemetry;
 
-    // Project world-space mystery signal direction into craft-local bearing & elevation
-    const craftBasis = buildCameraBasis(tel.craftYaw, tel.craftPitch, tel.craftRoll);
-    const sigX = dot3(tel.signalDirWorld, craftBasis.right);
-    const sigY = dot3(tel.signalDirWorld, craftBasis.up);
-    const sigFwd = dot3(tel.signalDirWorld, craftBasis.forward);
-    const signalAzimuth = Math.atan2(sigX, sigFwd);
-    const signalElev = Math.asin(clamp(sigY, -1.0, 1.0));
+    // Project world-space velocity & mystery signal into exact quaternion craft-local space (+X right, +Y up, -Z fwd)
+    const cRight = tel.craftRight;
+    const cUp = tel.craftUp;
+    const cFwd = tel.craftForward;
 
-    // Gracefully extinguish internal power if craft has imploded
+    const velX = dot3(tel.vel, cRight);
+    const velY = dot3(tel.vel, cUp);
+    const velFwd = dot3(tel.vel, cFwd);
+    const velLen = Math.hypot(velX, velY, velFwd);
+    const progradeLocal: Vec3 =
+      velLen > 1e-6 ? [velX / velLen, velY / velLen, -velFwd / velLen] : [0.0, 0.0, -1.0];
+    const hasVelocity = clamp((tel.speedKmS - 0.002) / 0.006, 0.0, 1.0);
+
+    const sigX = dot3(tel.signalDirWorld, cRight);
+    const sigY = dot3(tel.signalDirWorld, cUp);
+    const sigFwd = dot3(tel.signalDirWorld, cFwd);
+    const sigLen = Math.hypot(sigX, sigY, sigFwd);
+    const signalLocal: Vec3 =
+      sigLen > 1e-6 ? [sigX / sigLen, sigY / sigLen, -sigFwd / sigLen] : [0.0, 0.0, -1.0];
+    const signalAzimuth = Math.atan2(sigX, sigFwd);
+    const signalElev = Math.asin(clamp(sigLen > 1e-6 ? sigY / sigLen : 0.0, -1.0, 1.0));
+
     const effectivePower = tel.pressure.imploded ? 0.0 : clamp(tel.gravityCorePower, 0.0, 1.0);
 
     gl.useProgram(this.program);
@@ -803,7 +1028,10 @@ export class CockpitPass {
 
     gl.uniform1f(this.u.loc('uTime'), tel.time);
     gl.uniform1f(this.u.loc('uThrottle'), tel.throttle);
+    gl.uniform3fv(this.u.loc('uThrustInput'), tel.thrustInput);
+    gl.uniform1f(this.u.loc('uBraking'), tel.braking ? 1.0 : 0.0);
     gl.uniform1f(this.u.loc('uAutoNav'), tel.autoNav ? 1.0 : 0.0);
+    gl.uniform1f(this.u.loc('uSpeedKmS'), tel.speedKmS);
     gl.uniform1f(this.u.loc('uTurbulence'), tel.turbulence);
     gl.uniform1f(this.u.loc('uLocalCloudDensity'), tel.localCloudDensity);
     gl.uniform1f(this.u.loc('uBeaconIntensity'), tel.beaconIntensity);
@@ -812,6 +1040,9 @@ export class CockpitPass {
     gl.uniform3fv(this.u.loc('uFlashColor'), tel.flashColor);
     gl.uniform1f(this.u.loc('uGravityCorePower'), effectivePower);
 
+    gl.uniform3fv(this.u.loc('uProgradeLocal'), progradeLocal);
+    gl.uniform1f(this.u.loc('uHasVelocity'), hasVelocity);
+    gl.uniform3fv(this.u.loc('uSignalLocal'), signalLocal);
     gl.uniform1f(this.u.loc('uSignalAzimuth'), signalAzimuth);
     gl.uniform1f(this.u.loc('uSignalElev'), signalElev);
     gl.uniform1f(this.u.loc('uSignalPulse'), tel.signalPulse);
@@ -820,9 +1051,9 @@ export class CockpitPass {
     gl.uniform1f(this.u.loc('uWarningLevel'), tel.pressure.warningLevel);
     gl.uniform1f(this.u.loc('uIntegrity'), tel.pressure.integrity);
     gl.uniform1f(this.u.loc('uCalmPocket'), tel.pressure.inCalmAnomalyPocket ? 1.0 : 0.0);
+    gl.uniform1f(this.u.loc('uMapZoom'), clamp(tel.mapZoom, 0.0, 1.0));
     gl.uniform1f(this.u.loc('uAltKm'), tel.altKm);
 
-    // Premultiplied alpha blending: solid interior occludes cleanly (a=1), glass adds HDR reflections!
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.drawArrays(gl.TRIANGLES, 0, 3);

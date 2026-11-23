@@ -14,8 +14,6 @@ import {
 } from '../core/gl';
 import {
   Mat4,
-  buildCameraBasis,
-  clamp,
   mat4FromBasis,
   mat4Identity,
   mat4Multiply,
@@ -90,6 +88,25 @@ export class NightFlightRenderer {
 
   invalidateHistory(): void {
     this.resetHistory = true;
+  }
+
+  // Exact craft-local 3D screen-space hit-test against the 3D Radar Planetary Map (compact or zoomed).
+  hitTestMap(
+    normX: number,
+    normY: number,
+    flight: FlightController,
+    telemetry: ShipTelemetry
+  ): boolean {
+    const aspect = this.width / Math.max(1, this.height);
+    const localCam = flight.getLocalHeadBasis();
+    return this.holoGlobePass.hitTestScreen(normX, normY, {
+      camLookRight: localCam.right,
+      camLookUp: localCam.up,
+      camLookForward: localCam.forward,
+      tanHalfFov: TAN_HALF_FOV,
+      aspect,
+      telemetry,
+    });
   }
 
   resize(): void {
@@ -240,22 +257,11 @@ export class NightFlightRenderer {
       lightning,
     });
 
-    // Craft-local head gaze basis:
-    // The internal gravity core gently stabilizes the cockpit floor to the horizon inside the atmosphere
-    // while aligning smoothly with orbital approach pitch in deep space — keeping the sleek lower console
-    // & floating 3D holographic globe cleanly framed at the bottom ~20% across every layer!
-    const orbitalPitchWeight =
-      flight.altKm > 300 ? 1.0 : flight.altKm > 105 ? (flight.altKm - 105) / 195 : 0.0;
-    const refPitch = flight.craftPitch * (0.22 + 0.78 * orbitalPitchWeight);
-    const localPitch = clamp(flight.lookPitch - refPitch - 0.09, -1.48, 1.48);
-    const t = flight.elapsed;
-    const headShakeYaw = Math.sin(t * 11.3) * 0.0022 * flight.turbulence;
-    const headShakePitch = Math.cos(t * 9.7) * 0.0025 * flight.turbulence;
-    const localCam = buildCameraBasis(
-      flight.lookYawOffset + headShakeYaw,
-      clamp(localPitch + headShakePitch, -1.52, 1.52),
-      0
-    );
+    // Craft-local head gaze basis (1:1 collimated with external world camera!):
+    // When rotating the craft nose with Left-drag, headLocal stays at (0,0) so the console & 3D radar
+    // stay anchored cleanly in front of the pilot while Jupiter & stars rotate smoothly outside.
+    // Right-drag / Alt+drag swivels the head freely 360° inside the glass bubble!
+    const localCam = flight.getLocalHeadBasis();
 
     const cockpitParams: CockpitRenderParams = {
       camLookRight: localCam.right,

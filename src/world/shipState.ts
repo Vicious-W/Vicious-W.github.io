@@ -43,10 +43,15 @@ export interface ShipTelemetry {
   craftYaw: number;
   craftPitch: number;
   craftRoll: number;
-  lookYawOffset: number;
-  lookPitch: number;
+  craftRight: Vec3;          // Exact 3D world-space right basis of the craft (from quaternion)
+  craftUp: Vec3;             // Exact 3D world-space up basis of the craft (from quaternion)
+  craftForward: Vec3;        // Exact 3D world-space forward nose basis of the craft (from quaternion)
+  lookYawOffset: number;     // Head free-look yaw inside glass bubble (radians)
+  lookPitch: number;         // Head free-look pitch inside glass bubble (radians)
 
-  throttle: number;          // -0.25 .. 1.0 speed lever state
+  throttle: number;          // -0.25 .. 1.0 speed lever state (Auto-Nav speed / manual thrust indicator)
+  thrustInput: Vec3;         // Craft-local active manual thrust [-1..1] along (right, up, forward)
+  braking: boolean;          // True when Outer Wilds Match-Velocity / retro-brake (X) is active
   autoNav: boolean;
   localCloudDensity: number; // 0..1
   turbulence: number;        // 0..1
@@ -67,9 +72,12 @@ export interface ShipTelemetry {
   layerId: JovianLayerId;
   pressure: PressureTelemetry;
 
-  // 3D spatial context for the cockpit's 3D Holographic Planetary Map
+  // 3D spatial context & interactive zoom state for the Radar-Green 3D Planetary Map
   trailPoints: Vec3[];       // Recent craft world positions (km)
   routeWaypoints: Vec3[];    // Active Auto-Nav 3D waypoints (km)
+  mapZoom: number;           // 0 = compact on console, 1 = expanded centered 3D inspection view
+  mapInspectYaw: number;     // Interactive orbit yaw (rad) when zoomed in
+  mapInspectPitch: number;   // Interactive orbit pitch (rad) when zoomed in
 
   // Per-frame transient lightning triggers consumed by M3 SoundEngine
   newLightningEvents: LightningAudioEvent[];

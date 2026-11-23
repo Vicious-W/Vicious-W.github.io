@@ -1,7 +1,8 @@
-// Night Flight (夜航) — Entry point, M1+M2+M3 orchestration, URL deep-linking, and ?debug=1 telemetry.
+// Night Flight (夜航) — Entry point, M1+M2.5+M3 orchestration, Click-to-Zoom 3D Radar,
+// URL deep-linking, and ?debug=1 telemetry.
 
 import { SoundEngine } from './audio/soundEngine';
-import { Vec3, clamp, len3, smoothstep, sub3 } from './core/math';
+import { Vec3, clamp, damp, len3, smoothstep, sub3 } from './core/math';
 import { NightFlightRenderer } from './render/renderer';
 import { PersonalLogbook } from './ui/logbook';
 import { PRESETS, getJovianLayerId, getLayerName, resolvePreset } from './world/atmosphereConfig';
@@ -18,7 +19,10 @@ declare global {
       altKm: number;
       layer: string;
       autoNav: boolean;
+      braking: boolean;
       speedKmS: number;
+      vel: Vec3;
+      craftForward: Vec3;
       cloudDensity: number;
       flashEnergy: number;
       pressureBar: number;
@@ -28,12 +32,15 @@ declare global {
       imploded: boolean;
       audioUnlocked: boolean;
       logbookOpen: boolean;
+      mapZoomed: boolean;
       resolution: string;
       cloudResolution: string;
       jumpPreset: (name: string) => void;
       triggerFlash: () => void;
       setLook: (yawDeg: number, pitchDeg: number) => void;
+      rotateCraft: (yawDeg: number, pitchDeg: number, rollDeg?: number) => void;
       toggleLogbook: () => void;
+      toggleMapZoom: () => void;
     };
   }
 }
@@ -67,6 +74,7 @@ function bootstrap(): void {
   const forceStElmo = params.get('stelmo') === '1';
   const forceRain = params.get('rain') === '1';
   const openLogbookAtStart = params.get('logbook') === '1';
+  const openMapAtStart = params.get('map') === '1';
   if (debugMode && debugHud) {
     debugHud.style.display = 'block';
   }
@@ -82,7 +90,79 @@ function bootstrap(): void {
     logbook.setOpen(true);
   }
 
-  // Rolling 3D dive trail for the 3D Holographic Planetary Map
+  // Interactive Click-to-Zoom 3D Radar Planetary Map state
+  let mapZoomed = openMapAtStart;
+  let mapZoom = openMapAtStart ? 1.0 : 0.0;
+  let mapInspectYaw = 0.0;
+  let mapInspectPitch = 0.14;
+  let mapLastX = 0;
+  let mapLastY = 0;
+  let mapDownInside = false;
+  let latestTelemetry: ShipTelemetry | null = null;
+
+  const setMapZoomed = (next: boolean) => {
+    mapZoomed = next;
+    if (!next) {
+      mapInspectYaw = 0;
+      mapInspectPitch = 0.14;
+    }
+  };
+
+  // Wire Click-to-Zoom & Zoomed 3D Radar Orbit cleanly into FlightController
+  flight.setPointerInterceptor({
+    onPointerDown: (e: PointerEvent): boolean => {
+      if (!mapZoomed || !latestTelemetry) return false;
+      const rect = canvas.getBoundingClientRect();
+      const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
+      const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
+      mapDownInside = renderer.hitTestMap(nx, ny, flight, latestTelemetry);
+      mapLastX = e.clientX;
+      mapLastY = e.clientY;
+      // While zoomed, capture left pointer gestures to orbit the 3D radar (or click outside to close)
+      return true;
+    },
+    onPointerMove: (e: PointerEvent): void => {
+      if (!mapZoomed || !mapDownInside) return;
+      const dx = e.clientX - mapLastX;
+      const dy = e.clientY - mapLastY;
+      mapLastX = e.clientX;
+      mapLastY = e.clientY;
+      mapInspectYaw += dx * 0.0075;
+      mapInspectPitch = clamp(mapInspectPitch + dy * 0.0065, -1.25, 1.25);
+    },
+    onPointerUp: (_e: PointerEvent, wasClick: boolean): void => {
+      if (mapZoomed && wasClick && !mapDownInside) {
+        setMapZoomed(false);
+      }
+      mapDownInside = false;
+    },
+    onCanvasClick: (e: PointerEvent): boolean => {
+      if (!latestTelemetry || logbook.isOpen()) return false;
+      const rect = canvas.getBoundingClientRect();
+      const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
+      const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
+      if (renderer.hitTestMap(nx, ny, flight, latestTelemetry)) {
+        setMapZoomed(!mapZoomed);
+        return true;
+      }
+      return false;
+    },
+    onWheel: (): boolean => {
+      return mapZoomed;
+    },
+  });
+
+  // Subtle hover cursor cue when hovering directly over the 3D Radar Planetary Map
+  canvas.addEventListener('pointermove', (e: PointerEvent) => {
+    if (!latestTelemetry || logbook.isOpen() || canvas.classList.contains('dragging')) return;
+    const rect = canvas.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
+    const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
+    const overMap = renderer.hitTestMap(nx, ny, flight, latestTelemetry);
+    canvas.style.cursor = overMap ? (mapZoomed ? 'grab' : 'zoom-in') : '';
+  });
+
+  // Rolling 3D dive trail for the 3D Radar Planetary Map
   const MAX_TRAIL_POINTS = 96;
   const trailPoints: Vec3[] = [];
   const resetTrail = (p: Vec3) => {
@@ -128,6 +208,10 @@ function bootstrap(): void {
     unlockAudioOnce();
     if (e.code === 'KeyM' && !e.repeat) {
       soundEngine.setMuted(!soundEngine.isMuted());
+    } else if (e.code === 'KeyV' && !e.repeat && !logbook.isOpen()) {
+      setMapZoomed(!mapZoomed);
+    } else if (e.code === 'Escape' && mapZoomed && !logbook.isOpen()) {
+      setMapZoomed(false);
     }
   });
 
@@ -154,6 +238,7 @@ function bootstrap(): void {
   const rebootToPreset = (presetName: string) => {
     const p = resolvePreset(presetName) ?? PRESETS.deep;
     pressureSystem.reset();
+    setMapZoomed(false);
     flight.applyPreset(p);
     resetTrail(flight.pos);
     renderer.invalidateHistory();
@@ -170,7 +255,10 @@ function bootstrap(): void {
     altKm: flight.altKm,
     layer: getLayerName(flight.altKm),
     autoNav: flight.autoNav,
+    braking: false,
     speedKmS: 0,
+    vel: [0, 0, 0] as Vec3,
+    craftForward: [0, 0, -1] as Vec3,
     cloudDensity: 0,
     flashEnergy: 0,
     pressureBar: 0,
@@ -180,6 +268,7 @@ function bootstrap(): void {
     imploded: false,
     audioUnlocked: false,
     logbookOpen: logbook.isOpen(),
+    mapZoomed,
     resolution: `${renderer.width}x${renderer.height}`,
     cloudResolution: `${renderer.cloudWidth}x${renderer.cloudHeight}`,
     jumpPreset: (name: string) => rebootToPreset(name),
@@ -191,7 +280,16 @@ function bootstrap(): void {
       flight.lookYawOffset = (yawDeg * Math.PI) / 180;
       flight.lookPitch = (pitchDeg * Math.PI) / 180;
     },
+    rotateCraft: (yawDeg: number, pitchDeg: number, rollDeg = 0) => {
+      flight.autoNav = false;
+      flight.rotateCraftLocal(
+        (yawDeg * Math.PI) / 180,
+        (pitchDeg * Math.PI) / 180,
+        (rollDeg * Math.PI) / 180
+      );
+    },
     toggleLogbook: () => logbook.toggle(),
+    toggleMapZoom: () => setMapZoomed(!mapZoomed),
   };
   window.__NF = state;
 
@@ -221,12 +319,17 @@ function bootstrap(): void {
       flight.update(dt, lightning.nearFlashStrength);
     }
 
+    // Smoothly animate 3D Radar Map zoom expansion & collapse
+    mapZoom = damp(mapZoom, mapZoomed ? 1.0 : 0.0, 9.5, dt);
+    if (mapZoom < 0.002 && !mapZoomed) mapZoom = 0.0;
+    if (mapZoom > 0.998 && mapZoomed) mapZoom = 1.0;
+
     const cam = flight.getCameraBasis();
     lightning.update(dt, cam.eye, cam.forward);
     const pressure = pressureSystem.update(dt, flight.altKm);
     hullImploded = pressure.imploded;
 
-    // Record adaptive 3D dive trail for the 3D Holographic Planetary Map
+    // Record adaptive 3D dive trail for the 3D Radar Planetary Map
     const lastTrail = trailPoints[trailPoints.length - 1];
     const minStepKm = Math.max(4.0, Math.abs(flight.altKm) * 0.045);
     if (!lastTrail || len3(sub3(flight.pos, lastTrail)) >= minStepKm) {
@@ -237,9 +340,12 @@ function bootstrap(): void {
     }
 
     // Derive physical rain/hail and St. Elmo's Fire charge intensity from Jovian atmosphere state
-    const inCloudLayer = smoothstep(104.0, 74.0, flight.altKm) * smoothstep(-220.0, -40.0, flight.altKm);
+    const inCloudLayer =
+      smoothstep(104.0, 74.0, flight.altKm) * smoothstep(-220.0, -40.0, flight.altKm);
     const rawRain = clamp(
-      inCloudLayer * (0.28 + flight.localCloudDensity * 0.78) * (0.55 + clamp(flight.speedKmS * 1.4, 0, 0.7)),
+      inCloudLayer *
+        (0.28 + flight.localCloudDensity * 0.78) *
+        (0.55 + clamp(flight.speedKmS * 1.4, 0, 0.7)),
       0,
       1
     );
@@ -270,10 +376,15 @@ function bootstrap(): void {
       craftYaw: flight.craftYaw,
       craftPitch: flight.craftPitch,
       craftRoll: flight.craftRoll,
+      craftRight: flight.craftRight,
+      craftUp: flight.craftUp,
+      craftForward: flight.craftForward,
       lookYawOffset: flight.lookYawOffset,
       lookPitch: flight.lookPitch,
 
       throttle: flight.throttle,
+      thrustInput: flight.thrustInput,
+      braking: flight.braking,
       autoNav: flight.autoNav,
       localCloudDensity: flight.localCloudDensity,
       turbulence: flight.turbulence,
@@ -296,8 +407,12 @@ function bootstrap(): void {
 
       trailPoints,
       routeWaypoints: flight.getRouteWaypoints(),
+      mapZoom,
+      mapInspectYaw,
+      mapInspectPitch,
       newLightningEvents: lightning.drainAudioEvents(),
     };
+    latestTelemetry = telemetry;
 
     renderer.renderFrame(flight, lightning, telemetry);
     soundEngine.update(telemetry, cam.right, cam.forward);
@@ -307,7 +422,18 @@ function bootstrap(): void {
     state.altKm = Number(flight.altKm.toFixed(1));
     state.layer = getLayerName(flight.altKm);
     state.autoNav = flight.autoNav;
+    state.braking = flight.braking;
     state.speedKmS = Number(flight.speedKmS.toFixed(3));
+    state.vel = [
+      Number(flight.vel[0].toFixed(2)),
+      Number(flight.vel[1].toFixed(2)),
+      Number(flight.vel[2].toFixed(2)),
+    ];
+    state.craftForward = [
+      Number(flight.craftForward[0].toFixed(3)),
+      Number(flight.craftForward[1].toFixed(3)),
+      Number(flight.craftForward[2].toFixed(3)),
+    ];
     state.cloudDensity = Number(flight.localCloudDensity.toFixed(2));
     state.flashEnergy = Number(lightning.totalEnergy.toFixed(1));
     state.pressureBar = Number(pressure.pressureBar.toFixed(2));
@@ -317,6 +443,7 @@ function bootstrap(): void {
     state.imploded = pressure.imploded;
     state.audioUnlocked = soundEngine.isUnlocked();
     state.logbookOpen = logbook.isOpen();
+    state.mapZoomed = mapZoomed;
     state.resolution = `${renderer.width}x${renderer.height}`;
     state.cloudResolution = `${renderer.cloudWidth}x${renderer.cloudHeight}`;
 
@@ -329,7 +456,7 @@ function bootstrap(): void {
         `FPS: ${state.fps} (${state.frameMs} ms)\n` +
         `RES: ${state.resolution}  CLOUD: ${state.cloudResolution}\n` +
         `ALT: ${state.altKm.toFixed(1)} km  [${state.layer}]\n` +
-        `NAV: ${state.autoNav ? 'AUTO (G)' : 'MANUAL (G)'}  SPD: ${spdStr}  THR: ${Math.round(flight.throttle * 100)}%\n` +
+        `NAV: ${state.autoNav ? 'AUTO (G)' : state.braking ? 'BRAKE (X)' : '6DOF (G)'}  SPD: ${spdStr}  MAP: ${mapZoomed ? 'ZOOM' : 'COMPACT'}\n` +
         `PRES: ${formatPressure(pressure.pressureBar)}  SHIELD: ${Math.round(pressure.shieldLoad * 100)}%  INT: ${Math.round(pressure.integrity * 100)}%\n` +
         `RAIN: ${telemetry.rainIntensity.toFixed(2)}  STELMO: ${telemetry.stElmoIntensity.toFixed(2)}  AUDIO: ${soundEngine.isUnlocked() ? (soundEngine.isMuted() ? 'MUTE' : 'ON') : 'IDLE'}`;
     }

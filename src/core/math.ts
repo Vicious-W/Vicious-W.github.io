@@ -1,6 +1,7 @@
 // Minimal 3D vector and matrix math utilities (column-major for WebGL2).
 
 export type Vec3 = [number, number, number];
+export type Quat = [number, number, number, number]; // [x, y, z, w]
 export type Mat4 = Float32Array;
 
 export function vec3(x = 0, y = 0, z = 0): Vec3 {
@@ -158,4 +159,135 @@ export function buildCameraBasis(yaw: number, pitch: number, roll: number): {
     up = normalize3(u2);
   }
   return { right, up, forward };
+}
+
+// ---------------------------------------------------------------------------
+// Unit Quaternion utilities for gimbal-lock-free 6-DOF craft orientation
+// ---------------------------------------------------------------------------
+
+export function quatIdentity(): Quat {
+  return [0, 0, 0, 1];
+}
+
+export function quatNormalize(q: Quat): Quat {
+  const len = Math.hypot(q[0], q[1], q[2], q[3]);
+  if (len < 1e-8) return [0, 0, 0, 1];
+  const inv = 1 / len;
+  return [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv];
+}
+
+export function quatMultiply(a: Quat, b: Quat): Quat {
+  const ax = a[0], ay = a[1], az = a[2], aw = a[3];
+  const bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  return [
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  ];
+}
+
+export function quatFromAxisAngle(axis: Vec3, rad: number): Quat {
+  const n = normalize3(axis);
+  const half = rad * 0.5;
+  const s = Math.sin(half);
+  return [n[0] * s, n[1] * s, n[2] * s, Math.cos(half)];
+}
+
+export function quatRotateVec3(q: Quat, v: Vec3): Vec3 {
+  const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+  const vx = v[0], vy = v[1], vz = v[2];
+  // t = 2 * cross(q.xyz, v)
+  const tx = 2 * (qy * vz - qz * vy);
+  const ty = 2 * (qz * vx - qx * vz);
+  const tz = 2 * (qx * vy - qy * vx);
+  return [
+    vx + qw * tx + (qy * tz - qz * ty),
+    vy + qw * ty + (qz * tx - qx * tz),
+    vz + qw * tz + (qx * ty - qy * tx),
+  ];
+}
+
+export function quatToBasis(q: Quat): { right: Vec3; up: Vec3; forward: Vec3 } {
+  const right = normalize3(quatRotateVec3(q, [1, 0, 0]));
+  const up = normalize3(quatRotateVec3(q, [0, 1, 0]));
+  const forward = normalize3(quatRotateVec3(q, [0, 0, -1]));
+  return { right, up, forward };
+}
+
+export function quatFromBasis(right: Vec3, up: Vec3, forward: Vec3): Quat {
+  // Columns of rotation matrix M are [right, up, -forward]
+  const m00 = right[0], m01 = up[0], m02 = -forward[0];
+  const m10 = right[1], m11 = up[1], m12 = -forward[1];
+  const m20 = right[2], m21 = up[2], m22 = -forward[2];
+
+  const trace = m00 + m11 + m22;
+  let x: number, y: number, z: number, w: number;
+  if (trace > 0) {
+    const s = 0.5 / Math.sqrt(trace + 1.0);
+    w = 0.25 / s;
+    x = (m21 - m12) * s;
+    y = (m02 - m20) * s;
+    z = (m10 - m01) * s;
+  } else if (m00 > m11 && m00 > m22) {
+    const s = 2.0 * Math.sqrt(Math.max(1e-8, 1.0 + m00 - m11 - m22));
+    w = (m21 - m12) / s;
+    x = 0.25 * s;
+    y = (m01 + m10) / s;
+    z = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    const s = 2.0 * Math.sqrt(Math.max(1e-8, 1.0 + m11 - m00 - m22));
+    w = (m02 - m20) / s;
+    x = (m01 + m10) / s;
+    y = 0.25 * s;
+    z = (m12 + m21) / s;
+  } else {
+    const s = 2.0 * Math.sqrt(Math.max(1e-8, 1.0 + m22 - m00 - m11));
+    w = (m10 - m01) / s;
+    x = (m02 + m20) / s;
+    y = (m12 + m21) / s;
+    z = 0.25 * s;
+  }
+  return quatNormalize([x, y, z, w]);
+}
+
+export function quatLookAt(forwardDir: Vec3, upHint: Vec3 = [0, 1, 0]): Quat {
+  const f = normalize3(forwardDir);
+  let r = cross3(f, upHint);
+  if (len3(r) < 1e-4) {
+    // Fallback when looking nearly parallel to upHint
+    r = cross3(f, [0, 0, -1]);
+    if (len3(r) < 1e-4) r = [1, 0, 0];
+  }
+  const right = normalize3(r);
+  const up = normalize3(cross3(right, f));
+  return quatFromBasis(right, up, f);
+}
+
+export function quatSlerp(a: Quat, b: Quat, t: number): Quat {
+  const u = clamp(t, 0, 1);
+  let bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  let cosHalf = a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw;
+  if (cosHalf < 0) {
+    cosHalf = -cosHalf;
+    bx = -bx; by = -by; bz = -bz; bw = -bw;
+  }
+  if (cosHalf > 0.9995) {
+    return quatNormalize([
+      lerp(a[0], bx, u),
+      lerp(a[1], by, u),
+      lerp(a[2], bz, u),
+      lerp(a[3], bw, u),
+    ]);
+  }
+  const halfTheta = Math.acos(clamp(cosHalf, -1, 1));
+  const sinHalf = Math.sin(halfTheta);
+  const wA = Math.sin((1 - u) * halfTheta) / sinHalf;
+  const wB = Math.sin(u * halfTheta) / sinHalf;
+  return quatNormalize([
+    a[0] * wA + bx * wB,
+    a[1] * wA + by * wB,
+    a[2] * wA + bz * wB,
+    a[3] * wA + bw * wB,
+  ]);
 }
