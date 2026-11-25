@@ -76,8 +76,11 @@ export interface ShipTelemetry {
   trailPoints: Vec3[];       // Recent craft world positions (km)
   routeWaypoints: Vec3[];    // Active Auto-Nav 3D waypoints (km)
   mapZoom: number;           // 0 = compact on console, 1 = expanded centered 3D inspection view
+  mapZoomScale: number;      // 1.0 = full planetary view .. 28.0 = magnified local 3D storm sector
   mapInspectYaw: number;     // Interactive orbit yaw (rad) when zoomed in
   mapInspectPitch: number;   // Interactive orbit pitch (rad) when zoomed in
+  logbookOpen: boolean;      // True while the physical field notebook is open
+  bookPageTurnSeq: number;   // Increments on physical notebook page turn for subtle paper audio
 
   // Per-frame transient lightning triggers consumed by M3 SoundEngine
   newLightningEvents: LightningAudioEvent[];

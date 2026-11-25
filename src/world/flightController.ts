@@ -8,7 +8,8 @@
 // - 6-DOF gravity thrusters: W/S (forward/back), A/D (lateral strafe), Space/Shift (up/down), Q/E (roll).
 // - X (hold or tap): Match Velocity / Retro-Brake — fires omnidirectional counter-gravity braking to bring
 //   relative planetary speed smoothly to 0.0 m/s (true stationary hover).
-// - G: Toggle Auto-Nav (smoothly slerps onto the signal dive route; scroll or W/S adjusts cruise speed).
+// - Physical right-hand throttle lever supports direct mouse grab & drag (both Auto-Nav & Manual drive).
+// - True 2.53g Jovian gravity actively compensated by internal Gravity Core (uncompensated free-fall on blackout!).
 
 import {
   Quat,
@@ -38,6 +39,7 @@ import {
 import {
   LANDMARKS,
   LayerPreset,
+  PLANET_RADIUS_KM,
   PRESETS,
   estimateCloudDensityCPU,
   getSphericalAltKm,
@@ -61,7 +63,7 @@ const AUTO_ROUTE: Vec3[] = [
 ];
 
 export interface PointerInterceptor {
-  /** Called on pointerdown; return true to capture this pointer gesture (e.g. zoomed 3D radar orbit). */
+  /** Called on pointerdown; return true to capture this pointer gesture (e.g. throttle drag or zoomed radar orbit). */
   onPointerDown(e: PointerEvent): boolean;
   /** Called on pointermove while captured by interceptor. */
   onPointerMove(e: PointerEvent): void;
@@ -102,6 +104,7 @@ export class FlightController {
   thrustInput: Vec3 = [0, 0, 0];
   braking = false;
   private brakeLatched = false;
+  private draggedThrottleTarget: number | null = null;
 
   autoNav = true;
   routeIndex = 1;
@@ -115,13 +118,12 @@ export class FlightController {
 
   private keys = new Set<string>();
   private dragMode: 'none' | 'steer' | 'freelook' | 'intercepted' = 'none';
-  private pointerDownX = 0;
-  private pointerDownY = 0;
   private pointerMoved = 0;
   private lastMouseX = 0;
   private lastMouseY = 0;
   private canvas: HTMLCanvasElement;
   private interceptor: PointerInterceptor | null = null;
+  private isInputSuppressed: () => boolean = () => false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -133,13 +135,38 @@ export class FlightController {
     this.interceptor = interceptor;
   }
 
+  setInputSuppressed(predicate: () => boolean): void {
+    this.isInputSuppressed = predicate;
+  }
+
+  // Called while mouse-dragging the physical right-hand throttle lever (null on release).
+  setDraggedThrottle(value: number | null): void {
+    if (value === null) {
+      this.draggedThrottleTarget = null;
+      return;
+    }
+    const clamped = clamp(value, -0.25, 1.0);
+    this.draggedThrottleTarget = clamped;
+    this.throttle = clamped;
+    if (!this.autoNav) {
+      if (Math.abs(clamped) < 0.04) {
+        this.brakeLatched = true;
+      } else {
+        this.brakeLatched = false;
+      }
+    }
+  }
+
+  clearActiveKeys(): void {
+    this.keys.clear();
+  }
+
   private syncBasisFromQuat(): void {
     const b = quatToBasis(this.craftQuat);
     this.craftRight = b.right;
     this.craftUp = b.up;
     this.craftForward = b.forward;
 
-    // Derive yaw / pitch / roll summary for compatibility with audio & legacy hooks
     this.craftPitch = Math.asin(clamp(b.forward[1], -1, 1));
     const horizLen = Math.hypot(b.forward[0], b.forward[2]);
     if (horizLen > 1e-4) {
@@ -171,6 +198,7 @@ export class FlightController {
     this.thrustInput = [0, 0, 0];
     this.braking = false;
     this.brakeLatched = false;
+    this.draggedThrottleTarget = null;
 
     const basis = buildCameraBasis(preset.yaw, preset.pitch, 0);
     this.craftQuat = quatFromBasis(basis.right, basis.up, basis.forward);
@@ -203,7 +231,6 @@ export class FlightController {
     this.lookPitch = 0;
   }
 
-  // Programmatic craft attitude rotation helper (used by debug/QA tools & steering).
   rotateCraftLocal(yawRad: number, pitchRad: number, rollRad = 0): void {
     let dq = quatIdentity();
     if (Math.abs(yawRad) > 1e-7) {
@@ -230,10 +257,7 @@ export class FlightController {
     return AUTO_ROUTE.length - 1;
   }
 
-  // Altitude-adaptive gravity drive reference speed (km/s):
-  // - Above 105 km: smooth exponential orbital transit across 230,000 km approach
-  // - [-140..+105 km]: grounded atmospheric flight across 238 km Jovian cloud decks
-  // - Below -140 km: deep-interior gravity-slip drive down to planetary core (-58,000 km)
+  // Altitude-adaptive gravity drive reference speed (km/s)
   private throttleToSpeed(t: number, altKm: number): number {
     const aboveAtmo = Math.max(0, altKm - 105.0);
     const belowCloud = Math.max(0, -140.0 - altKm);
@@ -247,11 +271,11 @@ export class FlightController {
     return t * (0.4 + (orbitalCruise + deepSlip) * 0.5);
   }
 
-  // Altitude-adaptive Newtonian acceleration (km/s^2) for responsive Outer Wilds thrusting at every scale.
+  // Weighty, controllable altitude-adaptive Newtonian acceleration (km/s^2)
   private getThrustAccelKmS2(altKm: number): number {
     const aboveAtmo = Math.max(0, altKm - 105.0);
     const belowCloud = Math.max(0, -140.0 - altKm);
-    return 0.52 + aboveAtmo * 0.092 + belowCloud * 0.068;
+    return 0.44 + aboveAtmo * 0.062 + belowCloud * 0.064;
   }
 
   private bindEvents(): void {
@@ -260,9 +284,8 @@ export class FlightController {
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      if (this.isInputSuppressed()) return;
       if (e.button !== 0 && e.button !== 2) return;
-      this.pointerDownX = e.clientX;
-      this.pointerDownY = e.clientY;
       this.pointerMoved = 0;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
@@ -298,22 +321,15 @@ export class FlightController {
 
       const sensitivity = 0.0029;
       if (this.dragMode === 'steer') {
-        // Past a tiny click deadzone, manual attitude steering disengages Auto-Nav
-        // while STRICTLY preserving current inertial velocity vector!
         if (this.pointerMoved > 4.0 && this.autoNav) {
           this.autoNav = false;
         }
-        // Outer Wilds attitude convention:
-        // Dragging mouse RIGHT turns ship nose RIGHT (-yaw around local +Up).
-        // Dragging mouse UP (dy < 0) pitches ship nose UP (+pitch around local +Right).
         const yawStep = -dx * sensitivity;
         const pitchStep = -dy * sensitivity;
         this.rotateCraftLocal(yawStep, pitchStep, 0);
-        // Carry subtle rotational momentum for weighty physical feel
         this.angVelYaw = clamp(yawStep * 12.0, -1.8, 1.8);
         this.angVelPitch = clamp(pitchStep * 12.0, -1.8, 1.8);
       } else if (this.dragMode === 'freelook') {
-        // 360° Free Head-Look inside transparent glass bubble without rotating the craft
         this.lookYawOffset = wrapAngle(this.lookYawOffset + dx * sensitivity);
         this.lookPitch = clamp(this.lookPitch - dy * sensitivity, -1.50, 1.50);
       }
@@ -340,10 +356,12 @@ export class FlightController {
     };
 
     const onDblClick = () => {
+      if (this.isInputSuppressed()) return;
       this.recenteringHead = true;
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (this.isInputSuppressed()) return;
       e.preventDefault();
       if (this.interceptor?.onWheel && this.interceptor.onWheel(e)) {
         return;
@@ -352,7 +370,6 @@ export class FlightController {
       if (this.autoNav) {
         this.throttle = clamp(this.throttle + step * 0.06, -0.25, 1.0);
       } else {
-        // Gentle one-handed forward/reverse delta-v nudge in manual Newtonian mode
         this.brakeLatched = false;
         const dv = this.getThrustAccelKmS2(this.altKm) * 0.16 * step;
         this.vel[0] += this.craftForward[0] * dv;
@@ -362,8 +379,11 @@ export class FlightController {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      // Ignore navigation shortcuts while typing or modifier chords
       if (e.ctrlKey || e.metaKey) return;
+      if (this.isInputSuppressed()) {
+        this.keys.clear();
+        return;
+      }
       const code = e.code;
       this.keys.add(code);
 
@@ -372,7 +392,6 @@ export class FlightController {
         this.brakeLatched = false;
         if (this.autoNav) {
           this.routeIndex = this.findNextRouteIndex(this.pos);
-          // Match current speed reasonably into throttle lever so engaging Auto-Nav feels smooth
           const refMax = Math.max(0.5, this.throttleToSpeed(1.0, this.altKm));
           this.throttle = clamp(Math.max(0.28, this.speedKmS / refMax), 0.15, 0.85);
         }
@@ -412,6 +431,7 @@ export class FlightController {
     const onBlur = () => {
       this.keys.clear();
       this.dragMode = 'none';
+      this.draggedThrottleTarget = null;
       this.canvas.classList.remove('dragging');
     };
 
@@ -456,7 +476,6 @@ export class FlightController {
     const toTarget = sub3(target, this.pos);
     const dir = normalize3(toTarget);
 
-    // Smoothly align nose toward route waypoint in deep space -> gently level toward horizon in atmosphere
     const entryBlend = smoothstep(2400.0, 130.0, this.altKm);
     const horizDir = normalize3([dir[0], dir[1] * (1.0 - 0.65 * entryBlend), dir[2]]);
     const targetQuat = quatLookAt(horizDir, [0, 1, 0]);
@@ -477,7 +496,7 @@ export class FlightController {
     this.altKm = getSphericalAltKm(this.pos);
   }
 
-  private stepManualNewtonian(dt: number): void {
+  private stepManualNewtonian(dt: number, gravityCorePower: number): void {
     this.altKm = getSphericalAltKm(this.pos);
 
     // 1. Local 6-DOF Roll (Q / E) + silky damped rotational inertia from mouse steering
@@ -502,10 +521,13 @@ export class FlightController {
       this.rotateCraftLocal(residualYaw, residualPitch, rollDelta);
     }
 
-    // 2. 6-DOF Gravity Thrust in Craft Local Frame (decoupled from existing velocity!)
+    // 2. 6-DOF Gravity Thrust in Craft Local Frame + Mouse-Dragged Physical Throttle Lever
     let thrFwd = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) thrFwd += 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) thrFwd -= 1;
+    if (thrFwd === 0 && this.draggedThrottleTarget !== null && Math.abs(this.draggedThrottleTarget) >= 0.04) {
+      thrFwd = clamp(this.draggedThrottleTarget, -1.0, 1.0);
+    }
 
     let thrRight = 0;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) thrRight += 1;
@@ -515,13 +537,14 @@ export class FlightController {
     if (this.keys.has('Space')) thrUp += 1;
     if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) thrUp -= 1;
 
-    const anyThrust = thrFwd !== 0 || thrRight !== 0 || thrUp !== 0;
+    const corePwr = clamp(gravityCorePower, 0, 1);
+    const anyThrust = (Math.abs(thrFwd) > 0.01 || thrRight !== 0 || thrUp !== 0) && corePwr > 0.1;
     if (anyThrust) {
       this.brakeLatched = false;
     }
 
-    this.thrustInput = [thrRight, thrUp, thrFwd];
-    const accel = this.getThrustAccelKmS2(this.altKm);
+    this.thrustInput = corePwr > 0.1 ? [thrRight, thrUp, thrFwd] : [0, 0, 0];
+    const accel = this.getThrustAccelKmS2(this.altKm) * corePwr;
 
     if (anyThrust) {
       const ax =
@@ -537,15 +560,31 @@ export class FlightController {
         this.craftRight[2] * thrRight +
         this.craftUp[2] * thrUp;
       const aLen = Math.hypot(ax, ay, az);
-      const scale = aLen > 1e-4 ? accel / aLen : 0;
+      const thrustMag = Math.min(1.0, Math.hypot(thrFwd, thrRight, thrUp));
+      const scale = aLen > 1e-4 ? (accel * thrustMag) / aLen : 0;
 
       this.vel[0] += ax * scale * dt;
       this.vel[1] += ay * scale * dt;
       this.vel[2] += az * scale * dt;
     }
 
-    // 3. Outer Wilds Match-Velocity / Retro-Brake (X): cancels ALL velocity relative to Jupiter
-    const brakeActive = this.keys.has('KeyX') || this.keys.has('Backspace') || this.brakeLatched;
+    // 3. True 2.53g Jovian Gravity (24.79 m/s^2) actively compensated by internal Gravity Core!
+    // When gravityCorePower == 1.0, compensation = 100% (allows true stationary hover on X brake).
+    // If core power sags or blacks out (M5 lightning strike), uncompensated Jovian gravity pulls craft inward!
+    if (corePwr < 0.999) {
+      const rx = -this.pos[0];
+      const ry = -PLANET_RADIUS_KM - this.pos[1];
+      const rz = -this.pos[2];
+      const dist = Math.max(12000.0, Math.hypot(rx, ry, rz));
+      const gKmS2 = 0.02479 * Math.pow(PLANET_RADIUS_KM / dist, 2) * (1.0 - corePwr);
+      this.vel[0] += (rx / dist) * gKmS2 * dt;
+      this.vel[1] += (ry / dist) * gKmS2 * dt;
+      this.vel[2] += (rz / dist) * gKmS2 * dt;
+    }
+
+    // 4. Outer Wilds Match-Velocity / Retro-Brake (X): cancels ALL velocity relative to Jupiter
+    const brakeActive =
+      (this.keys.has('KeyX') || this.keys.has('Backspace') || this.brakeLatched) && corePwr > 0.1;
     const curSpeed = len3(this.vel);
     this.braking = brakeActive && curSpeed > 0.0005;
 
@@ -555,17 +594,16 @@ export class FlightController {
         this.brakeLatched = false;
         this.braking = false;
       } else {
-        // Constant retro-burn + smooth exponential zeroing so stopping feels crisp and never overshoots
         const retroDecel = accel * 1.45;
         const speedDrop = Math.min(curSpeed, retroDecel * dt);
-        const factor = Math.max(0, (curSpeed - speedDrop) / curSpeed) * Math.exp(-2.2 * dt);
+        const factor = Math.max(0, (curSpeed - speedDrop) / curSpeed) * Math.exp(-2.0 * dt);
         this.vel[0] *= factor;
         this.vel[1] *= factor;
         this.vel[2] *= factor;
       }
     }
 
-    // 4. Physical regime drag: ZERO drag in vacuum space (>115 km); gentle fluid gas resistance inside clouds/interior
+    // 5. Physical regime drag: ZERO drag in vacuum space (>115 km); gentle fluid gas resistance inside clouds/interior
     if (this.altKm < 115.0) {
       const atmoIn = smoothstep(115.0, 82.0, this.altKm);
       const deepIn = smoothstep(-140.0, -450.0, this.altKm);
@@ -576,7 +614,6 @@ export class FlightController {
       this.vel[2] *= dragMul;
     }
 
-    // Generous altitude-scaled speed envelope to prevent numerical runaway
     const maxManualSpd = Math.max(1.85, this.throttleToSpeed(1.0, this.altKm) * 1.85);
     const spdAfter = len3(this.vel);
     if (spdAfter > maxManualSpd) {
@@ -586,38 +623,45 @@ export class FlightController {
       this.vel[2] *= clampMul;
     }
 
-    // 5. Integrate inertial position relative to Jupiter
+    // 6. Integrate inertial position relative to Jupiter
     this.pos[0] += this.vel[0] * dt;
     this.pos[1] = clamp(this.pos[1] + this.vel[1] * dt, -59000.0, 340000.0);
     this.pos[2] += this.vel[2] * dt;
     this.altKm = getSphericalAltKm(this.pos);
 
-    // 6. Keep cockpit mechanical throttle lever visually responsive in manual mode
-    const refSpd = Math.max(0.5, this.throttleToSpeed(1.0, this.altKm));
-    const fwdSpd = dot3(this.vel, this.craftForward);
-    const leverTarget = this.braking
-      ? 0.0
-      : clamp(fwdSpd / refSpd + thrFwd * 0.28, -0.25, 1.0);
-    this.throttle = damp(this.throttle, leverTarget, 6.0, dt);
+    // 7. Sync cockpit mechanical throttle lever cleanly unless currently mouse-dragged
+    if (this.draggedThrottleTarget === null) {
+      const refSpd = Math.max(0.5, this.throttleToSpeed(1.0, this.altKm));
+      const fwdSpd = dot3(this.vel, this.craftForward);
+      const leverTarget = this.braking
+        ? 0.0
+        : clamp(fwdSpd / refSpd + thrFwd * 0.28, -0.25, 1.0);
+      this.throttle = damp(this.throttle, leverTarget, 6.0, dt);
+    }
   }
 
-  update(dt: number, nearFlashStrength: number): void {
+  update(dt: number, nearFlashStrength: number, gravityCorePower = 1.0): void {
     const safeDt = Math.min(dt, 0.05);
     this.elapsed += safeDt;
 
+    if (this.isInputSuppressed()) {
+      this.keys.clear();
+    }
+
     if (this.autoNav) {
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) {
-        this.throttle = clamp(this.throttle + safeDt * 0.52, -0.25, 1.0);
-      }
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) {
-        this.throttle = clamp(this.throttle - safeDt * 0.52, -0.25, 1.0);
+      if (this.draggedThrottleTarget === null) {
+        if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) {
+          this.throttle = clamp(this.throttle + safeDt * 0.52, -0.25, 1.0);
+        }
+        if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) {
+          this.throttle = clamp(this.throttle - safeDt * 0.52, -0.25, 1.0);
+        }
       }
       this.stepAutoNav(safeDt);
     } else {
-      this.stepManualNewtonian(safeDt);
+      this.stepManualNewtonian(safeDt, gravityCorePower);
     }
 
-    // Smoothly recenter 360° head free-look when triggered via R or double-click
     if (this.recenteringHead) {
       this.lookYawOffset = dampAngle(this.lookYawOffset, 0, 7.0, safeDt);
       this.lookPitch = damp(this.lookPitch, 0, 7.0, safeDt);
@@ -642,7 +686,6 @@ export class FlightController {
     this.beaconIntensity = Math.max(p1, p2) * smoothstep(260.0, 115.0, this.altKm);
   }
 
-  // Exact craft-local head camera basis (1:1 collimated with external world camera!)
   getLocalHeadBasis(): { right: Vec3; up: Vec3; forward: Vec3 } {
     const t = this.elapsed;
     const turb = this.turbulence;
@@ -663,7 +706,6 @@ export class FlightController {
     );
   }
 
-  // Exact world camera basis = Craft Quaternion basis composed with Head Free-Look basis.
   getCameraBasis(): {
     eye: Vec3;
     right: Vec3;
@@ -678,11 +720,8 @@ export class FlightController {
     const cu = this.craftUp;
     const cf = this.craftForward;
 
-    // Craft-local [x, y, z] -> world = cr*x + cu*y + cf*(-z)
     const toWorld = (v: Vec3): Vec3 =>
-      normalize3(
-        add3(add3(scale3(cr, v[0]), scale3(cu, v[1])), scale3(cf, -v[2]))
-      );
+      normalize3(add3(add3(scale3(cr, v[0]), scale3(cu, v[1])), scale3(cf, -v[2])));
 
     const right = toWorld(head.right);
     const up = toWorld(head.up);

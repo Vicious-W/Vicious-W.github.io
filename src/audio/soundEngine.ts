@@ -33,7 +33,12 @@ interface TransientVoice {
 }
 
 const FADE_IN_SECONDS = 1.8;
-const MAX_TRANSIENT_VOICES = 28;
+const MAX_TRANSIENT_VOICES = 36;
+
+function quantizeThrottleNotch(throttle: number): number {
+  const t = clamp(safeFinite(throttle, 0), -0.25, 1.0);
+  return Math.round(((t + 0.25) / 1.25) * 12);
+}
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -93,6 +98,15 @@ export class SoundEngine {
   private abyssOsc3Gain: GainNode | null = null;
   private abyssGain: GainNode | null = null;
 
+  // Layer 8 (M2.5): 6-DOF gravity thruster burn & Match-Velocity (X) counter-burn load
+  private thrusterOsc1: OscillatorNode | null = null;
+  private thrusterOsc2: OscillatorNode | null = null;
+  private thrusterOsc2Gain: GainNode | null = null;
+  private thrusterNoiseBp: BiquadFilterNode | null = null;
+  private thrusterLp: BiquadFilterNode | null = null;
+  private thrusterPanner: StereoPannerNode | null = null;
+  private thrusterGain: GainNode | null = null;
+
   // Lifecycle tracking for leak-free disposal
   private persistentSources: AudioScheduledSourceNode[] = [];
   private persistentNodes: AudioNode[] = [];
@@ -101,11 +115,17 @@ export class SoundEngine {
   // Edge detection & stochastic event timers
   private prevCorePower = 1.0;
   private prevImploded = false;
+  private prevThrottleNotch = 8;
+  private prevMapZoom = 0.0;
+  private prevLogbookOpen = false;
+  private prevBookPageTurnSeq = 0;
   private edgeInitialized = false;
   private creakCooldown = 2.2;
   private warningPulseCooldown = 0.6;
   private hailCooldown = 0.2;
   private staticCooldown = 0.15;
+  private throttleTickCooldown = 0.0;
+  private mapRelayCooldown = 0.0;
 
   unlock(): void {
     if (this.disposed) return;
@@ -643,6 +663,74 @@ export class SoundEngine {
       abyssNoiseGain,
       abyssGain
     );
+
+    // -------------------------------------------------------------------------
+    // LAYER 8 (M2.5): 6-DOF Gravity Thruster Burn & Match-Velocity Counter-Burn
+    // -------------------------------------------------------------------------
+    const thrusterOsc1 = ctx.createOscillator();
+    thrusterOsc1.type = 'triangle';
+    thrusterOsc1.frequency.setValueAtTime(62.0, now);
+
+    const thrusterOsc2 = ctx.createOscillator();
+    thrusterOsc2.type = 'sine';
+    thrusterOsc2.frequency.setValueAtTime(92.8, now);
+    const thrusterOsc2Gain = ctx.createGain();
+    thrusterOsc2Gain.gain.setValueAtTime(0.46, now);
+
+    const thrusterNoiseSrc = this.createLoopedBufferSource(ctx, buffers.brown, 3.15);
+    const thrusterNoiseBp = ctx.createBiquadFilter();
+    thrusterNoiseBp.type = 'bandpass';
+    thrusterNoiseBp.Q.setValueAtTime(1.55, now);
+    thrusterNoiseBp.frequency.setValueAtTime(72.0, now);
+    const thrusterNoiseGain = ctx.createGain();
+    thrusterNoiseGain.gain.setValueAtTime(0.38, now);
+
+    const thrusterLp = ctx.createBiquadFilter();
+    thrusterLp.type = 'lowpass';
+    thrusterLp.Q.setValueAtTime(1.12, now);
+    thrusterLp.frequency.setValueAtTime(135.0, now);
+
+    const thrusterPanner = ctx.createStereoPanner();
+    thrusterPanner.pan.setValueAtTime(0, now);
+
+    const thrusterGain = ctx.createGain();
+    thrusterGain.gain.setValueAtTime(0, now);
+
+    thrusterOsc1.connect(thrusterLp);
+    thrusterOsc2.connect(thrusterOsc2Gain);
+    thrusterOsc2Gain.connect(thrusterLp);
+    thrusterNoiseSrc.connect(thrusterNoiseBp);
+    thrusterNoiseBp.connect(thrusterNoiseGain);
+    thrusterNoiseGain.connect(thrusterLp);
+    thrusterLp.connect(thrusterPanner);
+    thrusterPanner.connect(thrusterGain);
+    thrusterGain.connect(worldBus);
+
+    // Subtle slow field-coil phase breathe
+    this.createLfo(ctx, 1.85, 1.4, thrusterOsc2.frequency);
+
+    thrusterOsc1.start(now);
+    thrusterOsc2.start(now);
+
+    this.thrusterOsc1 = thrusterOsc1;
+    this.thrusterOsc2 = thrusterOsc2;
+    this.thrusterOsc2Gain = thrusterOsc2Gain;
+    this.thrusterNoiseBp = thrusterNoiseBp;
+    this.thrusterLp = thrusterLp;
+    this.thrusterPanner = thrusterPanner;
+    this.thrusterGain = thrusterGain;
+
+    this.persistentSources.push(thrusterOsc1, thrusterOsc2);
+    this.persistentNodes.push(
+      thrusterOsc1,
+      thrusterOsc2,
+      thrusterOsc2Gain,
+      thrusterNoiseBp,
+      thrusterNoiseGain,
+      thrusterLp,
+      thrusterPanner,
+      thrusterGain
+    );
   }
 
   update(telemetry: ShipTelemetry, camRight: Vec3, camForward: Vec3): void {
@@ -650,11 +738,19 @@ export class SoundEngine {
 
     const corePower = clamp(safeFinite(telemetry.gravityCorePower, 1.0), 0, 1);
     const imploded = Boolean(telemetry.pressure?.imploded);
+    const throttleNotch = quantizeThrottleNotch(telemetry.throttle);
+    const mapZoom = clamp(safeFinite(telemetry.mapZoom, 0), 0, 1);
+    const logbookOpen = Boolean(telemetry.logbookOpen);
+    const bookPageTurnSeq = Math.max(0, Math.floor(safeFinite(telemetry.bookPageTurnSeq, 0)));
 
     if (!this.ctx || !this.unlocked || this.ctx.state !== 'running') {
       // Keep edge trackers in sync so unlocking mid-flight causes no spurious triggers.
       this.prevCorePower = corePower;
       this.prevImploded = imploded;
+      this.prevThrottleNotch = throttleNotch;
+      this.prevMapZoom = mapZoom;
+      this.prevLogbookOpen = logbookOpen;
+      this.prevBookPageTurnSeq = bookPageTurnSeq;
       this.edgeInitialized = true;
       return;
     }
@@ -678,6 +774,10 @@ export class SoundEngine {
     if (!this.edgeInitialized) {
       this.prevCorePower = corePower;
       this.prevImploded = imploded;
+      this.prevThrottleNotch = throttleNotch;
+      this.prevMapZoom = mapZoom;
+      this.prevLogbookOpen = logbookOpen;
+      this.prevBookPageTurnSeq = bookPageTurnSeq;
       this.edgeInitialized = true;
     }
 
@@ -693,7 +793,11 @@ export class SoundEngine {
       }
       this.spawnImplosionCollapse();
     } else if (!imploded && this.prevImploded) {
-      // Pilot rebooted to safe depth or orbit — smoothly restore soundscape
+      // Pilot rebooted to safe depth or orbit — sync discrete state & smoothly restore soundscape
+      this.prevThrottleNotch = throttleNotch;
+      this.prevMapZoom = mapZoom;
+      this.prevLogbookOpen = logbookOpen;
+      this.prevBookPageTurnSeq = bookPageTurnSeq;
       if (this.worldBus) {
         this.worldBus.gain.cancelScheduledValues(now);
         this.worldBus.gain.setTargetAtTime(1.0, now, 0.32);
@@ -703,6 +807,10 @@ export class SoundEngine {
 
     if (imploded) {
       this.prevCorePower = corePower;
+      this.prevThrottleNotch = throttleNotch;
+      this.prevMapZoom = mapZoom;
+      this.prevLogbookOpen = logbookOpen;
+      this.prevBookPageTurnSeq = bookPageTurnSeq;
       if (this.worldBus) {
         this.worldBus.gain.setTargetAtTime(0.0, now, 0.02);
       }
@@ -959,6 +1067,101 @@ export class SoundEngine {
       const targetAbyssGain = (abyssDepth * 0.14 + ultraDepth * 0.085) * slowBreath;
       this.abyssGain.gain.setTargetAtTime(safeGain(targetAbyssGain, 0.26), now, 0.25);
       this.abyssOsc3Gain.gain.setTargetAtTime(safeGain(0.14 + ultraDepth * 0.26, 0.45), now, 0.30);
+    }
+
+    // -------------------------------------------------------------------------
+    // LAYER 8 (M2.5): 6-DOF Gravity Thruster Burn & Match-Velocity Counter-Burn
+    // -------------------------------------------------------------------------
+    const ti = telemetry.thrustInput;
+    const tx = ti ? clamp(safeFinite(ti[0], 0), -1.5, 1.5) : 0;
+    const ty = ti ? clamp(safeFinite(ti[1], 0), -1.5, 1.5) : 0;
+    const tz = ti ? clamp(safeFinite(ti[2], 0), -1.5, 1.5) : 0;
+    const thrustMag = clamp(Math.hypot(tx, ty, tz), 0, 1.5);
+    const manualBurn = smoothstep(0.05, 1.0, thrustMag);
+
+    const braking = Boolean(telemetry.braking);
+    // Counter-burn load engages smoothly while decelerating relative planetary drift, easing off -> 0 m/s
+    const brakeBurn = braking ? smoothstep(0.0015, 0.14, speedKmS) : 0;
+    const driveLoad = coreActive ? clamp(Math.max(manualBurn, brakeBurn * 0.96), 0, 1.15) : 0;
+
+    if (
+      this.thrusterGain &&
+      this.thrusterOsc1 &&
+      this.thrusterOsc2 &&
+      this.thrusterOsc2Gain &&
+      this.thrusterNoiseBp &&
+      this.thrusterLp &&
+      this.thrusterPanner
+    ) {
+      const brakeBlend =
+        driveLoad > 0.002 ? clamp(brakeBurn / (manualBurn + brakeBurn + 1e-4), 0, 1) : 0;
+
+      const manualF1 = lerp(56.0, 74.0, clamp(manualBurn, 0, 1)) + ty * 2.2;
+      const brakeF1 = lerp(47.0, 53.5, brakeBurn);
+      const targetF1 = lerp(manualF1, brakeF1, brakeBlend);
+
+      // Warm ~3:2 coil fifth on 6-DOF burn -> taut ~4:3 counter-field harmonic while braking
+      const harmonicRatio = lerp(1.496, 1.338, brakeBlend);
+      const targetF2 = targetF1 * harmonicRatio;
+      const targetLp = lerp(
+        lerp(128, 192, clamp(manualBurn, 0, 1)),
+        lerp(104, 152, brakeBurn),
+        brakeBlend
+      );
+      const targetNoiseHz = lerp(
+        lerp(68, 92, clamp(manualBurn, 0, 1)),
+        lerp(54, 72, brakeBurn),
+        brakeBlend
+      );
+      const targetPan = safePan(lerp(tx * 0.28, 0.0, brakeBlend));
+
+      this.thrusterOsc1.frequency.setTargetAtTime(safeFreq(ctx, targetF1), now, 0.075);
+      this.thrusterOsc2.frequency.setTargetAtTime(safeFreq(ctx, targetF2), now, 0.075);
+      this.thrusterOsc2Gain.gain.setTargetAtTime(safeGain(lerp(0.44, 0.56, brakeBlend), 0.7), now, 0.08);
+      this.thrusterNoiseBp.frequency.setTargetAtTime(safeFreq(ctx, targetNoiseHz), now, 0.085);
+      this.thrusterLp.frequency.setTargetAtTime(safeFreq(ctx, targetLp), now, 0.085);
+      this.thrusterPanner.pan.setTargetAtTime(targetPan, now, 0.08);
+
+      const targetThrusterGain = driveLoad * 0.115 * corePower;
+      const tau = driveLoad > 0.02 ? 0.065 : 0.11;
+      this.thrusterGain.gain.setTargetAtTime(safeGain(targetThrusterGain, 0.18), now, tau);
+    }
+
+    // -------------------------------------------------------------------------
+    // M2.5 Tactile Cockpit Hardware & Physical Field-Notebook Transients
+    // -------------------------------------------------------------------------
+    // 1. Machined linear throttle detent micro-ticks (12-step anodized rail on right)
+    this.throttleTickCooldown = Math.max(0, this.throttleTickCooldown - dt);
+    if (throttleNotch !== this.prevThrottleNotch) {
+      const stepDir = throttleNotch > this.prevThrottleNotch ? 1 : -1;
+      const isHoverZero = throttleNotch === 2;
+      this.prevThrottleNotch = throttleNotch;
+      if (this.throttleTickCooldown <= 0) {
+        this.spawnThrottleDetentTick(stepDir, isHoverZero);
+        this.throttleTickCooldown = 0.036;
+      }
+    }
+
+    // 2. 3D radar scope zoom relay latch + deflection coil micro-thump
+    this.mapRelayCooldown = Math.max(0, this.mapRelayCooldown - dt);
+    const crossedExpand = this.prevMapZoom < 0.15 && mapZoom >= 0.15;
+    const crossedCollapse = this.prevMapZoom > 0.85 && mapZoom <= 0.85;
+    this.prevMapZoom = mapZoom;
+    if ((crossedExpand || crossedCollapse) && coreActive && this.mapRelayCooldown <= 0) {
+      this.spawnRadarZoomRelay(crossedExpand);
+      this.mapRelayCooldown = 0.08;
+    }
+
+    // 3. Physical hardbound field notebook cover/spread & page-turn rustle
+    if (logbookOpen !== this.prevLogbookOpen) {
+      this.prevLogbookOpen = logbookOpen;
+      this.prevBookPageTurnSeq = bookPageTurnSeq;
+      this.spawnBookOpenCloseRustle(logbookOpen);
+    } else if (logbookOpen && bookPageTurnSeq > this.prevBookPageTurnSeq) {
+      this.prevBookPageTurnSeq = bookPageTurnSeq;
+      this.spawnBookPageFlipBrush();
+    } else {
+      this.prevBookPageTurnSeq = bookPageTurnSeq;
     }
   }
 
@@ -1487,6 +1690,314 @@ export class SoundEngine {
     if (lastSrc) {
       this.registerTransientVoice(nodes, sources, lastSrc, maxEnd);
     }
+  }
+
+  // Whisper-quiet 7-10ms damped anodized-aluminum ball-detent click on right-hand throttle rail
+  private spawnThrottleDetentTick(stepDir: number, isHoverZero: boolean): void {
+    if (!this.ctx || !this.worldBus || !this.buffers) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.003;
+    const dur = randRange(0.0074, 0.0098);
+    const pitchScale = (isHoverZero ? 0.92 : 1.0) * (stepDir > 0 ? 1.035 : 0.965);
+
+    const ballOsc = ctx.createOscillator();
+    ballOsc.type = 'sine';
+    ballOsc.frequency.setValueAtTime(safeFreq(ctx, 2460 * pitchScale), t0);
+    ballOsc.frequency.exponentialRampToValueAtTime(safeFreq(ctx, 1120 * pitchScale), t0 + dur);
+
+    const railOsc = ctx.createOscillator();
+    railOsc.type = 'triangle';
+    railOsc.frequency.setValueAtTime(safeFreq(ctx, 620 * pitchScale), t0);
+    railOsc.frequency.exponentialRampToValueAtTime(safeFreq(ctx, 295 * pitchScale), t0 + dur);
+    const railGain = ctx.createGain();
+    railGain.gain.setValueAtTime(isHoverZero ? 0.58 : 0.44, t0);
+
+    const contactSrc = ctx.createBufferSource();
+    contactSrc.buffer = this.buffers.white;
+    const contactBp = ctx.createBiquadFilter();
+    contactBp.type = 'bandpass';
+    contactBp.Q.setValueAtTime(2.5, t0);
+    contactBp.frequency.setValueAtTime(safeFreq(ctx, 3300 * pitchScale), t0);
+    const contactGain = ctx.createGain();
+    contactGain.gain.setValueAtTime(0.36, t0);
+
+    const env = ctx.createGain();
+    const peak = safeGain((isHoverZero ? 0.036 : 0.032) * randRange(0.92, 1.08), 0.05);
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.linearRampToValueAtTime(safeExpGain(peak), t0 + 0.0011);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(0.34, t0);
+
+    ballOsc.connect(env);
+    railOsc.connect(railGain);
+    railGain.connect(env);
+    contactSrc.connect(contactBp);
+    contactBp.connect(contactGain);
+    contactGain.connect(env);
+    env.connect(pan);
+    pan.connect(this.worldBus);
+
+    ballOsc.start(t0);
+    ballOsc.stop(t0 + dur + 0.015);
+    railOsc.start(t0);
+    railOsc.stop(t0 + dur + 0.015);
+    contactSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.white.duration - 0.5)));
+    contactSrc.stop(t0 + dur + 0.012);
+
+    this.registerTransientVoice(
+      [ballOsc, railOsc, railGain, contactSrc, contactBp, contactGain, env, pan],
+      [ballOsc, railOsc, contactSrc],
+      ballOsc,
+      dur + 0.025
+    );
+  }
+
+  // Subtle 18-24ms analog avionics reed-relay latch + magnetic deflection coil micro-thump (pan = 0)
+  private spawnRadarZoomRelay(expanding: boolean): void {
+    if (!this.ctx || !this.worldBus || !this.buffers) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.004;
+    const coilDur = randRange(0.019, 0.0235);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(0.0, t0);
+    pan.connect(this.worldBus);
+
+    // 1. Sealed metallic reed-relay armature latch + tiny contact bounce
+    const latchOsc1 = ctx.createOscillator();
+    latchOsc1.type = 'sine';
+    const latchF1 = expanding ? 1880 : 1540;
+    latchOsc1.frequency.setValueAtTime(safeFreq(ctx, latchF1), t0);
+    latchOsc1.frequency.exponentialRampToValueAtTime(safeFreq(ctx, latchF1 * 0.48), t0 + 0.0075);
+    const latchGain1 = ctx.createGain();
+    latchGain1.gain.setValueAtTime(0.0001, t0);
+    latchGain1.gain.linearRampToValueAtTime(0.028, t0 + 0.001);
+    latchGain1.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.008);
+
+    const bounceT = t0 + 0.0085;
+    const latchOsc2 = ctx.createOscillator();
+    latchOsc2.type = 'triangle';
+    const latchF2 = expanding ? 1240 : 980;
+    latchOsc2.frequency.setValueAtTime(safeFreq(ctx, latchF2), bounceT);
+    latchOsc2.frequency.exponentialRampToValueAtTime(safeFreq(ctx, latchF2 * 0.55), bounceT + 0.007);
+    const latchGain2 = ctx.createGain();
+    latchGain2.gain.setValueAtTime(0.0001, bounceT);
+    latchGain2.gain.linearRampToValueAtTime(0.015, bounceT + 0.001);
+    latchGain2.gain.exponentialRampToValueAtTime(0.0001, bounceT + 0.0075);
+
+    const switchSrc = ctx.createBufferSource();
+    switchSrc.buffer = this.buffers.white;
+    const switchBp = ctx.createBiquadFilter();
+    switchBp.type = 'bandpass';
+    switchBp.Q.setValueAtTime(2.8, t0);
+    switchBp.frequency.setValueAtTime(expanding ? 2750 : 2350, t0);
+    const switchGain = ctx.createGain();
+    switchGain.gain.setValueAtTime(0.0001, t0);
+    switchGain.gain.linearRampToValueAtTime(0.018, t0 + 0.0008);
+    switchGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.0048);
+
+    // 2. Faint CRT / magnetic deflection coil micro-thump
+    const coilOsc = ctx.createOscillator();
+    coilOsc.type = 'sine';
+    coilOsc.frequency.setValueAtTime(expanding ? 116 : 158, t0);
+    coilOsc.frequency.exponentialRampToValueAtTime(expanding ? 168 : 94, t0 + coilDur);
+    const coilLp = ctx.createBiquadFilter();
+    coilLp.type = 'lowpass';
+    coilLp.frequency.setValueAtTime(360, t0);
+    const coilGain = ctx.createGain();
+    coilGain.gain.setValueAtTime(0.0001, t0);
+    coilGain.gain.linearRampToValueAtTime(0.042, t0 + 0.0032);
+    coilGain.gain.exponentialRampToValueAtTime(0.0001, t0 + coilDur);
+
+    latchOsc1.connect(latchGain1);
+    latchGain1.connect(pan);
+    latchOsc2.connect(latchGain2);
+    latchGain2.connect(pan);
+    switchSrc.connect(switchBp);
+    switchBp.connect(switchGain);
+    switchGain.connect(pan);
+    coilOsc.connect(coilLp);
+    coilLp.connect(coilGain);
+    coilGain.connect(pan);
+
+    latchOsc1.start(t0);
+    latchOsc1.stop(t0 + 0.012);
+    latchOsc2.start(bounceT);
+    latchOsc2.stop(bounceT + 0.011);
+    switchSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.white.duration - 0.5)));
+    switchSrc.stop(t0 + 0.008);
+    coilOsc.start(t0);
+    coilOsc.stop(t0 + coilDur + 0.015);
+
+    this.registerTransientVoice(
+      [
+        pan,
+        latchOsc1,
+        latchGain1,
+        latchOsc2,
+        latchGain2,
+        switchSrc,
+        switchBp,
+        switchGain,
+        coilOsc,
+        coilLp,
+        coilGain,
+      ],
+      [latchOsc1, latchOsc2, switchSrc, coilOsc],
+      coilOsc,
+      coilDur + 0.025
+    );
+  }
+
+  // Warm ~130ms hardbound linen cover + archival paper spread rustle on opening/closing logbook
+  private spawnBookOpenCloseRustle(opening: boolean): void {
+    if (!this.ctx || !this.worldBus || !this.buffers) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.005;
+    const totalDur = randRange(0.124, 0.140);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(0.16, t0);
+    pan.connect(this.worldBus);
+
+    // 1. Muted hardbound linen cover flex / settle
+    const coverDur = 0.095;
+    const coverSrc = ctx.createBufferSource();
+    coverSrc.buffer = this.buffers.brown;
+    const coverBp = ctx.createBiquadFilter();
+    coverBp.type = 'bandpass';
+    coverBp.Q.setValueAtTime(1.25, t0);
+    coverBp.frequency.setValueAtTime(opening ? 235 : 345, t0);
+    coverBp.frequency.exponentialRampToValueAtTime(opening ? 375 : 195, t0 + coverDur);
+
+    const coverGain = ctx.createGain();
+    coverGain.gain.setValueAtTime(0.0001, t0);
+    coverGain.gain.linearRampToValueAtTime(0.038, t0 + (opening ? 0.022 : 0.014));
+    coverGain.gain.exponentialRampToValueAtTime(0.0001, t0 + coverDur);
+
+    // 2. Archival matte paper spread rustle
+    const paperT = t0 + 0.008;
+    const paperDur = totalDur - 0.008;
+    const paperSrc = ctx.createBufferSource();
+    paperSrc.buffer = this.buffers.pink;
+
+    const paperHp = ctx.createBiquadFilter();
+    paperHp.type = 'highpass';
+    paperHp.frequency.setValueAtTime(520, paperT);
+
+    const paperBp = ctx.createBiquadFilter();
+    paperBp.type = 'bandpass';
+    paperBp.Q.setValueAtTime(1.15, paperT);
+    paperBp.frequency.setValueAtTime(opening ? 1420 : 2160, paperT);
+    paperBp.frequency.exponentialRampToValueAtTime(opening ? 2320 : 1220, paperT + paperDur);
+
+    const paperLp = ctx.createBiquadFilter();
+    paperLp.type = 'lowpass';
+    paperLp.frequency.setValueAtTime(4500, paperT);
+
+    const paperGain = ctx.createGain();
+    const peak = safeGain(0.050 * randRange(0.92, 1.06), 0.068);
+    paperGain.gain.setValueAtTime(0.0001, paperT);
+    paperGain.gain.linearRampToValueAtTime(safeExpGain(peak * 0.78), paperT + 0.024);
+    paperGain.gain.linearRampToValueAtTime(safeExpGain(peak), paperT + 0.054);
+    paperGain.gain.exponentialRampToValueAtTime(0.0001, paperT + paperDur);
+
+    coverSrc.connect(coverBp);
+    coverBp.connect(coverGain);
+    coverGain.connect(pan);
+
+    paperSrc.connect(paperHp);
+    paperHp.connect(paperBp);
+    paperBp.connect(paperLp);
+    paperLp.connect(paperGain);
+    paperGain.connect(pan);
+
+    coverSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.brown.duration - 0.5)));
+    coverSrc.stop(t0 + coverDur + 0.015);
+    paperSrc.start(paperT, randRange(0, Math.max(0.1, this.buffers.pink.duration - 0.5)));
+    paperSrc.stop(t0 + totalDur + 0.02);
+
+    this.registerTransientVoice(
+      [pan, coverSrc, coverBp, coverGain, paperSrc, paperHp, paperBp, paperLp, paperGain],
+      [coverSrc, paperSrc],
+      paperSrc,
+      totalDur + 0.03
+    );
+  }
+
+  // Delicate ~85ms matte paper page-flip brush on spread turn
+  private spawnBookPageFlipBrush(): void {
+    if (!this.ctx || !this.worldBus || !this.buffers) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.004;
+    const dur = randRange(0.080, 0.092);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(0.15, t0);
+    pan.pan.linearRampToValueAtTime(0.07, t0 + dur);
+    pan.connect(this.worldBus);
+
+    const pageSrc = ctx.createBufferSource();
+    pageSrc.buffer = this.buffers.pink;
+
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(660, t0);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.setValueAtTime(1.35, t0);
+    bp.frequency.setValueAtTime(1320, t0);
+    bp.frequency.exponentialRampToValueAtTime(2580, t0 + dur * 0.45);
+    bp.frequency.exponentialRampToValueAtTime(1540, t0 + dur);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(4700, t0);
+
+    const gain = ctx.createGain();
+    const peak = safeGain(0.042 * randRange(0.92, 1.08), 0.058);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(safeExpGain(peak), t0 + 0.018);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    // Subtle soft sheet settle beneath the paper brush
+    const settleT = t0 + 0.032;
+    const settleDur = dur - 0.032;
+    const settleSrc = ctx.createBufferSource();
+    settleSrc.buffer = this.buffers.brown;
+    const settleBp = ctx.createBiquadFilter();
+    settleBp.type = 'bandpass';
+    settleBp.Q.setValueAtTime(1.4, settleT);
+    settleBp.frequency.setValueAtTime(290, settleT);
+    const settleGain = ctx.createGain();
+    settleGain.gain.setValueAtTime(0.0001, settleT);
+    settleGain.gain.linearRampToValueAtTime(0.020, settleT + 0.012);
+    settleGain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    pageSrc.connect(hp);
+    hp.connect(bp);
+    bp.connect(lp);
+    lp.connect(gain);
+    gain.connect(pan);
+
+    settleSrc.connect(settleBp);
+    settleBp.connect(settleGain);
+    settleGain.connect(pan);
+
+    pageSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.pink.duration - 0.5)));
+    pageSrc.stop(t0 + dur + 0.02);
+    settleSrc.start(settleT, randRange(0, Math.max(0.1, this.buffers.brown.duration - 0.5)));
+    settleSrc.stop(t0 + dur + 0.015);
+
+    this.registerTransientVoice(
+      [pan, pageSrc, hp, bp, lp, gain, settleSrc, settleBp, settleGain],
+      [pageSrc, settleSrc],
+      pageSrc,
+      dur + 0.03
+    );
   }
 
   dispose(): void {

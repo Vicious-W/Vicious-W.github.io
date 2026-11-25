@@ -336,6 +336,7 @@ const LOGBOOK_CSS = `
   justify-content: center;
   cursor: pointer;
   z-index: 12;
+  outline: none;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65);
   transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease;
 }
@@ -456,7 +457,7 @@ const LOGBOOK_CSS = `
 .nf-page {
   position: relative;
   height: 100%;
-  padding: 24px 28px 34px 28px;
+  padding: 20px 26px 32px 26px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -464,14 +465,14 @@ const LOGBOOK_CSS = `
   font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STZhongsong", Georgia, "Microsoft YaHei UI", serif;
 }
 .nf-page-left {
-  padding-right: 32px;
+  padding-right: 30px;
   background:
     radial-gradient(ellipse 96% 86% at 64% 38%, rgba(224, 214, 194, 0.36), transparent 72%),
     linear-gradient(180deg, rgba(64, 54, 40, 0.14) 0%, transparent 9%, transparent 89%, rgba(50, 42, 30, 0.18) 100%),
     linear-gradient(90deg, #b3a78e 0%, #c6baa3 5%, #cfc4ae 48%, #c3b7a0 83%, #9e917a 94%, #6f6350 98.4%, #4f4537 100%);
 }
 .nf-page-right {
-  padding-left: 32px;
+  padding-left: 30px;
   background:
     radial-gradient(ellipse 96% 86% at 36% 38%, rgba(224, 214, 194, 0.36), transparent 72%),
     linear-gradient(180deg, rgba(64, 54, 40, 0.14) 0%, transparent 9%, transparent 89%, rgba(50, 42, 30, 0.18) 100%),
@@ -508,8 +509,8 @@ const LOGBOOK_CSS = `
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  padding-bottom: 7px;
-  margin-bottom: 13px;
+  padding-bottom: 6px;
+  margin-bottom: 10px;
   border-bottom: 1px solid rgba(54, 46, 36, 0.28);
   flex-shrink: 0;
   z-index: 2;
@@ -546,7 +547,7 @@ const LOGBOOK_CSS = `
 
 /* Ink prose entries */
 .nf-nb-entry {
-  margin-bottom: 14px;
+  margin-bottom: 11px;
 }
 .nf-nb-entry:last-child {
   margin-bottom: 0;
@@ -555,10 +556,10 @@ const LOGBOOK_CSS = `
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
 .nf-nb-heading {
-  font-size: 13px;
+  font-size: 12.8px;
   font-weight: 700;
   letter-spacing: 0.1em;
   color: #1a1713;
@@ -574,19 +575,19 @@ const LOGBOOK_CSS = `
   font-weight: 600;
 }
 .nf-nb-p {
-  font-size: 12.6px;
-  line-height: 1.9;
+  font-size: 12.4px;
+  line-height: 1.82;
   color: #221e19;
   text-align: justify;
 }
 
 .nf-nb-margin-note {
-  margin-top: 10px;
-  padding: 6px 9px;
+  margin-top: 8px;
+  padding: 5px 9px;
   border-left: 2px solid #883124;
   background: rgba(136, 49, 36, 0.065);
-  font-size: 11px;
-  line-height: 1.68;
+  font-size: 10.8px;
+  line-height: 1.62;
   color: #6b261c;
 }
 .nf-nb-pencil-note {
@@ -601,8 +602,8 @@ const LOGBOOK_CSS = `
   width: 100%;
   border: 1px solid rgba(58, 50, 40, 0.22);
   background: rgba(190, 178, 155, 0.18);
-  padding: 6px;
-  margin-bottom: 8px;
+  padding: 5px;
+  margin-bottom: 6px;
 }
 .nf-sketch-frame svg {
   width: 100%;
@@ -614,15 +615,15 @@ const LOGBOOK_CSS = `
 .nf-ctrl-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 12px;
+  gap: 6px;
+  margin-bottom: 10px;
 }
 .nf-ctrl-row {
   display: grid;
-  grid-template-columns: 112px 1fr;
+  grid-template-columns: 126px 1fr;
   gap: 8px;
   align-items: baseline;
-  padding-bottom: 6px;
+  padding-bottom: 5px;
   border-bottom: 1px dashed rgba(68, 60, 48, 0.22);
 }
 .nf-ctrl-row:last-child {
@@ -631,19 +632,20 @@ const LOGBOOK_CSS = `
 }
 .nf-ctrl-key {
   font-family: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
+  font-size: 10.2px;
   font-weight: 600;
   color: #1c1814;
-  padding: 1px 5px;
+  padding: 1px 6px;
   border: 1px solid rgba(52, 45, 36, 0.42);
   border-radius: 2px;
-  background: rgba(255, 250, 238, 0.24);
+  background: rgba(255, 250, 238, 0.26);
   justify-self: start;
   line-height: 1.45;
+  white-space: nowrap;
 }
 .nf-ctrl-desc {
-  font-size: 11.6px;
-  line-height: 1.56;
+  font-size: 11.4px;
+  line-height: 1.48;
   color: #28231d;
 }
 .nf-ctrl-desc strong {
@@ -757,21 +759,21 @@ const LOGBOOK_CSS = `
   border-style: dashed;
   border-color: rgba(74, 66, 54, 0.3);
   background: transparent;
-  min-height: 92px;
+  min-height: 84px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
 }
 .nf-slot-blank-lines {
-  height: 44px;
+  height: 38px;
   background-image: repeating-linear-gradient(
     180deg,
     transparent 0px,
-    transparent 13px,
-    rgba(78, 70, 58, 0.16) 13px,
-    rgba(78, 70, 58, 0.16) 14px
+    transparent 12px,
+    rgba(78, 70, 58, 0.16) 12px,
+    rgba(78, 70, 58, 0.16) 13px
   );
-  margin: 4px 0;
+  margin: 3px 0;
 }
 .nf-slot-blank-status {
   font-family: "Cascadia Mono", Consolas, monospace;
@@ -936,6 +938,7 @@ const LOGBOOK_CSS = `
   font-size: 12px;
   letter-spacing: 0.16em;
   cursor: pointer;
+  outline: none;
   transition: border-color 0.24s ease, color 0.24s ease, background 0.24s ease;
 }
 .nf-imp-btn:hover {
@@ -1041,6 +1044,7 @@ export class PersonalLogbook {
 
   private open = false;
   private activeTab: LogbookTab = 'voyage';
+  private pageTurnSeq = 0;
   private unlockedOrder: string[] = ['sig_01'];
   private unlockedSet: Set<string> = new Set(['sig_01']);
   private hasUnreadSignal = false;
@@ -1193,16 +1197,17 @@ export class PersonalLogbook {
 
     this.boundKeyDown = (e: KeyboardEvent) => {
       if (this.implosionActive) return;
-      if (e.code === 'Tab' || e.code === 'KeyL') {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if ((e.code === 'Tab' || e.code === 'KeyL') && !e.repeat) {
         e.preventDefault();
         this.toggle();
       } else if (e.code === 'Escape' && this.open) {
         e.preventDefault();
         this.setOpen(false);
-      } else if (this.open && e.code === 'ArrowLeft') {
+      } else if (this.open && (e.code === 'ArrowLeft' || e.code === 'KeyA') && !e.repeat) {
         e.preventDefault();
         this.stepSpread(-1);
-      } else if (this.open && e.code === 'ArrowRight') {
+      } else if (this.open && (e.code === 'ArrowRight' || e.code === 'KeyD') && !e.repeat) {
         e.preventDefault();
         this.stepSpread(1);
       }
@@ -1222,6 +1227,9 @@ export class PersonalLogbook {
   setOpen(open: boolean): void {
     if (this.implosionActive && open) return;
     this.open = open;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     this.backdropEl.classList.toggle('is-open', open);
     this.backdropEl.setAttribute('aria-hidden', open ? 'false' : 'true');
     this.tabBtn.classList.toggle('is-open', open);
@@ -1235,6 +1243,10 @@ export class PersonalLogbook {
 
   isOpen(): boolean {
     return this.open;
+  }
+
+  getPageTurnSeq(): number {
+    return this.pageTurnSeq;
   }
 
   unlockEntry(id: string): void {
@@ -1365,10 +1377,17 @@ export class PersonalLogbook {
   }
 
   private selectTab(tab: LogbookTab, dir?: 'next' | 'prev'): void {
+    if (tab === this.activeTab) return;
     const prevIdx = SPREAD_ORDER.indexOf(this.activeTab);
     const nextIdx = SPREAD_ORDER.indexOf(tab);
     const turnDir = dir ?? (nextIdx >= prevIdx ? 'next' : 'prev');
 
+    if (this.open) {
+      this.pageTurnSeq++;
+    }
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     this.activeTab = tab;
     for (const [k, btn] of this.idxButtons) {
       btn.classList.toggle('is-active', k === tab);
@@ -1610,16 +1629,16 @@ export class PersonalLogbook {
 
                       <!-- Callouts -->
                       <line x1="127" y1="73" x2="164" y2="48" stroke="#245a3d" stroke-width="0.85"/>
-                      <text x="169" y="48" fill="#1f5337" font-size="10.2" font-weight="600" font-family="serif">3D 雷达绿立体星图</text>
-                      <text x="169" y="61" fill="#4a443b" font-size="9" font-family="serif">点击放大检视 · 拖拽旋转角度</text>
+                      <text x="167" y="48" fill="#1f5337" font-size="10.2" font-weight="600" font-family="serif">3D 雷达绿立体星图</text>
+                      <text x="167" y="61" fill="#4a443b" font-size="8.7" font-family="serif">点击放大 · 拖拽旋转 · 滚轮缩放空域</text>
 
                       <line x1="119" y1="101" x2="164" y2="94" stroke="#4a443b" stroke-width="0.8"/>
-                      <text x="169" y="94" fill="#1d1a16" font-size="10" font-family="serif">机械速度摇杆与底座</text>
-                      <text x="169" y="106" fill="#4a443b" font-size="9" font-family="serif">哑光工程硬件 · 无机翼尾翼</text>
+                      <text x="167" y="94" fill="#1d1a16" font-size="10" font-family="serif">机械速度摇杆与底座</text>
+                      <text x="167" y="106" fill="#4a443b" font-size="8.7" font-family="serif">支持鼠标上下拖拽推拉 · 滚花导轨</text>
 
                       <line x1="101" y1="126" x2="164" y2="132" stroke="#883124" stroke-width="0.8"/>
-                      <text x="169" y="133" fill="#7c2d22" font-size="10" font-family="serif">底层引力核 / 承压护壳</text>
-                      <text x="169" y="145" fill="#4a443b" font-size="9" font-family="serif">超压转暗红脉动 · 雷击可能断电</text>
+                      <text x="167" y="133" fill="#7c2d22" font-size="10" font-family="serif">底层引力核 / 承压护壳</text>
+                      <text x="167" y="145" fill="#4a443b" font-size="8.7" font-family="serif">超压转暗红脉动 · 雷击可能断电</text>
 
                       <!-- Divider -->
                       <line x1="6" y1="164" x2="324" y2="164" stroke="#4a443b" stroke-opacity="0.32" stroke-width="0.8" stroke-dasharray="3 3"/>
@@ -1676,31 +1695,31 @@ export class PersonalLogbook {
                   <div class="nf-ctrl-list">
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">左键拖拽</span>
-                      <span class="nf-ctrl-desc">转动飞行器 3D 朝向（无万向锁，<strong>不改变</strong>当前惯性行驶方向）</span>
+                      <span class="nf-ctrl-desc">转动飞行器 3D 朝向（无万向锁，<strong>不改变</strong>当前惯性航向）</span>
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">右键 / Alt+左键</span>
                       <span class="nf-ctrl-desc">360° 舱内自由环视（松手停驻，双击或 <strong>R</strong> 平滑回正）</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">WASD · 空格/Shift</span>
-                      <span class="nf-ctrl-desc">六自由度引力推进；<strong>Q / E</strong> 控制机身左右滚转</span>
+                      <span class="nf-ctrl-key">WASD · 升降键</span>
+                      <span class="nf-ctrl-desc">六自由度引力推进（<strong>Space/Shift</strong> 升降，<strong>Q/E</strong> 滚转）</span>
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">X 键</span>
-                      <span class="nf-ctrl-desc"><strong>惯性制动 / 匹配行星速度</strong>（长按或点按，平稳刹停至相对行星悬停）</span>
+                      <span class="nf-ctrl-desc"><strong>惯性制动 / 匹配行星速度</strong>（平稳刹停至相对行星悬停）</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">G 键</span>
-                      <span class="nf-ctrl-desc">切换自动导航（滚轮或 <strong>W/S</strong> 调速，手动操控即自然接管）</span>
+                      <span class="nf-ctrl-key">G 键 · 实体推杆</span>
+                      <span class="nf-ctrl-desc">切换自动导航；滚轮、<strong>W/S</strong> 或<strong>鼠标直接拖拽右侧实体推杆</strong>调速</span>
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">点击 3D 星图</span>
-                      <span class="nf-ctrl-desc">放大检视精准位置（放大后拖拽可旋转星图，<strong>Esc</strong> 或点外侧收起）</span>
+                      <span class="nf-ctrl-desc">放大并拖拽旋转；<strong>滚轮无级缩放</strong>（全局巨星 ↔ 局部云层与气旋）</span>
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">Tab/L · M</span>
-                      <span class="nf-ctrl-desc">翻开/合上手记（<strong>←/→</strong> 翻页）；<strong>M</strong> 键静音切换</span>
+                      <span class="nf-ctrl-desc">翻开/合上手记（<strong>A/D</strong> 或 <strong>←/→</strong> 翻页）；<strong>M</strong> 静音切换</span>
                     </div>
                   </div>
 

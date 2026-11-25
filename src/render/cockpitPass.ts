@@ -22,6 +22,14 @@ export interface CockpitRenderParams {
 export const GLASS_SPHERE_CENTER: Vec3 = [0.0, -0.10, -0.14];
 export const GLASS_SPHERE_RADIUS = 1.56;
 
+// Shared machined linear throttle rail placement & 10-deg ergonomic cant (matched between GLSL & hitTestThrottleScreen!)
+const RAIL_CENTER_VEC: Vec3 = [0.525, -0.495, -0.785];
+const RAIL_COS = 0.98480775;
+const RAIL_SIN = 0.17364818;
+const RAIL_SLIDE_REAR = 0.072;
+const RAIL_SLIDE_FRONT = -0.076;
+const GRIP_OFFSET_QR: Vec3 = [-0.020, 0.102, -0.016];
+
 const COCKPIT_FRAG = `#version 300 es
 precision highp float;
 
@@ -65,14 +73,14 @@ uniform float uAltKm;
 const vec3 SPHERE_CENTER = vec3(${GLASS_SPHERE_CENTER[0].toFixed(3)}, ${GLASS_SPHERE_CENTER[1].toFixed(3)}, ${GLASS_SPHERE_CENTER[2].toFixed(3)});
 const float SPHERE_R = ${GLASS_SPHERE_RADIUS.toFixed(3)};
 
-// Tight bounding box enclosing 100% of solid interior hardware (pedestal, faceted console, rail throttle, rear frame)
-const vec3 SOLID_BMIN = vec3(-0.78, -1.02, -1.08);
-const vec3 SOLID_BMAX = vec3( 0.78, -0.40,  0.58);
+// Tight bounding box enclosing 100% of solid interior hardware (pedestal, elevated console, rail throttle, rear frame)
+const vec3 SOLID_BMIN = vec3(-0.80, -1.02, -1.08);
+const vec3 SOLID_BMAX = vec3( 0.80, -0.33,  0.58);
 
 const vec3 CORE_POS = vec3(0.0, -0.822, -0.56);
-const vec3 EMITTER_POS = vec3(0.0, -0.594, -0.88);
-const vec3 HOLO_POS = vec3(0.0, -0.425, -0.88);
-const vec3 RAIL_CENTER = vec3(0.482, -0.585, -0.742);
+const vec3 EMITTER_POS = vec3(0.0, -0.495, -0.895);
+const vec3 HOLO_POS = vec3(0.0, -0.355, -0.895);
+const vec3 RAIL_CENTER = vec3(${RAIL_CENTER_VEC[0].toFixed(3)}, ${RAIL_CENTER_VEC[1].toFixed(3)}, ${RAIL_CENTER_VEC[2].toFixed(3)});
 
 // Hard-sci-fi P31 aviation/radar phosphor green + restrained dark amber + tactical warning red (Linear HDR)
 const vec3 COL_RADAR = vec3(0.060, 0.560, 0.240);
@@ -159,23 +167,24 @@ float intersectGlassSphere(vec3 rd) {
 
 // Transform craft-local point into left (side=-1) or right (side=+1) angled planar avionics wing frame.
 // Local frame: +X outward along screen, +Y normal out of screen toward pilot, -Z upward along screen.
+// Anchored at y=-0.476, z=-0.895 with 26-deg backward tilt so 100% of both radar screens sit uncropped in view!
 vec3 toWingLocal(vec3 p, float side) {
-  vec3 q = p - vec3(side * 0.312, -0.569, -0.860);
+  vec3 q = p - vec3(side * 0.335, -0.476, -0.895);
   // Rotate inward toward pilot around Y (18.3 deg)
   const float cy = 0.94924;
   float sy = side * 0.31456;
   vec3 qy = vec3(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
-  // Tilt planar screen face back toward pilot's eyes around local X (24 deg)
-  const float cx = 0.91355;
-  const float sx = 0.40674;
+  // Tilt planar screen face back toward pilot's eyes around local X (26 deg)
+  const float cx = 0.89879;
+  const float sx = 0.43837;
   return vec3(qy.x, qy.y * cx + qy.z * sx, -qy.y * sx + qy.z * cx);
 }
 
 // Transform craft-local point into right-side machined linear throttle rail frame (10 deg ergonomic cant)
 vec3 toRailLocal(vec3 p) {
   vec3 q = p - RAIL_CENTER;
-  const float c = 0.98481;
-  const float s = 0.17365;
+  const float c = ${RAIL_COS.toFixed(6)};
+  const float s = ${RAIL_SIN.toFixed(6)};
   return vec3(q.x * c + q.z * s, q.y, -q.x * s + q.z * c);
 }
 
@@ -183,7 +192,7 @@ vec3 toRailLocal(vec3 p) {
 // Uses mathematically exact bounding-box branch guards to minimize ALU/register pressure at 2560x1600!
 vec2 mapInterior(vec3 p) {
   // -------------------------------------------------------------------------
-  // 1. Compact Faceted Octagonal Floor Pedestal & Structural A-Frame Struts
+  // 1. Compact Faceted Octagonal Floor Pedestal & Grounded Load-Bearing Struts
   // -------------------------------------------------------------------------
   vec3 pf = p - vec3(0.0, -0.884, -0.22);
   vec3 pfScaled = vec3(pf.x, pf.y, pf.z * 0.78);
@@ -195,10 +204,10 @@ vec2 mapInterior(vec3 p) {
     dFloor = min(dFloor, dSeat);
   }
 
-  // Twin stout load-bearing chamfered struts bolting front console chassis to floor deck
+  // Heavy chamfered struts bolting elevated front console & throttle pedestal solidly down into floor deck
   vec3 pSym = vec3(abs(p.x), p.y, p.z);
-  float dStrutSide = sdCapsule(pSym, vec3(0.28, -0.83, -0.74), vec3(0.30, -0.605, -0.84), 0.024);
-  float dStrutCenter = sdBox(p - vec3(0.0, -0.735, -0.865), vec3(0.080, 0.105, 0.062)) - 0.006;
+  float dStrutSide = sdCapsule(pSym, vec3(0.29, -0.835, -0.75), vec3(0.325, -0.505, -0.885), 0.026);
+  float dStrutCenter = sdBox(p - vec3(0.0, -0.690, -0.880), vec3(0.088, 0.148, 0.066)) - 0.006;
   dFloor = min(dFloor, min(dStrutSide, dStrutCenter));
 
   vec2 res = vec2(dFloor, MAT_PEDESTAL);
@@ -231,14 +240,14 @@ vec2 mapInterior(vec3 p) {
   }
 
   // -------------------------------------------------------------------------
-  // 2. Center Recessed Optical Collimator Bay at (0.0, -0.594, -0.88)
+  // 2. Center Recessed Optical Collimator Bay at (0.0, -0.495, -0.895)
   // -------------------------------------------------------------------------
-  float dCenBound = sdBox(p - vec3(0.0, -0.625, -0.880), vec3(0.26, 0.08, 0.14));
+  float dCenBound = sdBox(p - vec3(0.0, -0.525, -0.895), vec3(0.28, 0.095, 0.145));
   if (dCenBound < res.x) {
-    vec3 pCen = p - vec3(0.0, -0.626, -0.880);
-    float dCenBox = sdBox(pCen, vec3(0.144, 0.027, 0.106)) - 0.005;
-    float dCenLip = sdBox(p - vec3(0.0, -0.589, -0.976), vec3(0.146, 0.011, 0.012)) - 0.003;
-    float dChassisBridge = sdBox(p - vec3(0.0, -0.629, -0.868), vec3(0.220, 0.024, 0.078)) - 0.004;
+    vec3 pCen = p - vec3(0.0, -0.528, -0.895);
+    float dCenBox = sdBox(pCen, vec3(0.148, 0.028, 0.106)) - 0.005;
+    float dCenLip = sdBox(p - vec3(0.0, -0.490, -0.991), vec3(0.150, 0.011, 0.012)) - 0.003;
+    float dChassisBridge = sdBox(p - vec3(0.0, -0.530, -0.882), vec3(0.242, 0.024, 0.078)) - 0.004;
     dCenBox = min(min(dCenBox, dCenLip), dChassisBridge);
 
     vec3 pEm = p - EMITTER_POS;
@@ -260,7 +269,7 @@ vec2 mapInterior(vec3 p) {
   // -------------------------------------------------------------------------
   // 3. Left & Right Planar Faceted Avionics Housings + Overhang Glareshields
   // -------------------------------------------------------------------------
-  float dWingBound = sdBox(vec3(abs(p.x) - 0.312, p.y + 0.569, p.z + 0.860), vec3(0.195, 0.10, 0.165));
+  float dWingBound = sdBox(vec3(abs(p.x) - 0.335, p.y + 0.476, p.z + 0.895), vec3(0.20, 0.105, 0.17));
   if (dWingBound < res.x) {
     float side = (p.x >= 0.0) ? 1.0 : -1.0;
     vec3 qw = toWingLocal(p, side);
@@ -285,20 +294,22 @@ vec2 mapInterior(vec3 p) {
   // -------------------------------------------------------------------------
   // 4. Industrial Machined Linear Throttle Rail + Knurled Cylindrical Grip
   // -------------------------------------------------------------------------
-  float dRailBound = sdBox(p - vec3(0.475, -0.615, -0.742), vec3(0.11, 0.24, 0.15));
+  float dRailBound = sdBox(p - vec3(0.500, -0.590, -0.785), vec3(0.145, 0.275, 0.185));
   if (dRailBound < res.x) {
     vec3 qr = toRailLocal(p);
-    float dRailHousing = sdBox(qr, vec3(0.038, 0.030, 0.094)) - 0.004;
-    float dRailBase = sdBox(qr - vec3(0.0, -0.125, 0.008), vec3(0.034, 0.120, 0.082)) - 0.006;
-    dRailHousing = min(dRailHousing, dRailBase);
+    float dRailHousing = sdBox(qr, vec3(0.040, 0.028, 0.108)) - 0.004;
+    // Grounded lower pedestal block + angled stanchion bolting solidly into floor deck
+    float dRailBase = sdBox(qr - vec3(0.0, -0.092, 0.006), vec3(0.035, 0.082, 0.094)) - 0.005;
+    float dRailStrut = sdCapsule(p, vec3(0.518, -0.645, -0.780), vec3(0.415, -0.840, -0.710), 0.028);
+    dRailHousing = min(min(dRailHousing, dRailBase), dRailStrut);
 
-    float dSlotCut = sdBox(qr - vec3(0.0, 0.026, 0.0), vec3(0.008, 0.022, 0.068));
+    float dSlotCut = sdBox(qr - vec3(0.0, 0.024, 0.0), vec3(0.008, 0.020, 0.084));
     dRailHousing = max(dRailHousing, -dSlotCut);
 
-    if (abs(qr.x + 0.014) < 0.016 && abs(qr.z) < 0.066 && qr.y > 0.016) {
-      float notchStep = 0.020;
+    if (abs(qr.x + 0.014) < 0.016 && abs(qr.z) < 0.082 && qr.y > 0.014) {
+      float notchStep = 0.024;
       float zNotch = mod(qr.z + 0.5 * notchStep, notchStep) - 0.5 * notchStep;
-      float dDetent = sdBox(vec3(qr.x + 0.012, qr.y - 0.033, zNotch), vec3(0.008, 0.006, 0.0020));
+      float dDetent = sdBox(vec3(qr.x + 0.013, qr.y - 0.031, zNotch), vec3(0.008, 0.006, 0.0022));
       dRailHousing = max(dRailHousing, -dDetent);
     }
 
@@ -306,17 +317,17 @@ vec2 mapInterior(vec3 p) {
       res = vec2(dRailHousing, MAT_CONSOLE);
     }
 
-    // Sliding linear throttle carriage + heavy knurled cylindrical grip handle clearly visible bottom-right!
+    // Sliding linear throttle carriage + heavy knurled cylindrical grip handle (exact zSlide +0.072..-0.076!)
     float tNorm = clamp((uThrottle + 0.25) / 1.25, 0.0, 1.0);
-    float zSlide = mix(0.052, -0.054, tNorm);
+    float zSlide = mix(${RAIL_SLIDE_REAR.toFixed(3)}, ${RAIL_SLIDE_FRONT.toFixed(3)}, tNorm);
     vec3 qc = qr - vec3(0.0, 0.024, zSlide);
 
     float dCarriage = sdBox(qc, vec3(0.015, 0.010, 0.016)) - 0.002;
-    vec3 qStalk = qc - vec3(0.0, 0.044, -0.007);
+    vec3 qStalk = qc - vec3(0.0, 0.040, -0.007);
     vec3 qStalkRot = vec3(qStalk.x, qStalk.y * 0.9659 - qStalk.z * 0.2588, qStalk.y * 0.2588 + qStalk.z * 0.9659);
-    float dStalk = sdBox(qStalkRot, vec3(0.0072, 0.042, 0.010)) - 0.002;
+    float dStalk = sdBox(qStalkRot, vec3(0.0072, 0.038, 0.010)) - 0.002;
 
-    vec3 qGrip = qc - vec3(-0.022, 0.088, -0.016);
+    vec3 qGrip = qc - vec3(-0.020, 0.078, -0.016);
     float dCapL = sdCylinderY(vec3(qGrip.y, qGrip.x + 0.036, qGrip.z), 0.0180, 0.0042) - 0.0012;
     float dCapR = sdCylinderY(vec3(qGrip.y, qGrip.x - 0.036, qGrip.z), 0.0180, 0.0042) - 0.0012;
     float dThrottleMetal = min(min(dCarriage, dStalk), min(dCapL, dCapR));
@@ -635,7 +646,7 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
     // Matte dark anodized aerospace aluminum with brushed micro-grain & corner hex fasteners
     float grain = noise2(p.xz * 190.0 + p.y * 80.0) * 0.6 + noise2(p.xy * 360.0) * 0.4;
     // Tiny dark recessed corner fasteners on center bay flange
-    vec2 fCen = abs(p.xz - vec2(0.0, -0.88)) - vec2(0.125, 0.080);
+    vec2 fCen = abs(p.xz - vec2(0.0, -0.895)) - vec2(0.128, 0.080);
     float boltCen = smoothstep(0.0046, 0.0018, length(fCen)) * step(0.75, n.y);
     // Tiny fasteners on wing bezels
     float side = (p.x >= 0.0) ? 1.0 : -1.0;
@@ -680,8 +691,8 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
     // Industrial diamond-knurled matte dark cylindrical throttle handle (zero cartoon glow bar!)
     vec3 qr = toRailLocal(p);
     float tNorm = clamp((uThrottle + 0.25) / 1.25, 0.0, 1.0);
-    float zSlide = mix(0.052, -0.054, tNorm);
-    vec3 qGrip = qr - vec3(-0.022, 0.112, zSlide - 0.016);
+    float zSlide = mix(${RAIL_SLIDE_REAR.toFixed(3)}, ${RAIL_SLIDE_FRONT.toFixed(3)}, tNorm);
+    vec3 qGrip = qr - vec3(${GRIP_OFFSET_QR[0].toFixed(3)}, ${GRIP_OFFSET_QR[1].toFixed(3)}, zSlide + ${GRIP_OFFSET_QR[2].toFixed(3)});
     float gAng = safeAtan(qGrip.z, qGrip.y);
     // Crisp cross-hatched diamond knurling micro-relief
     float knurl = sin(qGrip.x * 540.0 + gAng * 22.0) * sin(qGrip.x * 540.0 - gAng * 22.0);
@@ -872,12 +883,12 @@ vec4 shadeGlassEnvelope(vec3 rd) {
 
   // 1. Subtle physical inner-glass reflection of the recessed radar-green screens & HoloGlobe
   if (pwr > 0.01 && rRef.y < -0.05) {
-    float tPlane = (-0.59 - pGlass.y) / min(rRef.y, -0.05);
+    float tPlane = (-0.48 - pGlass.y) / min(rRef.y, -0.05);
     if (tPlane > 0.0 && tPlane < 3.2) {
       vec3 hit = pGlass + rRef * tPlane;
       // Two soft recessed screen patches reflected subtly on lower curved canopy
-      float dScreenL = length((hit.xz - vec2(-0.34, -0.86)) * vec2(2.6, 5.2));
-      float dScreenR = length((hit.xz - vec2( 0.34, -0.86)) * vec2(2.6, 5.2));
+      float dScreenL = length((hit.xz - vec2(-0.335, -0.895)) * vec2(2.6, 5.2));
+      float dScreenR = length((hit.xz - vec2( 0.335, -0.895)) * vec2(2.6, 5.2));
       float scrRef = exp(-dScreenL * dScreenL * 1.4) + exp(-dScreenR * dScreenR * 1.4);
       vec3 scrCol = mix(COL_RADAR, COL_CRIMSON, warn * 0.45 * step(hit.x, 0.0));
       refl += scrCol * scrRef * (0.018 * pwr);
@@ -987,6 +998,102 @@ export class CockpitPass {
     const vao = gl.createVertexArray();
     if (!vao) throw new Error('Failed to create CockpitPass VAO');
     this.vao = vao;
+  }
+
+  // Screen-space hit test & 1:1 pointer projection for the physical right-hand linear throttle assembly.
+  // normX in [0..1] (left -> right), normY in [0..1] (top -> bottom).
+  hitTestThrottleScreen(
+    normX: number,
+    normY: number,
+    params: CockpitRenderParams
+  ): { hit: boolean; throttleFromPointer: number } {
+    const curThrottle = params.telemetry.throttle;
+    const tCur = clamp((curThrottle + 0.25) / 1.25, 0.0, 1.0);
+
+    const r = params.camLookRight;
+    const u = params.camLookUp;
+    const f = params.camLookForward;
+    const tanF = Math.max(params.tanHalfFov, 1e-4);
+    const asp = Math.max(params.aspect, 1e-4);
+
+    // Exact inverse of GLSL toRailLocal(p) -> projects rail-local (qrX, qrY, qrZ) to [0..1]^2 screen UV
+    const projectRailPoint = (qrX: number, qrY: number, qrZ: number): [number, number, number] => {
+      const px = RAIL_CENTER_VEC[0] + qrX * RAIL_COS - qrZ * RAIL_SIN;
+      const py = RAIL_CENTER_VEC[1] + qrY;
+      const pz = RAIL_CENTER_VEC[2] + qrX * RAIL_SIN + qrZ * RAIL_COS;
+
+      const vx = px * r[0] + py * r[1] + pz * r[2];
+      const vy = px * u[0] + py * u[1] + pz * u[2];
+      const depth = px * f[0] + py * f[1] + pz * f[2];
+      if (depth <= 0.08) return [0, 0, -1];
+
+      const ndcX = vx / (depth * tanF * asp);
+      const ndcY = vy / (depth * tanF);
+      return [ndcX * 0.5 + 0.5, 0.5 - ndcY * 0.5, depth];
+    };
+
+    const rear = projectRailPoint(
+      GRIP_OFFSET_QR[0],
+      GRIP_OFFSET_QR[1],
+      RAIL_SLIDE_REAR + GRIP_OFFSET_QR[2]
+    );
+    const front = projectRailPoint(
+      GRIP_OFFSET_QR[0],
+      GRIP_OFFSET_QR[1],
+      RAIL_SLIDE_FRONT + GRIP_OFFSET_QR[2]
+    );
+    const zCur = RAIL_SLIDE_REAR + (RAIL_SLIDE_FRONT - RAIL_SLIDE_REAR) * tCur;
+    const cur = projectRailPoint(
+      GRIP_OFFSET_QR[0],
+      GRIP_OFFSET_QR[1],
+      zCur + GRIP_OFFSET_QR[2]
+    );
+
+    if (rear[2] <= 0 || front[2] <= 0 || cur[2] <= 0) {
+      return { hit: false, throttleFromPointer: curThrottle };
+    }
+
+    // Aspect-corrected isotropic [0..1] screen coordinates (1.0 = full viewport height)
+    const ptrX = normX * asp;
+    const ptrY = normY;
+    const rearX = rear[0] * asp;
+    const rearY = rear[1];
+    const frontX = front[0] * asp;
+    const frontY = front[1];
+
+    const abX = frontX - rearX;
+    const abY = frontY - rearY;
+    const abLen2 = abX * abX + abY * abY;
+    const projT =
+      abLen2 > 1e-8
+        ? clamp(((ptrX - rearX) * abX + (ptrY - rearY) * abY) / abLen2, 0.0, 1.0)
+        : tCur;
+
+    const throttleFromPointer = clamp(-0.25 + projT * 1.25, -0.25, 1.0);
+
+    const distHandle = Math.hypot(ptrX - cur[0] * asp, ptrY - cur[1]);
+    const segClosestX = rearX + abX * projT;
+    const segClosestY = rearY + abY * projT;
+    const distHandleSeg = Math.hypot(ptrX - segClosestX, ptrY - segClosestY);
+
+    // Also allow clicking directly on the machined linear slot underneath the handle
+    const slotRear = projectRailPoint(0.0, 0.028, RAIL_SLIDE_REAR);
+    const slotFront = projectRailPoint(0.0, 0.028, RAIL_SLIDE_FRONT);
+    let distSlotSeg = 999.0;
+    if (slotRear[2] > 0 && slotFront[2] > 0) {
+      const srX = slotRear[0] * asp;
+      const srY = slotRear[1];
+      const sfX = slotFront[0] * asp;
+      const sfY = slotFront[1];
+      const sAbX = sfX - srX;
+      const sAbY = sfY - srY;
+      const sLen2 = sAbX * sAbX + sAbY * sAbY;
+      const sT = sLen2 > 1e-8 ? clamp(((ptrX - srX) * sAbX + (ptrY - srY) * sAbY) / sLen2, 0.0, 1.0) : tCur;
+      distSlotSeg = Math.hypot(ptrX - (srX + sAbX * sT), ptrY - (srY + sAbY * sT));
+    }
+
+    const hit = distHandle <= 0.052 || distHandleSeg <= 0.032 || distSlotSeg <= 0.032;
+    return { hit, throttleFromPointer };
   }
 
   render(params: CockpitRenderParams): void {

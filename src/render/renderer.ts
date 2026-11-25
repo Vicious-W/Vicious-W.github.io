@@ -109,6 +109,25 @@ export class NightFlightRenderer {
     });
   }
 
+  // Exact craft-local 3D screen-space hit-test & drag projection for the physical right-hand throttle lever.
+  hitTestThrottle(
+    normX: number,
+    normY: number,
+    flight: FlightController,
+    telemetry: ShipTelemetry
+  ): { hit: boolean; throttleFromPointer: number } {
+    const aspect = this.width / Math.max(1, this.height);
+    const localCam = flight.getLocalHeadBasis();
+    return this.cockpitPass.hitTestThrottleScreen(normX, normY, {
+      camLookRight: localCam.right,
+      camLookUp: localCam.up,
+      camLookForward: localCam.forward,
+      tanHalfFov: TAN_HALF_FOV,
+      aspect,
+      telemetry,
+    });
+  }
+
   resize(): void {
     const gl = this.gl;
     const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
