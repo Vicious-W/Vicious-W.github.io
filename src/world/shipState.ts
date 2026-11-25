@@ -51,6 +51,8 @@ export interface ShipTelemetry {
 
   throttle: number;          // -0.25 .. 1.0 speed lever state (Auto-Nav speed / manual thrust indicator)
   thrustInput: Vec3;         // Craft-local active manual thrust [-1..1] along (right, up, forward)
+  angularVelLocal: Vec3;     // Craft-local attitude angular velocity [pitch, yaw, roll] rad/s
+  levelingHorizon: boolean;  // True while F one-key planetary horizon leveling is active
   braking: boolean;          // True when Outer Wilds Match-Velocity / retro-brake (X) is active
   autoNav: boolean;
   localCloudDensity: number; // 0..1

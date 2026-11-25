@@ -8,7 +8,8 @@
 //   6. St. Elmo's fire delicate electrostatic corona hiss & stereo micro-snaps
 //   7. 360-degree directional mystery signal pulse & deep planetary abyssal infrasound
 
-import { Vec3, clamp, dot3, lerp, smoothstep } from '../core/math';
+import { Vec3, clamp, damp, dot3, lerp, normalize3, smoothstep, sub3 } from '../core/math';
+import { LANDMARKS } from '../world/atmosphereConfig';
 import { ShipTelemetry } from '../world/shipState';
 import {
   SharedNoiseBuffers,
@@ -33,11 +34,23 @@ interface TransientVoice {
 }
 
 const FADE_IN_SECONDS = 1.8;
-const MAX_TRANSIENT_VOICES = 36;
+const MAX_TRANSIENT_VOICES = 44;
+
+const VORTEX_CENTERS: readonly Vec3[] = [
+  LANDMARKS.supercellCenter,
+  LANDMARKS.fastVortexCenter,
+  LANDMARKS.vortexCenter,
+  LANDMARKS.twinStormCenter,
+];
 
 function quantizeThrottleNotch(throttle: number): number {
   const t = clamp(safeFinite(throttle, 0), -0.25, 1.0);
   return Math.round(((t + 0.25) / 1.25) * 12);
+}
+
+function quantizeIntegrityStep(integrity: number): number {
+  const cl = clamp(safeFinite(integrity, 1.0), 0, 1);
+  return cl < 0.98 ? Math.floor(cl / 0.045) : 22;
 }
 
 export class SoundEngine {
@@ -107,18 +120,45 @@ export class SoundEngine {
   private thrusterPanner: StereoPannerNode | null = null;
   private thrusterGain: GainNode | null = null;
 
+  // Layer 9 (M3+): Sealed pressurized cabin micro-life & 6-DOF attitude gyro/torque whir
+  private cabinGain: GainNode | null = null;
+  private gyroBp: BiquadFilterNode | null = null;
+  private gyroOsc: OscillatorNode | null = null;
+  private gyroOscSub: OscillatorNode | null = null;
+  private gyroPanner: StereoPannerNode | null = null;
+  private gyroGain: GainNode | null = null;
+
+  // Layer 10 (M3+): Stratospheric entry bow-shock plasma-sheath hiss (185..80 km, >1.2 km/s)
+  private bowBp1: BiquadFilterNode | null = null;
+  private bowBp2: BiquadFilterNode | null = null;
+  private bowGain: GainNode | null = null;
+
+  // Layer 11 (M3+): 100 km storm-cyclone vortex proximity sub-bass wall roar (<175 km)
+  private vortexBp: BiquadFilterNode | null = null;
+  private vortexPanner: StereoPannerNode | null = null;
+  private vortexGain: GainNode | null = null;
+
+  // Layer 12 (M3+): Liquid metallic hydrogen geomagnetic dynamo hum (< -12,000 km)
+  private dynamoGain: GainNode | null = null;
+
   // Lifecycle tracking for leak-free disposal
   private persistentSources: AudioScheduledSourceNode[] = [];
   private persistentNodes: AudioNode[] = [];
   private transientVoices = new Set<TransientVoice>();
 
-  // Edge detection & stochastic event timers
+  // Edge detection, smoothed derivatives & stochastic event timers
   private prevCorePower = 1.0;
   private prevImploded = false;
   private prevThrottleNotch = 8;
   private prevMapZoom = 0.0;
   private prevLogbookOpen = false;
   private prevBookPageTurnSeq = 0;
+  private prevIntegrityStep = 22;
+  private prevAltKm = 230600;
+  private prevCloudDensity = 0.0;
+  private smoothedCloudRate = 0.0;
+  private smoothedAngSpeed = 0.0;
+  private flashChargeBoost = 0.0;
   private edgeInitialized = false;
   private creakCooldown = 2.2;
   private warningPulseCooldown = 0.6;
@@ -126,6 +166,8 @@ export class SoundEngine {
   private staticCooldown = 0.15;
   private throttleTickCooldown = 0.0;
   private mapRelayCooldown = 0.0;
+  private thermalTickCooldown = 0.9;
+  private cloudWhooshCooldown = 0.0;
 
   unlock(): void {
     if (this.disposed) return;
@@ -731,6 +773,236 @@ export class SoundEngine {
       thrusterPanner,
       thrusterGain
     );
+
+    // -------------------------------------------------------------------------
+    // LAYER 9A (M3+): Sealed Pressurized Cabin Micro-Life Circulation Floor
+    // -------------------------------------------------------------------------
+    const cabinSrc = this.createLoopedBufferSource(ctx, buffers.pink, 1.15);
+    const cabinHp = ctx.createBiquadFilter();
+    cabinHp.type = 'highpass';
+    cabinHp.frequency.setValueAtTime(165, now);
+    const cabinBp = ctx.createBiquadFilter();
+    cabinBp.type = 'bandpass';
+    cabinBp.Q.setValueAtTime(1.35, now);
+    cabinBp.frequency.setValueAtTime(270, now);
+    const cabinLp = ctx.createBiquadFilter();
+    cabinLp.type = 'lowpass';
+    cabinLp.frequency.setValueAtTime(420, now);
+    const cabinGain = ctx.createGain();
+    cabinGain.gain.setValueAtTime(0, now);
+
+    cabinSrc.connect(cabinHp);
+    cabinHp.connect(cabinBp);
+    cabinBp.connect(cabinLp);
+    cabinLp.connect(cabinGain);
+    cabinGain.connect(worldBus);
+
+    this.createLfo(ctx, 0.09, 28, cabinBp.frequency);
+    this.cabinGain = cabinGain;
+    this.persistentNodes.push(cabinHp, cabinBp, cabinLp, cabinGain);
+
+    // -------------------------------------------------------------------------
+    // LAYER 9B (M3+): 6-DOF Attitude Gyro / Magnetic-Torque Whir
+    // -------------------------------------------------------------------------
+    const gyroNoiseSrc = this.createLoopedBufferSource(ctx, buffers.pink, 5.35);
+    const gyroBp = ctx.createBiquadFilter();
+    gyroBp.type = 'bandpass';
+    gyroBp.Q.setValueAtTime(5.2, now);
+    gyroBp.frequency.setValueAtTime(112, now);
+    const gyroNoiseMix = ctx.createGain();
+    gyroNoiseMix.gain.setValueAtTime(0.65, now);
+
+    const gyroOsc = ctx.createOscillator();
+    gyroOsc.type = 'sine';
+    gyroOsc.frequency.setValueAtTime(112, now);
+
+    const gyroOscSub = ctx.createOscillator();
+    gyroOscSub.type = 'triangle';
+    gyroOscSub.frequency.setValueAtTime(56, now);
+    const gyroSubMix = ctx.createGain();
+    gyroSubMix.gain.setValueAtTime(0.34, now);
+
+    const gyroToneLp = ctx.createBiquadFilter();
+    gyroToneLp.type = 'lowpass';
+    gyroToneLp.frequency.setValueAtTime(235, now);
+    const gyroToneMix = ctx.createGain();
+    gyroToneMix.gain.setValueAtTime(0.46, now);
+
+    const gyroPanner = ctx.createStereoPanner();
+    gyroPanner.pan.setValueAtTime(0, now);
+
+    const gyroGain = ctx.createGain();
+    gyroGain.gain.setValueAtTime(0, now);
+
+    gyroNoiseSrc.connect(gyroBp);
+    gyroBp.connect(gyroNoiseMix);
+    gyroNoiseMix.connect(gyroPanner);
+
+    gyroOsc.connect(gyroToneLp);
+    gyroOscSub.connect(gyroSubMix);
+    gyroSubMix.connect(gyroToneLp);
+    gyroToneLp.connect(gyroToneMix);
+    gyroToneMix.connect(gyroPanner);
+
+    gyroPanner.connect(gyroGain);
+    gyroGain.connect(worldBus);
+
+    gyroOsc.start(now);
+    gyroOscSub.start(now);
+
+    this.gyroBp = gyroBp;
+    this.gyroOsc = gyroOsc;
+    this.gyroOscSub = gyroOscSub;
+    this.gyroPanner = gyroPanner;
+    this.gyroGain = gyroGain;
+
+    this.persistentSources.push(gyroOsc, gyroOscSub);
+    this.persistentNodes.push(
+      gyroBp,
+      gyroNoiseMix,
+      gyroOsc,
+      gyroOscSub,
+      gyroSubMix,
+      gyroToneLp,
+      gyroToneMix,
+      gyroPanner,
+      gyroGain
+    );
+
+    // -------------------------------------------------------------------------
+    // LAYER 10 (M3+): Stratospheric Entry Bow-Shock Plasma-Sheath Hiss
+    // -------------------------------------------------------------------------
+    const bowSrc = this.createLoopedBufferSource(ctx, buffers.pink, 3.65);
+    const bowHp = ctx.createBiquadFilter();
+    bowHp.type = 'highpass';
+    bowHp.frequency.setValueAtTime(950, now);
+
+    const bowBp1 = ctx.createBiquadFilter();
+    bowBp1.type = 'bandpass';
+    bowBp1.Q.setValueAtTime(3.6, now);
+    bowBp1.frequency.setValueAtTime(1650, now);
+
+    const bowBp2 = ctx.createBiquadFilter();
+    bowBp2.type = 'bandpass';
+    bowBp2.Q.setValueAtTime(4.8, now);
+    bowBp2.frequency.setValueAtTime(2340, now);
+    const bowBp2Mix = ctx.createGain();
+    bowBp2Mix.gain.setValueAtTime(0.44, now);
+
+    const bowGain = ctx.createGain();
+    bowGain.gain.setValueAtTime(0, now);
+
+    bowSrc.connect(bowHp);
+    bowHp.connect(bowBp1);
+    bowHp.connect(bowBp2);
+    bowBp1.connect(bowGain);
+    bowBp2.connect(bowBp2Mix);
+    bowBp2Mix.connect(bowGain);
+    bowGain.connect(worldBus);
+
+    this.createLfo(ctx, 0.43, 145, bowBp2.frequency);
+    this.bowBp1 = bowBp1;
+    this.bowBp2 = bowBp2;
+    this.bowGain = bowGain;
+    this.persistentNodes.push(bowHp, bowBp1, bowBp2, bowBp2Mix, bowGain);
+
+    // -------------------------------------------------------------------------
+    // LAYER 11 (M3+): 100 km Storm-Cyclone Vortex Proximity Sub-Bass Wall Roar
+    // -------------------------------------------------------------------------
+    const vortexSrc = this.createLoopedBufferSource(ctx, buffers.brown, 2.05);
+    const vortexHp = ctx.createBiquadFilter();
+    vortexHp.type = 'highpass';
+    vortexHp.frequency.setValueAtTime(32, now);
+
+    const vortexBp = ctx.createBiquadFilter();
+    vortexBp.type = 'bandpass';
+    vortexBp.Q.setValueAtTime(1.25, now);
+    vortexBp.frequency.setValueAtTime(68, now);
+
+    const vortexLp = ctx.createBiquadFilter();
+    vortexLp.type = 'lowpass';
+    vortexLp.frequency.setValueAtTime(145, now);
+
+    const vortexPanner = ctx.createStereoPanner();
+    vortexPanner.pan.setValueAtTime(0, now);
+
+    const vortexGain = ctx.createGain();
+    vortexGain.gain.setValueAtTime(0, now);
+
+    vortexSrc.connect(vortexHp);
+    vortexHp.connect(vortexBp);
+    vortexBp.connect(vortexLp);
+    vortexLp.connect(vortexPanner);
+    vortexPanner.connect(vortexGain);
+    vortexGain.connect(worldBus);
+
+    // Slow cyclonic Doppler swell + 0.18 Hz 3D eyewall stereo rotation
+    this.createLfo(ctx, 0.23, 16, vortexBp.frequency);
+    this.createLfo(ctx, 0.18, 0.38, vortexPanner.pan);
+
+    this.vortexBp = vortexBp;
+    this.vortexPanner = vortexPanner;
+    this.vortexGain = vortexGain;
+    this.persistentNodes.push(vortexHp, vortexBp, vortexLp, vortexPanner, vortexGain);
+
+    // -------------------------------------------------------------------------
+    // LAYER 12 (M3+): Liquid Metallic Hydrogen Geomagnetic Dynamo Hum (< -12,000 km)
+    // -------------------------------------------------------------------------
+    const dynamoOsc1 = ctx.createOscillator();
+    dynamoOsc1.type = 'sine';
+    dynamoOsc1.frequency.setValueAtTime(61.5, now);
+
+    const dynamoOsc1Beat = ctx.createOscillator();
+    dynamoOsc1Beat.type = 'sine';
+    dynamoOsc1Beat.frequency.setValueAtTime(61.82, now);
+    const dynamoBeatMix = ctx.createGain();
+    dynamoBeatMix.gain.setValueAtTime(0.65, now);
+
+    const dynamoOsc2 = ctx.createOscillator();
+    dynamoOsc2.type = 'triangle';
+    dynamoOsc2.frequency.setValueAtTime(92.6, now);
+    const dynamoOsc2Mix = ctx.createGain();
+    dynamoOsc2Mix.gain.setValueAtTime(0.38, now);
+
+    const dynamoLp = ctx.createBiquadFilter();
+    dynamoLp.type = 'lowpass';
+    dynamoLp.Q.setValueAtTime(1.55, now);
+    dynamoLp.frequency.setValueAtTime(155, now);
+
+    const dynamoGain = ctx.createGain();
+    dynamoGain.gain.setValueAtTime(0, now);
+
+    const dynamoWet = ctx.createGain();
+    dynamoWet.gain.setValueAtTime(0.28, now);
+
+    dynamoOsc1.connect(dynamoLp);
+    dynamoOsc1Beat.connect(dynamoBeatMix);
+    dynamoBeatMix.connect(dynamoLp);
+    dynamoOsc2.connect(dynamoOsc2Mix);
+    dynamoOsc2Mix.connect(dynamoLp);
+    dynamoLp.connect(dynamoGain);
+    dynamoGain.connect(worldBus);
+    dynamoGain.connect(dynamoWet);
+    dynamoWet.connect(reverbSend);
+
+    this.createLfo(ctx, 0.085, 20, dynamoLp.frequency);
+
+    dynamoOsc1.start(now);
+    dynamoOsc1Beat.start(now);
+    dynamoOsc2.start(now);
+
+    this.dynamoGain = dynamoGain;
+    this.persistentSources.push(dynamoOsc1, dynamoOsc1Beat, dynamoOsc2);
+    this.persistentNodes.push(
+      dynamoOsc1,
+      dynamoOsc1Beat,
+      dynamoBeatMix,
+      dynamoOsc2,
+      dynamoOsc2Mix,
+      dynamoLp,
+      dynamoGain,
+      dynamoWet
+    );
   }
 
   update(telemetry: ShipTelemetry, camRight: Vec3, camForward: Vec3): void {
@@ -742,6 +1014,10 @@ export class SoundEngine {
     const mapZoom = clamp(safeFinite(telemetry.mapZoom, 0), 0, 1);
     const logbookOpen = Boolean(telemetry.logbookOpen);
     const bookPageTurnSeq = Math.max(0, Math.floor(safeFinite(telemetry.bookPageTurnSeq, 0)));
+    const integrity = clamp(safeFinite(telemetry.pressure?.integrity, 1), 0, 1);
+    const integrityStep = quantizeIntegrityStep(integrity);
+    const altKm = safeFinite(telemetry.altKm, 100);
+    const cloudDensity = clamp(safeFinite(telemetry.localCloudDensity, 0), 0, 1);
 
     if (!this.ctx || !this.unlocked || this.ctx.state !== 'running') {
       // Keep edge trackers in sync so unlocking mid-flight causes no spurious triggers.
@@ -751,6 +1027,10 @@ export class SoundEngine {
       this.prevMapZoom = mapZoom;
       this.prevLogbookOpen = logbookOpen;
       this.prevBookPageTurnSeq = bookPageTurnSeq;
+      this.prevIntegrityStep = integrityStep;
+      this.prevAltKm = altKm;
+      this.prevCloudDensity = cloudDensity;
+      this.smoothedCloudRate = 0;
       this.edgeInitialized = true;
       return;
     }
@@ -778,7 +1058,21 @@ export class SoundEngine {
       this.prevMapZoom = mapZoom;
       this.prevLogbookOpen = logbookOpen;
       this.prevBookPageTurnSeq = bookPageTurnSeq;
+      this.prevIntegrityStep = integrityStep;
+      this.prevAltKm = altKm;
+      this.prevCloudDensity = cloudDensity;
+      this.smoothedCloudRate = 0;
       this.edgeInitialized = true;
+    }
+
+    // Detect instantaneous preset jumps so derivative/step triggers stay clean
+    const presetJumped = Math.abs(altKm - this.prevAltKm) > 18.0 && dt < 0.09;
+    this.prevAltKm = altKm;
+    if (presetJumped) {
+      this.prevCloudDensity = cloudDensity;
+      this.smoothedCloudRate = 0;
+      this.prevIntegrityStep = integrityStep;
+      this.prevThrottleNotch = throttleNotch;
     }
 
     // -------------------------------------------------------------------------
@@ -798,6 +1092,9 @@ export class SoundEngine {
       this.prevMapZoom = mapZoom;
       this.prevLogbookOpen = logbookOpen;
       this.prevBookPageTurnSeq = bookPageTurnSeq;
+      this.prevIntegrityStep = integrityStep;
+      this.prevCloudDensity = cloudDensity;
+      this.smoothedCloudRate = 0;
       if (this.worldBus) {
         this.worldBus.gain.cancelScheduledValues(now);
         this.worldBus.gain.setTargetAtTime(1.0, now, 0.32);
@@ -811,22 +1108,23 @@ export class SoundEngine {
       this.prevMapZoom = mapZoom;
       this.prevLogbookOpen = logbookOpen;
       this.prevBookPageTurnSeq = bookPageTurnSeq;
+      this.prevIntegrityStep = integrityStep;
+      this.prevCloudDensity = cloudDensity;
+      this.smoothedCloudRate = 0;
       if (this.worldBus) {
         this.worldBus.gain.setTargetAtTime(0.0, now, 0.02);
       }
       return;
     }
 
-    // Extract & sanitize telemetry parameters
-    const altKm = safeFinite(telemetry.altKm, 100);
+    // Extract & sanitize remaining telemetry parameters
     const speedKmS = Math.max(0, safeFinite(telemetry.speedKmS, 0));
-    const cloudDensity = clamp(safeFinite(telemetry.localCloudDensity, 0), 0, 1);
     const turbulence = clamp(safeFinite(telemetry.turbulence, 0), 0, 1);
     const rainRaw = clamp(safeFinite(telemetry.rainIntensity, 0), 0, 1);
     const stElmoRaw = clamp(safeFinite(telemetry.stElmoIntensity, 0), 0, 1);
+    const nearFlash = clamp(safeFinite(telemetry.nearFlashStrength, 0), 0, 1);
     const shieldLoad = Math.max(0, safeFinite(telemetry.pressure?.shieldLoad, 0));
     const warningLevel = clamp(safeFinite(telemetry.pressure?.warningLevel, 0), 0, 1);
-    const integrity = clamp(safeFinite(telemetry.pressure?.integrity, 1), 0, 1);
     const inCalmPocket = Boolean(telemetry.pressure?.inCalmAnomalyPocket);
     const calmScale = inCalmPocket ? 0.28 : 1.0;
 
@@ -834,18 +1132,19 @@ export class SoundEngine {
     const normSpeed = clamp(Math.log1p(speedKmS * 4.5) / Math.log1p(5.0), 0, 1.32);
 
     // -------------------------------------------------------------------------
-    // LAYER 1: Spherical Glass-Bubble Aerodynamic Wind Rush
+    // LAYER 1: Spherical Glass-Bubble Aerodynamic Wind & Supercritical Bathyscaphe Rush
     // -------------------------------------------------------------------------
     // Completely silent in outer space vacuum (altKm > 180 km).
     const atmoFactor = smoothstep(180.0, 88.0, altKm);
-    const superFluidShift = smoothstep(-140.0, -3500.0, altKm); // Gaseous storm -> dense supercritical H2 fluid
+    // Below -140 km: gaseous storm transitions smoothly into dense supercritical H2 fluid (<340 Hz conduction)
+    const superFluidShift = smoothstep(-140.0, -1800.0, altKm);
 
-    // High-altitude thin stratospheric whistle (peaks 175 -> 90 km, eases into dense depths)
+    // High-altitude thin stratospheric whistle (peaks 175 -> 90 km, vanishes in supercritical ocean)
     const stratoEntry = smoothstep(180.0, 128.0, altKm) * (1.0 - 0.62 * smoothstep(94.0, 34.0, altKm));
     const whistleEnv =
       atmoFactor *
       (stratoEntry * (0.45 + 0.55 * normSpeed) + (1.0 - stratoEntry) * 0.24 * normSpeed * (1.0 - cloudDensity * 0.55)) *
-      (1.0 - 0.85 * superFluidShift) *
+      (1.0 - 0.96 * superFluidShift) *
       calmScale;
 
     if (this.windWhistleGain && this.windWhistleL && this.windWhistleR) {
@@ -855,33 +1154,40 @@ export class SoundEngine {
       this.windWhistleR.frequency.setTargetAtTime(safeFreq(ctx, baseWhistleHz * 1.11), now, 0.25);
     }
 
-    // Mid-band turbulent cloud shear around curved dome
+    // Mid-band turbulent cloud shear -> muffled <310 Hz bathyscaphe fluid conduction below -140 km
     const stormBed = smoothstep(138.0, 74.0, altKm);
     const midEnv =
       atmoFactor *
-      (0.18 * stormBed + 0.42 * cloudDensity + 0.34 * turbulence + 0.32 * normSpeed * stormBed) *
-      (1.0 - 0.58 * superFluidShift) *
+      (0.18 * stormBed + 0.42 * cloudDensity + 0.34 * turbulence + 0.32 * normSpeed * stormBed + 0.18 * superFluidShift) *
+      (1.0 - 0.48 * superFluidShift) *
       calmScale;
 
     if (this.windMidGain && this.windMidBp && this.windMidLp) {
       this.windMidGain.gain.setTargetAtTime(safeGain(midEnv * 0.24, 0.36), now, 0.14);
-      const midCenterHz = lerp(230, 690, clamp(normSpeed * 0.62 + turbulence * 0.38, 0, 1)) * (1.0 - 0.42 * superFluidShift);
-      const midLpHz = lerp(1850, 520, superFluidShift) * lerp(0.82, 1.15, normSpeed);
+      const midCenterHz = lerp(
+        lerp(230, 690, clamp(normSpeed * 0.62 + turbulence * 0.38, 0, 1)),
+        lerp(135, 225, clamp(normSpeed * 0.65, 0, 1)),
+        superFluidShift
+      );
+      const midLpHz = lerp(1850 * lerp(0.82, 1.15, normSpeed), 305, superFluidShift);
       this.windMidBp.frequency.setTargetAtTime(safeFreq(ctx, midCenterHz), now, 0.18);
       this.windMidLp.frequency.setTargetAtTime(safeFreq(ctx, midLpHz), now, 0.22);
     }
 
-    // Deep curved-glass dome roar (thickens with clouds, turbulence, and supercritical fluid density)
+    // Deep curved-glass dome roar & supercritical ocean hull conduction
     const lowEnv =
       atmoFactor *
-      (0.22 * stormBed + 0.48 * cloudDensity + 0.38 * turbulence + 0.28 * normSpeed * stormBed + 0.26 * superFluidShift) *
+      (0.22 * stormBed + 0.48 * cloudDensity + 0.38 * turbulence + 0.28 * normSpeed * stormBed + 0.34 * superFluidShift) *
       calmScale;
 
     if (this.windLowGain && this.windLowLp) {
       this.windLowGain.gain.setTargetAtTime(safeGain(lowEnv * 0.34, 0.48), now, 0.14);
-      const lowCutoffHz =
-        lerp(105, 315, clamp(cloudDensity * 0.42 + turbulence * 0.38 + normSpeed * 0.28, 0, 1)) *
-        (1.0 - 0.36 * superFluidShift);
+      const lowCutoffHz = lerp(
+        lerp(105, 315, clamp(cloudDensity * 0.42 + turbulence * 0.38 + normSpeed * 0.28, 0, 1)),
+        lerp(88, 195, clamp(normSpeed * 0.65 + turbulence * 0.35, 0, 1)),
+        superFluidShift
+      );
+      this.windLowLp.Q.setTargetAtTime(lerp(1.45, 1.88, superFluidShift), now, 0.20);
       this.windLowLp.frequency.setTargetAtTime(safeFreq(ctx, lowCutoffHz), now, 0.18);
     }
 
@@ -974,6 +1280,15 @@ export class SoundEngine {
       this.warningPulseCooldown = Math.min(this.warningPulseCooldown, 0.45);
     }
 
+    // Integrity-synced crystalline armored-glass fracture-propagation cracks (every ~0.045 drop < 0.98)
+    if (!presetJumped && integrityStep < this.prevIntegrityStep) {
+      this.prevIntegrityStep = integrityStep;
+      this.spawnGlassFractureSnap(clamp(1.0 - integrity, 0.18, 1.0));
+    } else if (integrityStep > this.prevIntegrityStep + 1) {
+      // Hysteresis recovery if pilot ascends back out of crush depth
+      this.prevIntegrityStep = integrityStep - 1;
+    }
+
     // -------------------------------------------------------------------------
     // LAYER 4: Realistic Speed-of-Sound Delayed Thunder
     // -------------------------------------------------------------------------
@@ -993,40 +1308,62 @@ export class SoundEngine {
     }
 
     // -------------------------------------------------------------------------
-    // LAYER 5: Ammonia Rain & Ice Hail on Curved Glass
+    // LAYER 5: Altitude-Differentiated Ammonia Ice Hail (Layer 1) vs Deep Water Rain (Layer 3)
     // -------------------------------------------------------------------------
     const rain = rainRaw * smoothstep(118.0, 90.0, altKm) * (inCalmPocket ? 0.22 : 1.0);
+    // 1.0 in crystalline upper ammonia deck (>20 km) -> 0.0 in warm deep water storms (<-25 km)
+    const iceRegime = smoothstep(-25.0, 20.0, altKm);
+    const deepWaterRegime = 1.0 - iceRegime;
+
     if (this.rainHighGain && this.rainBodyGain && this.rainBp) {
       const speedBright = 0.72 + 0.42 * normSpeed;
-      this.rainHighGain.gain.setTargetAtTime(safeGain(rain * 0.14 * speedBright, 0.24), now, 0.14);
-      this.rainBodyGain.gain.setTargetAtTime(safeGain(rain * 0.085, 0.15), now, 0.16);
-      this.rainBp.frequency.setTargetAtTime(
-        safeFreq(ctx, lerp(1650, 2950, clamp(normSpeed * 0.7 + rain * 0.3, 0, 1))),
-        now,
-        0.18
+      const highScale = lerp(0.105, 0.145, iceRegime);
+      const bodyScale = lerp(0.075, 0.145, deepWaterRegime);
+      this.rainHighGain.gain.setTargetAtTime(safeGain(rain * highScale * speedBright, 0.24), now, 0.14);
+      this.rainBodyGain.gain.setTargetAtTime(safeGain(rain * bodyScale, 0.20), now, 0.16);
+      const baseRainHz = lerp(
+        lerp(980, 1780, clamp(normSpeed * 0.65 + rain * 0.35, 0, 1)),
+        lerp(1850, 3350, clamp(normSpeed * 0.7 + rain * 0.3, 0, 1)),
+        iceRegime
       );
+      this.rainBp.frequency.setTargetAtTime(safeFreq(ctx, baseRainHz), now, 0.18);
     }
 
     this.hailCooldown -= dt;
     if (rain > 0.06 && this.hailCooldown <= 0) {
-      this.spawnHailOrDrop(rain, normSpeed);
-      const rateScale = clamp(rain * (0.62 + 0.72 * normSpeed), 0.08, 1.4);
-      this.hailCooldown = randRange(0.075, 0.34) / rateScale;
+      this.spawnHailOrDrop(rain, normSpeed, altKm);
+      const torrentRate = 1.0 + 0.45 * deepWaterRegime;
+      const rateScale = clamp(rain * (0.62 + 0.72 * normSpeed) * torrentRate, 0.08, 1.85);
+      this.hailCooldown = randRange(0.068, 0.31) / rateScale;
     }
 
     // -------------------------------------------------------------------------
-    // LAYER 6: St. Elmo's Fire Electrostatic Crackle
+    // LAYER 6: St. Elmo's Fire & Post-Lightning Ozone Charge Buildup
     // -------------------------------------------------------------------------
-    const stElmo = stElmoRaw * smoothstep(130.0, 95.0, altKm);
+    if (nearFlash > 0.30) {
+      const surge = clamp((nearFlash - 0.25) * 1.35, 0, 1.0);
+      this.flashChargeBoost = Math.max(this.flashChargeBoost, surge);
+    } else {
+      this.flashChargeBoost *= Math.exp(-1.45 * dt);
+    }
+
+    const stElmoBase = stElmoRaw * smoothstep(130.0, 95.0, altKm);
+    const stElmo = clamp(stElmoBase + this.flashChargeBoost * 0.35 * atmoFactor, 0, 1.2);
     if (this.stElmoGain) {
       const coronaFlicker = 0.72 + 0.28 * Math.sin(t * 11.7) * Math.cos(t * 4.3);
-      this.stElmoGain.gain.setTargetAtTime(safeGain(stElmo * 0.036 * coronaFlicker, 0.06), now, 0.08);
+      const ozoneBoost = 1.0 + 0.45 * this.flashChargeBoost;
+      this.stElmoGain.gain.setTargetAtTime(
+        safeGain(stElmo * 0.036 * coronaFlicker * ozoneBoost, 0.068),
+        now,
+        0.08
+      );
     }
 
     this.staticCooldown -= dt;
     if (stElmo > 0.05 && this.staticCooldown <= 0) {
-      this.spawnStElmoMicroCluster(stElmo);
-      this.staticCooldown = randRange(0.09, 0.48) / clamp(stElmo * 1.15, 0.12, 1.3);
+      this.spawnStElmoMicroCluster(stElmo, this.flashChargeBoost);
+      const snapRate = clamp(stElmo * (1.15 + 1.85 * this.flashChargeBoost), 0.12, 2.8);
+      this.staticCooldown = randRange(0.085, 0.44) / snapRate;
     }
 
     // -------------------------------------------------------------------------
@@ -1162,6 +1499,125 @@ export class SoundEngine {
       this.spawnBookPageFlipBrush();
     } else {
       this.prevBookPageTurnSeq = bookPageTurnSeq;
+    }
+
+    // -------------------------------------------------------------------------
+    // LAYER 9 (M3+): Sealed Cabin Micro-Life & 6-DOF Attitude Gyro/Torque Whir
+    // -------------------------------------------------------------------------
+    if (this.cabinGain) {
+      const stormMask = clamp(atmoFactor * (cloudDensity * 0.6 + turbulence * 0.5), 0, 1);
+      const targetCabin = coreActive ? lerp(0.015, 0.009, stormMask) * corePower : 0.0;
+      this.cabinGain.gain.setTargetAtTime(safeGain(targetCabin, 0.022), now, coreActive ? 0.16 : 0.03);
+    }
+
+    const av = telemetry.angularVelLocal;
+    const wx = av ? clamp(safeFinite(av[0], 0), -8, 8) : 0;
+    const wy = av ? clamp(safeFinite(av[1], 0), -8, 8) : 0;
+    const wz = av ? clamp(safeFinite(av[2], 0), -8, 8) : 0;
+    const angSpeed = Math.hypot(wx, wy, wz);
+    this.smoothedAngSpeed = damp(this.smoothedAngSpeed, angSpeed, 14.0, dt);
+    const levelingBoost = telemetry.levelingHorizon ? 0.28 : 0.0;
+    const gyroEffort = coreActive
+      ? smoothstep(0.035, 2.15, this.smoothedAngSpeed + levelingBoost)
+      : 0.0;
+
+    if (this.gyroGain && this.gyroBp && this.gyroOsc && this.gyroOscSub && this.gyroPanner) {
+      const gyroHz = lerp(92.0, 168.0, clamp((this.smoothedAngSpeed + levelingBoost * 0.6) / 2.5, 0, 1));
+      const gyroPan = safePan(clamp((-wy * 0.45 + wz * 0.38) / 1.8, -0.45, 0.45));
+      this.gyroBp.frequency.setTargetAtTime(safeFreq(ctx, gyroHz), now, 0.065);
+      this.gyroOsc.frequency.setTargetAtTime(safeFreq(ctx, gyroHz), now, 0.065);
+      this.gyroOscSub.frequency.setTargetAtTime(safeFreq(ctx, gyroHz * 0.5), now, 0.065);
+      this.gyroPanner.pan.setTargetAtTime(gyroPan, now, 0.075);
+
+      const targetGyroGain = gyroEffort * 0.052 * corePower;
+      this.gyroGain.gain.setTargetAtTime(
+        safeGain(targetGyroGain, 0.055),
+        now,
+        gyroEffort > 0.02 ? 0.055 : 0.095
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // LAYER 10 (M3+): Stratospheric Entry Bow-Shock & Thermal Glass Micro-Ticks
+    // -------------------------------------------------------------------------
+    const bowAlt = smoothstep(185.0, 145.0, altKm) * smoothstep(78.0, 108.0, altKm);
+    const bowSpd = smoothstep(1.2, 6.2, speedKmS);
+    const bowEnv = bowAlt * bowSpd * calmScale;
+
+    if (this.bowGain && this.bowBp1 && this.bowBp2) {
+      const bowHz = lerp(1150, 3200, clamp((speedKmS - 1.2) / 7.5, 0, 1));
+      this.bowBp1.frequency.setTargetAtTime(safeFreq(ctx, bowHz), now, 0.14);
+      this.bowBp2.frequency.setTargetAtTime(safeFreq(ctx, bowHz * 1.41), now, 0.14);
+      this.bowGain.gain.setTargetAtTime(safeGain(bowEnv * 0.062, 0.065), now, 0.12);
+    }
+
+    this.thermalTickCooldown -= dt;
+    if (bowAlt > 0.12 && speedKmS > 0.85 && this.thermalTickCooldown <= 0) {
+      this.spawnThermalGlassTick(clamp(bowEnv + 0.25, 0.25, 1.0));
+      this.thermalTickCooldown = randRange(0.62, 2.35) / clamp(0.55 + bowEnv, 0.55, 1.55);
+    }
+
+    // -------------------------------------------------------------------------
+    // LAYER 11 (M3+): Cloud-Wall Shear Whoosh & 100 km Storm-Cyclone Vortex Roar
+    // -------------------------------------------------------------------------
+    const rawCloudRate = dt > 1e-4 && !presetJumped ? (cloudDensity - this.prevCloudDensity) / dt : 0;
+    this.prevCloudDensity = cloudDensity;
+    this.smoothedCloudRate = damp(this.smoothedCloudRate, clamp(rawCloudRate, -2.5, 2.5), 8.5, dt);
+
+    this.cloudWhooshCooldown = Math.max(0, this.cloudWhooshCooldown - dt);
+    if (
+      atmoFactor > 0.15 &&
+      this.smoothedCloudRate > 0.14 &&
+      speedKmS > 0.035 &&
+      this.cloudWhooshCooldown <= 0
+    ) {
+      const whooshStrength = clamp(this.smoothedCloudRate / 0.52, 0.35, 1.0) * calmScale;
+      if (whooshStrength > 0.12) {
+        this.spawnCloudWallWhoosh(whooshStrength, normSpeed);
+        this.cloudWhooshCooldown = 1.62;
+      }
+    }
+
+    // Nearest 3D storm-cyclone vortex proximity (< 175 km inside -160..+120 km storm ocean)
+    const pos = telemetry.pos;
+    let minVortexDist = 1e9;
+    let nearestVortex: Vec3 | null = null;
+    if (pos) {
+      for (let i = 0; i < VORTEX_CENTERS.length; i++) {
+        const vc = VORTEX_CENTERS[i];
+        const d = Math.hypot(vc[0] - pos[0], vc[1] - pos[1], vc[2] - pos[2]);
+        if (d < minVortexDist) {
+          minVortexDist = d;
+          nearestVortex = vc;
+        }
+      }
+    }
+    const vortexAltGate = smoothstep(125.0, 92.0, altKm) * smoothstep(-165.0, -115.0, altKm);
+    const vortexProx = smoothstep(175.0, 26.0, minVortexDist) * vortexAltGate * calmScale;
+
+    if (this.vortexGain && this.vortexBp && this.vortexPanner) {
+      let vortexDirPan = 0;
+      if (nearestVortex && pos && camRight && minVortexDist > 0.5) {
+        const dirToVortex = normalize3(sub3(nearestVortex, pos));
+        vortexDirPan = clamp(safeFinite(dot3(dirToVortex, camRight), 0) * 0.48, -0.52, 0.52);
+      }
+      const vortexCenterHz = lerp(48.0, 108.0, vortexProx);
+      this.vortexBp.frequency.setTargetAtTime(safeFreq(ctx, vortexCenterHz), now, 0.22);
+      this.vortexPanner.pan.setTargetAtTime(safePan(vortexDirPan), now, 0.25);
+      this.vortexGain.gain.setTargetAtTime(safeGain(vortexProx * 0.21, 0.25), now, 0.22);
+    }
+
+    // -------------------------------------------------------------------------
+    // LAYER 12 (M3+): Liquid Metallic Hydrogen Geomagnetic Dynamo Hum (< -12,000 km)
+    // -------------------------------------------------------------------------
+    const metallicFactor = smoothstep(-11500.0, -18500.0, altKm) * (inCalmPocket ? 0.04 : 1.0);
+    if (this.dynamoGain) {
+      const dynamoSwell = 0.78 + 0.22 * Math.sin(t * 0.41 + 1.9);
+      this.dynamoGain.gain.setTargetAtTime(
+        safeGain(metallicFactor * 0.045 * dynamoSwell, 0.048),
+        now,
+        0.28
+      );
     }
   }
 
@@ -1581,70 +2037,130 @@ export class SoundEngine {
     this.registerTransientVoice(nodes, sources, subOsc, thudDur + 0.12);
   }
 
-  // Ice hailstone crisp ping & heavy ammonia raindrop impact on curved glass
-  private spawnHailOrDrop(rain: number, normSpeed: number): void {
-    if (!this.ctx || !this.worldBus) return;
-    const ctx = this.ctx;
-    const t0 = ctx.currentTime + 0.005;
-    const isHail = Math.random() < 0.36;
-    const dur = isHail ? randRange(0.018, 0.048) : randRange(0.012, 0.026);
-
-    const osc = ctx.createOscillator();
-    osc.type = isHail ? 'sine' : 'triangle';
-    const startHz = isHail
-      ? randRange(1850, 3950) * (0.92 + 0.18 * normSpeed)
-      : randRange(720, 1550);
-    osc.frequency.setValueAtTime(safeFreq(ctx, startHz), t0);
-    osc.frequency.exponentialRampToValueAtTime(safeFreq(ctx, startHz * (isHail ? 0.91 : 0.72)), t0 + dur);
-
-    const env = ctx.createGain();
-    const peak = safeGain(
-      (isHail ? 0.032 : 0.022) * (0.45 + 0.55 * rain) * (0.75 + 0.35 * normSpeed) * randRange(0.55, 1.15),
-      0.085
-    );
-    env.gain.setValueAtTime(0.0001, t0);
-    env.gain.linearRampToValueAtTime(safeExpGain(peak), t0 + 0.002);
-    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-
-    const pan = ctx.createStereoPanner();
-    pan.pan.setValueAtTime(safePan(randRange(-0.92, 0.92)), t0);
-
-    const nodes: AudioNode[] = [osc, env, pan];
-    const sources: AudioScheduledSourceNode[] = [osc];
-
-    if (isHail) {
-      // Subtle hollow dome body knock beneath the crisp ice ping
-      const knock = ctx.createOscillator();
-      knock.type = 'sine';
-      knock.frequency.setValueAtTime(randRange(460, 740), t0);
-      knock.frequency.exponentialRampToValueAtTime(240, t0 + 0.022);
-      const knockGain = ctx.createGain();
-      knockGain.gain.setValueAtTime(safeExpGain(peak * 0.45), t0);
-      knockGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.024);
-      knock.connect(knockGain);
-      knockGain.connect(pan);
-      knock.start(t0);
-      knock.stop(t0 + 0.03);
-      nodes.push(knock, knockGain);
-      sources.push(knock);
-    }
-
-    osc.connect(env);
-    env.connect(pan);
-    pan.connect(this.worldBus);
-
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.02);
-
-    this.registerTransientVoice(nodes, sources, osc, dur + 0.04);
-  }
-
-  // Delicate stereo St. Elmo's fire electrostatic micro-snap cluster crawling on glass
-  private spawnStElmoMicroCluster(intensity: number): void {
+  // Altitude-differentiated Layer 1 crystalline ammonia ice-hail vs Layer 3 warm torrential water pelting
+  private spawnHailOrDrop(rain: number, normSpeed: number, altKm: number): void {
     if (!this.ctx || !this.worldBus || !this.buffers) return;
     const ctx = this.ctx;
     const t0 = ctx.currentTime + 0.005;
-    const snapCount = Math.random() < 0.45 ? 1 : Math.random() < 0.78 ? 2 : 3;
+    const iceRegime = smoothstep(-25.0, 20.0, altKm);
+    const hailProb = lerp(0.10, 0.64, iceRegime);
+    const isHail = Math.random() < hailProb;
+    const panVal = safePan(randRange(-0.92, 0.92));
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(panVal, t0);
+    pan.connect(this.worldBus);
+
+    const nodes: AudioNode[] = [pan];
+    const sources: AudioScheduledSourceNode[] = [];
+
+    if (isHail) {
+      // Layer 1 (-140C): Sharp crystalline dual-modal ammonia ice-hailstone glass ricochet (1550-4400 Hz)
+      const dur = randRange(0.020, 0.052);
+      const startHz = randRange(1550, 4350) * (0.90 + 0.18 * normSpeed);
+
+      const osc1 = ctx.createOscillator();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(safeFreq(ctx, startHz), t0);
+      osc1.frequency.exponentialRampToValueAtTime(safeFreq(ctx, startHz * 0.91), t0 + dur);
+
+      // Inharmonic crystalline quartz-ice chime overtone
+      const osc2 = ctx.createOscillator();
+      osc2.type = 'triangle';
+      const f2 = Math.min(9500, startHz * randRange(2.12, 2.38));
+      osc2.frequency.setValueAtTime(safeFreq(ctx, f2), t0);
+      osc2.frequency.exponentialRampToValueAtTime(safeFreq(ctx, f2 * 0.88), t0 + dur * 0.65);
+      const osc2Mix = ctx.createGain();
+      osc2Mix.gain.setValueAtTime(0.32, t0);
+
+      const env = ctx.createGain();
+      const peak = safeGain(
+        0.035 * (0.45 + 0.55 * rain) * (0.75 + 0.35 * normSpeed) * randRange(0.6, 1.15),
+        0.09
+      );
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(safeExpGain(peak), t0 + 0.0016);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      // Subtle hollow dome body knock beneath crisp ice ping
+      const knock = ctx.createOscillator();
+      knock.type = 'sine';
+      knock.frequency.setValueAtTime(randRange(480, 780), t0);
+      knock.frequency.exponentialRampToValueAtTime(245, t0 + 0.022);
+      const knockGain = ctx.createGain();
+      knockGain.gain.setValueAtTime(safeExpGain(peak * 0.42), t0);
+      knockGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.024);
+
+      osc1.connect(env);
+      osc2.connect(osc2Mix);
+      osc2Mix.connect(env);
+      env.connect(pan);
+      knock.connect(knockGain);
+      knockGain.connect(pan);
+
+      osc1.start(t0);
+      osc1.stop(t0 + dur + 0.02);
+      osc2.start(t0);
+      osc2.stop(t0 + dur + 0.015);
+      knock.start(t0);
+      knock.stop(t0 + 0.03);
+
+      nodes.push(osc1, osc2, osc2Mix, env, knock, knockGain);
+      sources.push(osc1, osc2, knock);
+      this.registerTransientVoice(nodes, sources, osc1, dur + 0.04);
+    } else {
+      // Layer 3 (warm deep H2O clouds): Heavier, denser liquid torrential pelting (460-1150 Hz wet thud)
+      const isHeavyWater = iceRegime < 0.45;
+      const dur = isHeavyWater ? randRange(0.020, 0.038) : randRange(0.013, 0.026);
+      const startHz = isHeavyWater ? randRange(460, 1150) : randRange(720, 1520);
+
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(safeFreq(ctx, startHz), t0);
+      osc.frequency.exponentialRampToValueAtTime(safeFreq(ctx, startHz * 0.64), t0 + dur);
+
+      const splashSrc = ctx.createBufferSource();
+      splashSrc.buffer = this.buffers.pink;
+      const splashBp = ctx.createBiquadFilter();
+      splashBp.type = 'bandpass';
+      splashBp.Q.setValueAtTime(1.5, t0);
+      splashBp.frequency.setValueAtTime(safeFreq(ctx, isHeavyWater ? randRange(820, 1480) : randRange(1250, 2100)), t0);
+      const splashMix = ctx.createGain();
+      splashMix.gain.setValueAtTime(isHeavyWater ? 0.58 : 0.36, t0);
+
+      const env = ctx.createGain();
+      const peak = safeGain(
+        (isHeavyWater ? 0.030 : 0.022) * (0.45 + 0.55 * rain) * (0.75 + 0.35 * normSpeed) * randRange(0.6, 1.15),
+        0.08
+      );
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(safeExpGain(peak), t0 + 0.0022);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      osc.connect(env);
+      splashSrc.connect(splashBp);
+      splashBp.connect(splashMix);
+      splashMix.connect(env);
+      env.connect(pan);
+
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+      splashSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.pink.duration - 0.5)));
+      splashSrc.stop(t0 + dur + 0.018);
+
+      nodes.push(osc, splashSrc, splashBp, splashMix, env);
+      sources.push(osc, splashSrc);
+      this.registerTransientVoice(nodes, sources, osc, dur + 0.04);
+    }
+  }
+
+  // Delicate stereo St. Elmo's fire electrostatic micro-snap cluster + post-flash ozone sizzle
+  private spawnStElmoMicroCluster(intensity: number, flashBoost = 0): void {
+    if (!this.ctx || !this.worldBus || !this.buffers) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.005;
+    const extraSnaps = flashBoost > 0.25 ? (Math.random() < flashBoost ? 2 : 1) : 0;
+    const snapCount = (Math.random() < 0.45 ? 1 : Math.random() < 0.78 ? 2 : 3) + extraSnaps;
     const basePan = randRange(-0.9, 0.9);
 
     const nodes: AudioNode[] = [];
@@ -1655,22 +2171,27 @@ export class SoundEngine {
 
     for (let i = 0; i < snapCount; i++) {
       const st = t0 + cursor;
-      const dur = randRange(0.004, 0.012);
+      const dur = randRange(0.004, 0.013);
 
       const src = ctx.createBufferSource();
       src.buffer = this.buffers.white;
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
-      hp.frequency.setValueAtTime(safeFreq(ctx, randRange(4100, 8200)), st);
+      // Post-lightning ozone charge shifts snaps slightly crisper & more incisive
+      const hpHz = lerp(randRange(4100, 8200), randRange(2900, 6800), clamp(flashBoost, 0, 1));
+      hp.frequency.setValueAtTime(safeFreq(ctx, hpHz), st);
 
       const gain = ctx.createGain();
-      const peak = safeGain((0.022 + 0.046 * intensity) * randRange(0.55, 1.15), 0.09);
+      const peak = safeGain(
+        (0.022 + 0.046 * intensity + 0.024 * flashBoost) * randRange(0.55, 1.15),
+        0.105
+      );
       gain.gain.setValueAtTime(0.0001, st);
       gain.gain.linearRampToValueAtTime(safeExpGain(peak), st + 0.0012);
       gain.gain.exponentialRampToValueAtTime(0.0001, st + dur);
 
       const pan = ctx.createStereoPanner();
-      pan.pan.setValueAtTime(safePan(basePan + randRange(-0.14, 0.14)), st);
+      pan.pan.setValueAtTime(safePan(basePan + randRange(-0.16, 0.16)), st);
 
       src.connect(hp);
       hp.connect(gain);
@@ -1684,7 +2205,7 @@ export class SoundEngine {
       sources.push(src);
       lastSrc = src;
       maxEnd = Math.max(maxEnd, cursor + dur + 0.03);
-      cursor += randRange(0.018, 0.068);
+      cursor += randRange(0.015, 0.058);
     }
 
     if (lastSrc) {
@@ -1998,6 +2519,205 @@ export class SoundEngine {
       pageSrc,
       dur + 0.03
     );
+  }
+
+  // Delicate quartz-glass thermal expansion micro-tick during upper stratospheric entry
+  private spawnThermalGlassTick(intensity: number): void {
+    if (!this.ctx || !this.worldBus) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.005;
+    const dur = randRange(0.014, 0.030);
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    const f0 = randRange(2950, 5350);
+    osc.frequency.setValueAtTime(safeFreq(ctx, f0), t0);
+    osc.frequency.exponentialRampToValueAtTime(safeFreq(ctx, f0 * 0.94), t0 + dur);
+
+    const rimOsc = ctx.createOscillator();
+    rimOsc.type = 'triangle';
+    rimOsc.frequency.setValueAtTime(safeFreq(ctx, randRange(860, 1280)), t0);
+    const rimMix = ctx.createGain();
+    rimMix.gain.setValueAtTime(0.28, t0);
+
+    const env = ctx.createGain();
+    const peak = safeGain((0.016 + 0.020 * intensity) * randRange(0.75, 1.15), 0.045);
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.linearRampToValueAtTime(safeExpGain(peak), t0 + 0.0014);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(safePan(side * randRange(0.52, 0.90)), t0);
+
+    osc.connect(env);
+    rimOsc.connect(rimMix);
+    rimMix.connect(env);
+    env.connect(pan);
+    pan.connect(this.worldBus);
+
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.015);
+    rimOsc.start(t0);
+    rimOsc.stop(t0 + dur + 0.015);
+
+    this.registerTransientVoice([osc, rimOsc, rimMix, env, pan], [osc, rimOsc], osc, dur + 0.03);
+  }
+
+  // Sweeping ~0.9s curved-glass pressure-wall shear whoosh (160 -> 580 -> 210 Hz) on plunging into dense cloud
+  private spawnCloudWallWhoosh(strength: number, normSpeed: number): void {
+    if (!this.ctx || !this.worldBus || !this.buffers) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.008;
+    const dur = randRange(0.84, 0.98);
+    const crestT = t0 + dur * 0.30;
+
+    const pinkSrc = ctx.createBufferSource();
+    pinkSrc.buffer = this.buffers.pink;
+    pinkSrc.loop = true;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.setValueAtTime(2.05, t0);
+    const peakHz = safeFreq(ctx, 580 * lerp(0.88, 1.18, clamp(normSpeed, 0, 1)));
+    bp.frequency.setValueAtTime(160, t0);
+    bp.frequency.exponentialRampToValueAtTime(peakHz, crestT);
+    bp.frequency.exponentialRampToValueAtTime(210, t0 + dur);
+
+    const subSrc = ctx.createBufferSource();
+    subSrc.buffer = this.buffers.brown;
+    subSrc.loop = true;
+    const subLp = ctx.createBiquadFilter();
+    subLp.type = 'lowpass';
+    subLp.Q.setValueAtTime(1.4, t0);
+    subLp.frequency.setValueAtTime(145, t0);
+    const subMix = ctx.createGain();
+    subMix.gain.setValueAtTime(0.55, t0);
+
+    const env = ctx.createGain();
+    const peak = safeGain((0.11 + 0.11 * strength) * lerp(0.75, 1.1, clamp(normSpeed, 0, 1)), 0.25);
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.linearRampToValueAtTime(safeExpGain(peak), crestT);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    const panStart = randRange(-0.58, 0.58);
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(safePan(panStart), t0);
+    pan.pan.linearRampToValueAtTime(safePan(-panStart * 0.65), t0 + dur);
+
+    const nodes: AudioNode[] = [pinkSrc, bp, subSrc, subLp, subMix, env, pan];
+    pinkSrc.connect(bp);
+    bp.connect(env);
+    subSrc.connect(subLp);
+    subLp.connect(subMix);
+    subMix.connect(env);
+    env.connect(pan);
+    pan.connect(this.worldBus);
+
+    if (this.reverbSend) {
+      const wet = ctx.createGain();
+      wet.gain.setValueAtTime(0.22, t0);
+      pan.connect(wet);
+      wet.connect(this.reverbSend);
+      nodes.push(wet);
+    }
+
+    pinkSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.pink.duration - 1.2)));
+    pinkSrc.stop(t0 + dur + 0.04);
+    subSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.brown.duration - 1.2)));
+    subSrc.stop(t0 + dur + 0.04);
+
+    this.registerTransientVoice(nodes, [pinkSrc, subSrc], pinkSrc, dur + 0.06);
+  }
+
+  // Sharp stereo crystalline armored-glass fracture-propagation crack synced with integrity drops
+  private spawnGlassFractureSnap(severity: number): void {
+    if (!this.ctx || !this.worldBus || !this.buffers) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.005;
+    const basePan = randRange(-0.85, 0.85);
+    const creepDir = basePan > 0 ? -1 : 1;
+
+    const nodes: AudioNode[] = [];
+    const sources: AudioScheduledSourceNode[] = [];
+
+    // 1. Rapid 3-impulse 1.8-6.5 kHz brittle quartz cleavage propagating inward from rim
+    let cursor = 0;
+    for (let i = 0; i < 3; i++) {
+      const st = t0 + cursor;
+      const dur = randRange(0.022, 0.046);
+      const fStart = randRange(1850, 6400);
+
+      const cleaveOsc = ctx.createOscillator();
+      cleaveOsc.type = i === 0 ? 'triangle' : 'sine';
+      cleaveOsc.frequency.setValueAtTime(safeFreq(ctx, fStart), st);
+      cleaveOsc.frequency.exponentialRampToValueAtTime(safeFreq(ctx, fStart * 0.78), st + dur);
+
+      const snapNoise = ctx.createBufferSource();
+      snapNoise.buffer = this.buffers.white;
+      const snapBp = ctx.createBiquadFilter();
+      snapBp.type = 'bandpass';
+      snapBp.Q.setValueAtTime(3.1, st);
+      snapBp.frequency.setValueAtTime(safeFreq(ctx, randRange(3100, 5900)), st);
+      const snapMix = ctx.createGain();
+      snapMix.gain.setValueAtTime(0.55, st);
+
+      const g = ctx.createGain();
+      const impWeight = i === 0 ? 1.0 : i === 1 ? 0.72 : 0.48;
+      const peak = safeGain((0.095 + 0.125 * severity) * impWeight, 0.25);
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.linearRampToValueAtTime(safeExpGain(peak), st + 0.0018);
+      g.gain.exponentialRampToValueAtTime(0.0001, st + dur);
+
+      const p = ctx.createStereoPanner();
+      p.pan.setValueAtTime(safePan(basePan + creepDir * i * 0.14), st);
+
+      cleaveOsc.connect(g);
+      snapNoise.connect(snapBp);
+      snapBp.connect(snapMix);
+      snapMix.connect(g);
+      g.connect(p);
+      p.connect(this.worldBus);
+
+      cleaveOsc.start(st);
+      cleaveOsc.stop(st + dur + 0.015);
+      snapNoise.start(st, randRange(0, Math.max(0.1, this.buffers.white.duration - 0.5)));
+      snapNoise.stop(st + 0.012);
+
+      nodes.push(cleaveOsc, snapNoise, snapBp, snapMix, g, p);
+      sources.push(cleaveOsc, snapNoise);
+      cursor += randRange(0.012, 0.026);
+    }
+
+    // 2. ~420 Hz thick spherical armored-glass shell ring
+    const ringDur = randRange(0.19, 0.26);
+    const ringOsc = ctx.createOscillator();
+    ringOsc.type = 'sine';
+    const ringHz = randRange(398, 448);
+    ringOsc.frequency.setValueAtTime(safeFreq(ctx, ringHz), t0);
+    ringOsc.frequency.exponentialRampToValueAtTime(safeFreq(ctx, ringHz * 0.96), t0 + ringDur);
+
+    const ringGain = ctx.createGain();
+    const ringPeak = safeGain(0.065 + 0.085 * severity, 0.16);
+    ringGain.gain.setValueAtTime(0.0001, t0);
+    ringGain.gain.linearRampToValueAtTime(safeExpGain(ringPeak), t0 + 0.005);
+    ringGain.gain.exponentialRampToValueAtTime(0.0001, t0 + ringDur);
+
+    const ringPan = ctx.createStereoPanner();
+    ringPan.pan.setValueAtTime(safePan(basePan * 0.65), t0);
+
+    ringOsc.connect(ringGain);
+    ringGain.connect(ringPan);
+    ringPan.connect(this.worldBus);
+
+    ringOsc.start(t0);
+    ringOsc.stop(t0 + ringDur + 0.025);
+
+    nodes.push(ringOsc, ringGain, ringPan);
+    sources.push(ringOsc);
+
+    // ringOsc (t0 + 0.215..0.285) strictly outlasts all 3 short cleave impulses (max t0 + ~0.115)
+    this.registerTransientVoice(nodes, sources, ringOsc, ringDur + 0.04);
   }
 
   dispose(): void {

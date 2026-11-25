@@ -182,8 +182,8 @@ interface ActiveThunderVoice {
   cleaned: boolean;
 }
 
-const MAX_PENDING_STRIKES = 10;
-const MAX_ACTIVE_VOICES = 8;
+const MAX_PENDING_STRIKES = 12;
+const MAX_ACTIVE_VOICES = 12;
 
 export class ThunderSynth {
   private readonly ctx: AudioContext;
@@ -228,7 +228,7 @@ export class ThunderSynth {
 
     // Realistic speed-of-sound propagation delay: flash first, thunder rolls in later.
     const delaySec = clamp(distKm * 0.065, 0.18, 6.2);
-    const leadSec = 0.035;
+    const leadSec = 0.055;
     const waitMs = Math.max(0, (delaySec - leadSec) * 1000);
 
     const clonedEvent: LightningAudioEvent = {
@@ -264,13 +264,18 @@ export class ThunderSynth {
     }
 
     const ctx = this.ctx;
-    const t0 = ctx.currentTime + Math.max(0.015, leadSec);
     const distKm = event.distKm;
     const intensity = event.intensity;
+    const isVeryClose = distKm < 32.0;
+    const veryCloseFrac = clamp(1.0 - distKm / 32.0, 0, 1);
     const isClose = distKm < 45.0;
     const closeFrac = clamp(1.0 - distKm / 45.0, 0, 1);
     const farFrac = clamp((distKm - 45.0) / 130.0, 0, 1);
     const deepBoost = event.isDeep ? 1.24 : 1.0;
+
+    // Schedule dry leader pre-snap ~36ms ahead of main detonation for very close strikes (<32 km)
+    const tLeader = ctx.currentTime + 0.015;
+    const t0 = isVeryClose ? tLeader + 0.036 : ctx.currentTime + Math.max(0.015, leadSec);
 
     // Distance attenuation curve tuned for monumental Jupiter-scale cloud chasms.
     const distAtten = clamp(1.0 / (1.0 + Math.pow(distKm / 56.0, 1.12)), 0.15, 1.0);
@@ -286,17 +291,23 @@ export class ThunderSynth {
     const sources: AudioScheduledSourceNode[] = [];
 
     const voiceGain = ctx.createGain();
-    voiceGain.gain.setValueAtTime(1.0, t0);
+    voiceGain.gain.setValueAtTime(1.0, tLeader);
     voiceGain.connect(this.destination);
     nodes.push(voiceGain);
+
+    // Separate body bus feeds both dry output and wet canyon reverb; dry leader pre-snap bypasses wet!
+    const bodyBus = ctx.createGain();
+    bodyBus.gain.setValueAtTime(1.0, tLeader);
+    bodyBus.connect(voiceGain);
+    nodes.push(bodyBus);
 
     // Wet canyon-chasm reverb send (distant strikes sit deeper in atmospheric reflection).
     let wetSend: GainNode | null = null;
     if (this.reverbSend) {
       wetSend = ctx.createGain();
-      const wetAmt = safeGain((0.26 + 0.42 * farFrac) * (event.isDeep ? 1.15 : 1.0), 0.85);
-      wetSend.gain.setValueAtTime(wetAmt, t0);
-      voiceGain.connect(wetSend);
+      const wetAmt = safeGain((0.26 + 0.44 * farFrac) * (event.isDeep ? 1.15 : 1.0), 0.85);
+      wetSend.gain.setValueAtTime(wetAmt, tLeader);
+      bodyBus.connect(wetSend);
       wetSend.connect(this.reverbSend);
       nodes.push(wetSend);
     }
@@ -310,6 +321,107 @@ export class ThunderSynth {
         longestSrc = src;
       }
     };
+
+    // -------------------------------------------------------------------------
+    // LAYER 0 (Very close strikes distKm < 32): Dry leader pre-snap (~36ms early)
+    // + Visceral glass-dome sub-bass pressure chest-thump (28-55 Hz) at t0!
+    // -------------------------------------------------------------------------
+    if (isVeryClose) {
+      // 0A. Crisp dry electrostatic stepped-leader snap right outside the glass dome
+      const leaderDur = 0.020;
+      const leaderSrc = ctx.createBufferSource();
+      leaderSrc.buffer = this.buffers.white;
+      const leaderHp = ctx.createBiquadFilter();
+      leaderHp.type = 'highpass';
+      leaderHp.frequency.setValueAtTime(2200, tLeader);
+      const leaderBp = ctx.createBiquadFilter();
+      leaderBp.type = 'bandpass';
+      leaderBp.Q.setValueAtTime(2.6, tLeader);
+      leaderBp.frequency.setValueAtTime(safeFreq(ctx, 4300 * rearDarken), tLeader);
+
+      const leaderSpark = ctx.createOscillator();
+      leaderSpark.type = 'triangle';
+      leaderSpark.frequency.setValueAtTime(safeFreq(ctx, 3200), tLeader);
+      leaderSpark.frequency.exponentialRampToValueAtTime(880, tLeader + 0.011);
+      const leaderSparkGain = ctx.createGain();
+      leaderSparkGain.gain.setValueAtTime(0.45, tLeader);
+
+      const leaderGain = ctx.createGain();
+      const leaderPeak = safeGain((0.12 + 0.24 * veryCloseFrac) * (0.6 + 0.4 * intensity), 0.38);
+      leaderGain.gain.setValueAtTime(0.0001, tLeader);
+      leaderGain.gain.linearRampToValueAtTime(safeExpGain(leaderPeak), tLeader + 0.0014);
+      leaderGain.gain.exponentialRampToValueAtTime(0.0001, tLeader + leaderDur);
+
+      const leaderPan = ctx.createStereoPanner();
+      leaderPan.pan.setValueAtTime(basePan, tLeader);
+
+      leaderSrc.connect(leaderHp);
+      leaderHp.connect(leaderBp);
+      leaderBp.connect(leaderGain);
+      leaderSpark.connect(leaderSparkGain);
+      leaderSparkGain.connect(leaderGain);
+      leaderGain.connect(leaderPan);
+      leaderPan.connect(voiceGain); // 100% dry exterior snap
+
+      leaderSrc.start(tLeader, randRange(0, Math.max(0.1, this.buffers.white.duration - 0.5)));
+      leaderSrc.stop(tLeader + leaderDur + 0.01);
+      leaderSpark.start(tLeader);
+      leaderSpark.stop(tLeader + 0.016);
+
+      nodes.push(
+        leaderSrc,
+        leaderHp,
+        leaderBp,
+        leaderSpark,
+        leaderSparkGain,
+        leaderGain,
+        leaderPan
+      );
+      trackSource(leaderSrc, tLeader + leaderDur + 0.01);
+      trackSource(leaderSpark, tLeader + 0.016);
+
+      // 0B. Visceral spherical glass-dome sub-bass pressure thump (28-55 Hz chest-hit)
+      const thumpDur = randRange(0.24, 0.34);
+      const domeOsc = ctx.createOscillator();
+      domeOsc.type = 'sine';
+      domeOsc.frequency.setValueAtTime(55.0, t0);
+      domeOsc.frequency.exponentialRampToValueAtTime(28.0, t0 + thumpDur);
+
+      const domeSubSrc = ctx.createBufferSource();
+      domeSubSrc.buffer = this.buffers.brown;
+      const domeSubLp = ctx.createBiquadFilter();
+      domeSubLp.type = 'lowpass';
+      domeSubLp.Q.setValueAtTime(2.6, t0);
+      domeSubLp.frequency.setValueAtTime(64.0, t0);
+      domeSubLp.frequency.exponentialRampToValueAtTime(32.0, t0 + thumpDur);
+      const domeSubMix = ctx.createGain();
+      domeSubMix.gain.setValueAtTime(0.55, t0);
+
+      const domeThumpGain = ctx.createGain();
+      const thumpPeak = safeGain(baseLevel * (0.34 + 0.46 * veryCloseFrac), 0.78);
+      domeThumpGain.gain.setValueAtTime(0.0001, t0);
+      domeThumpGain.gain.linearRampToValueAtTime(safeExpGain(thumpPeak), t0 + 0.008);
+      domeThumpGain.gain.exponentialRampToValueAtTime(0.0001, t0 + thumpDur);
+
+      const domePan = ctx.createStereoPanner();
+      domePan.pan.setValueAtTime(safePan(basePan * 0.38), t0);
+
+      domeOsc.connect(domeThumpGain);
+      domeSubSrc.connect(domeSubLp);
+      domeSubLp.connect(domeSubMix);
+      domeSubMix.connect(domeThumpGain);
+      domeThumpGain.connect(domePan);
+      domePan.connect(bodyBus);
+
+      domeOsc.start(t0);
+      domeOsc.stop(t0 + thumpDur + 0.03);
+      domeSubSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.brown.duration - 0.8)));
+      domeSubSrc.stop(t0 + thumpDur + 0.03);
+
+      nodes.push(domeOsc, domeSubSrc, domeSubLp, domeSubMix, domeThumpGain, domePan);
+      trackSource(domeOsc, t0 + thumpDur + 0.03);
+      trackSource(domeSubSrc, t0 + thumpDur + 0.03);
+    }
 
     // -------------------------------------------------------------------------
     // LAYER A (Close strikes distKm < 45): High-voltage tearing snap / leader crack
@@ -361,7 +473,7 @@ export class ThunderSynth {
       crackBp.connect(crackShaper);
       crackShaper.connect(crackGain);
       crackGain.connect(crackPan);
-      crackPan.connect(voiceGain);
+      crackPan.connect(bodyBus);
 
       const whiteOffset = randRange(0, Math.max(0.1, this.buffers.white.duration - 1.0));
       crackSrc.start(t0, whiteOffset);
@@ -393,7 +505,7 @@ export class ThunderSynth {
 
       boomOsc.connect(boomGain);
       boomGain.connect(boomPan);
-      boomPan.connect(voiceGain);
+      boomPan.connect(bodyBus);
 
       boomOsc.start(t0);
       boomOsc.stop(t0 + boomDur + 0.05);
@@ -419,7 +531,7 @@ export class ThunderSynth {
 
       subOsc.connect(subGain);
       subGain.connect(subPan);
-      subPan.connect(voiceGain);
+      subPan.connect(bodyBus);
 
       subOsc.start(t0);
       subOsc.stop(t0 + subDur + 0.05);
@@ -500,7 +612,7 @@ export class ThunderSynth {
       hp.connect(lp);
       lp.connect(gain);
       gain.connect(panner);
-      panner.connect(voiceGain);
+      panner.connect(bodyBus);
 
       const offset = randRange(0, Math.max(0.1, buf.duration - 1.0));
       src.start(wStart, offset);
@@ -511,6 +623,76 @@ export class ThunderSynth {
 
       // Irregular staggered echo spacing along the sprawling multi-kilometer bolt
       waveCursor += isClose ? randRange(0.28, 0.72) : randRange(0.45, 1.05);
+    }
+
+    // -------------------------------------------------------------------------
+    // LAYER D (Distant strikes distKm > 42): Staggered opposite-azimuth
+    // cloud-canyon reflection echoes rolling across 5-8 seconds!
+    // -------------------------------------------------------------------------
+    if (distKm > 42.0) {
+      const echoCount = intensity > 0.42 || event.isDeep ? 3 : 2;
+      let echoCursor = waveCursor + randRange(0.45, 0.85);
+
+      for (let e = 0; e < echoCount; e++) {
+        const eStart = t0 + echoCursor;
+        const eAttack = randRange(0.38 + e * 0.12, 0.68 + e * 0.16);
+        const eDecay =
+          randRange(1.75 + e * 0.25, 2.45 + e * 0.35) * (event.isDeep ? 1.15 : 1.0);
+        const eDur = eAttack + eDecay;
+
+        const echoSrc = ctx.createBufferSource();
+        echoSrc.buffer = this.buffers.brown;
+        echoSrc.loop = true;
+
+        const eHp = ctx.createBiquadFilter();
+        eHp.type = 'highpass';
+        eHp.frequency.setValueAtTime(event.isDeep ? 17 : 22, eStart);
+
+        const baseEchoHz =
+          168.0 * Math.pow(0.66, e) * clamp(1.0 - farFrac * 0.32, 0.55, 1.0) * (event.isDeep ? 0.82 : 1.0);
+        const eLp = ctx.createBiquadFilter();
+        eLp.type = 'lowpass';
+        eLp.Q.setValueAtTime(0.88, eStart);
+        eLp.frequency.setValueAtTime(safeFreq(ctx, baseEchoHz), eStart);
+        eLp.frequency.exponentialRampToValueAtTime(
+          safeFreq(ctx, Math.max(34, baseEchoHz * 0.42)),
+          eStart + eDur
+        );
+
+        const eGain = ctx.createGain();
+        const echoPeak = safeGain(baseLevel * 0.38 * Math.pow(0.62, e), 0.55);
+        eGain.gain.setValueAtTime(0.0001, eStart);
+        eGain.gain.linearRampToValueAtTime(safeExpGain(echoPeak), eStart + eAttack);
+        eGain.gain.exponentialRampToValueAtTime(0.0001, eStart + eDur);
+
+        // Reflect back and forth across opposite walls of the 60-115 km cloud chasm
+        const wallParity = e % 2 === 0 ? -1 : 1;
+        const rawEchoPan =
+          Math.abs(basePan) > 0.18
+            ? wallParity * basePan * randRange(0.58, 0.88) + randRange(-0.15, 0.15)
+            : wallParity * sweepDir * randRange(0.38, 0.74);
+        const ePanStart = safePan(rawEchoPan);
+        const ePanEnd = safePan(ePanStart * -0.32 + randRange(-0.14, 0.14));
+
+        const ePanner = ctx.createStereoPanner();
+        ePanner.pan.setValueAtTime(ePanStart, eStart);
+        ePanner.pan.linearRampToValueAtTime(ePanEnd, eStart + eDur);
+
+        echoSrc.connect(eHp);
+        eHp.connect(eLp);
+        eLp.connect(eGain);
+        eGain.connect(ePanner);
+        ePanner.connect(bodyBus);
+
+        const eOffset = randRange(0, Math.max(0.1, this.buffers.brown.duration - 1.0));
+        echoSrc.start(eStart, eOffset);
+        echoSrc.stop(eStart + eDur + 0.05);
+
+        nodes.push(echoSrc, eHp, eLp, eGain, ePanner);
+        trackSource(echoSrc, eStart + eDur + 0.05);
+
+        echoCursor += randRange(1.15, 1.75);
+      }
     }
 
     const voice: ActiveThunderVoice = {

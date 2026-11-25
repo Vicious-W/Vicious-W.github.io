@@ -140,6 +140,7 @@ in vec2 vLocal;
 out vec4 fragColor;
 
 uniform float uZoomAlpha; // 0.78 * mapZoom * power
+uniform float uInsetFade;
 uniform float uWarning;
 uniform float uCalmPocket;
 
@@ -156,21 +157,17 @@ void main() {
   col = mix(col, calmGlass, uCalmPocket * 0.45);
   col *= mix(1.08, 0.72, r * r);
 
-  // Subtle etched optical range circles & crosshair axis inside the glass disc.
-  float d1 = (r - 0.34) * 95.0;
-  float d2 = (r - 0.67) * 95.0;
-  float dE = (r - 0.975) * 110.0;
-  float dAx = vLocal.y * 260.0;
-  float dAy = vLocal.x * 260.0;
-  float ring1 = exp(-d1 * d1);
-  float ring2 = exp(-d2 * d2);
-  float ringEdge = exp(-dE * dE);
-  float axX = exp(-dAx * dAx) * step(0.18, r) * (1.0 - step(0.97, r));
-  float axY = exp(-dAy * dAy) * step(0.18, r) * (1.0 - step(0.97, r));
-  float etch = (ring1 + ring2) * 0.14 + (axX + axY) * 0.09 + ringEdge * 0.36;
-  col += vec3(0.032, 0.24, 0.105) * etch;
+  // Subtle deeper matte optical well under the lower-left 3D Global Planet Inset.
+  float rIns = length(vLocal - vec2(-0.4306, -0.4498));
+  float insWell = (1.0 - smoothstep(0.192, 0.212, rIns)) * uInsetFade;
+  col *= mix(1.0, 0.78, insWell);
 
-  float alpha = clamp(uZoomAlpha * edgeAA, 0.0, 0.92);
+  // Clean outer circular scope perimeter containment rim ONLY (zero flat 2D sonar circles or 2D crosshair!).
+  float dE = (r - 0.976) * 112.0;
+  float ringEdge = exp(-dE * dE);
+  col += vec3(0.032, 0.24, 0.105) * (ringEdge * 0.36);
+
+  float alpha = clamp((uZoomAlpha + 0.10 * insWell) * edgeAA, 0.0, 0.92);
   fragColor = vec4(col, alpha);
 }
 `;
@@ -232,7 +229,8 @@ uniform float uFloorY;
 
 void main() {
   float rFromHolo = length(vCraftPos - uHoloCenter);
-  float outerFade = 1.0 - smoothstep(uClipOuterR - 0.022, uClipOuterR, rFromHolo);
+  float fadeW = min(0.022, uClipOuterR * 0.16);
+  float outerFade = 1.0 - smoothstep(uClipOuterR - fadeW, uClipOuterR, rFromHolo);
   float floorFade = smoothstep(uFloorY, uFloorY + 0.018, vCraftPos.y);
 
   // Exact perspective cone clip so zoomed 3D geometry never spills past the circular scope bezel.
@@ -385,6 +383,9 @@ out vec4 fragColor;
 uniform vec3 uHoloCenter;
 uniform vec3 uScopeAxis;
 uniform float uScopeMaxTan;
+uniform vec3 uInsetAxis;
+uniform float uInsetMaxTan;
+uniform float uInsetOcc;
 uniform float uMapZoom;
 uniform float uTime;
 uniform float uPower;
@@ -396,10 +397,10 @@ void main() {
   float scan = 1.0;
 
   // Groups 0..6 (all planetary & dynamic 3D radar geometry) clip strictly to uClipOuterR & scope cone!
-  // Only Group 7 (outer scope bezel, compact emitter ring, right 7-layer depth column & left zoom bar) is unclipped.
+  // Only Group 7 (outer scope bezel, compact emitter ring, right 7-layer depth column, left zoom bar & global inset HUD) is unclipped.
   if (vGroup < 6.5) {
     float rFromHolo = length(vCraftPos - uHoloCenter);
-    float fadeW = mix(0.024, 0.014, uMapZoom);
+    float fadeW = min(mix(0.024, 0.014, uMapZoom), uClipOuterR * 0.15);
     float outerFade = 1.0 - smoothstep(uClipOuterR - fadeW, uClipOuterR, rFromHolo);
 
     // Floor clip applies to groups 0..5 when compact (and vanishes smoothly when zoomed).
@@ -412,6 +413,15 @@ void main() {
     float coneMask = 1.0 - smoothstep(0.96, 1.0, coneRatio);
 
     envMask = outerFade * floorFade * mix(1.0, coneMask, smoothstep(0.20, 0.65, uMapZoom));
+
+    // Gently clear main-view grid lines behind the lower-left 3D Global Planet Mini-Globe Inset.
+    if (uInsetOcc > 0.01 && vGroup < 5.5) {
+      float pIns = max(dot(vCraftPos, uInsetAxis), 1e-4);
+      float rIns = length(vCraftPos - uInsetAxis * pIns) / max(pIns * uInsetMaxTan, 1e-5);
+      float inHole = 1.0 - smoothstep(0.86, 1.02, rIns);
+      envMask *= mix(1.0, 0.12, uInsetOcc * inHole);
+    }
+
     if (envMask <= 0.002) discard;
 
     if (vGroup < 5.5) {
@@ -1364,10 +1374,185 @@ export class HoloGlobePass {
     }
   }
 
+  private buildGlobalPlanetInset(
+    telemetry: ShipTelemetry,
+    insetCenter: Vec3,
+    insetBezelR: number,
+    insetPlanetR: number,
+    insetFade: number,
+    warning: number,
+    calmPocket: number,
+    scopeRight: Vec3,
+    scopeUp: Vec3,
+    clipOuterR: number
+  ): void {
+    if (insetFade <= 0.01) return;
+
+    const icx = insetCenter[0];
+    const icy = insetCenter[1];
+    const icz = insetCenter[2];
+
+    // 1. Delicate crisp radar-green circular containment ring & 4 cardinal ticks (Group 7)
+    this.pushRing3D(icx, icy, icz, scopeRight, scopeUp, insetBezelR, 56, COL_PHOSPHOR_MID, 0.36 * insetFade, 7.0);
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * 0.5) * Math.PI;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const dx = scopeRight[0] * ca + scopeUp[0] * sa;
+      const dy = scopeRight[1] * ca + scopeUp[1] * sa;
+      const dz = scopeRight[2] * ca + scopeUp[2] * sa;
+      const r0 = insetBezelR - 0.0052;
+      const r1 = insetBezelR;
+      this.pushDynLine(
+        icx + dx * r0, icy + dy * r0, icz + dz * r0,
+        icx + dx * r1, icy + dy * r1, icz + dz * r1,
+        COL_PHOSPHOR_SUB[0], COL_PHOSPHOR_SUB[1], COL_PHOSPHOR_SUB[2],
+        0.52 * insetFade, 0.52 * insetFade, 7.0
+      );
+    }
+
+    // 2. Exact un-exaggerated 1:1 global craft position inside the 70,000 km sphere
+    const craftRelY = telemetry.pos[1] + PLANET_RADIUS_KM;
+    const craftDistKm = Math.hypot(telemetry.pos[0], craftRelY, telemetry.pos[2]);
+    if (craftDistKm <= 1.0) return;
+
+    const craftRatio = craftDistKm / PLANET_RADIUS_KM;
+    const maxMiniRatio = (insetBezelR * 0.90) / Math.max(insetPlanetR, 1e-5);
+    const clampedRatio = Math.min(craftRatio, maxMiniRatio);
+
+    const radDir: Vec3 = [0, 0, 0];
+    this.transformMapDir(
+      telemetry.pos[0] / craftDistKm,
+      craftRelY / craftDistKm,
+      telemetry.pos[2] / craftDistKm,
+      radDir
+    );
+    const radN = normalize3(radDir);
+
+    const craftMiniX = icx + radN[0] * (clampedRatio * insetPlanetR);
+    const craftMiniY = icy + radN[1] * (clampedRatio * insetPlanetR);
+    const craftMiniZ = icz + radN[2] * (clampedRatio * insetPlanetR);
+
+    const surfMiniX = icx + radN[0] * insetPlanetR;
+    const surfMiniY = icy + radN[1] * insetPlanetR;
+    const surfMiniZ = icz + radN[2] * insetPlanetR;
+
+    const warnActive = smoothstep(0.05, 0.22, warning);
+    const craftCol: Vec3 = calmPocket > 0.5 ? COL_CALM_POCKET : COL_PHOSPHOR_HI;
+
+    // Thin radial plumb-line from insetCenter -> craftMini -> surface 1.0 R
+    if (craftRatio < 0.999) {
+      const diveCol: Vec3 = calmPocket > 0.5
+        ? COL_CALM_POCKET
+        : [
+            lerp(COL_PHOSPHOR_HI[0], COL_CRIMSON_WARN[0], warnActive * warning),
+            lerp(COL_PHOSPHOR_HI[1], COL_CRIMSON_WARN[1], warnActive * warning),
+            lerp(COL_PHOSPHOR_HI[2], COL_CRIMSON_WARN[2], warnActive * warning),
+          ];
+      this.pushDynLine(
+        icx, icy, icz,
+        craftMiniX, craftMiniY, craftMiniZ,
+        COL_PHOSPHOR_MID[0], COL_PHOSPHOR_MID[1], COL_PHOSPHOR_MID[2],
+        0.22 * insetFade, 0.50 * insetFade, 7.0
+      );
+      this.pushDynLine(
+        surfMiniX, surfMiniY, surfMiniZ,
+        craftMiniX, craftMiniY, craftMiniZ,
+        diveCol[0], diveCol[1], diveCol[2],
+        0.55 * insetFade, 0.90 * insetFade, 7.0
+      );
+    } else {
+      this.pushDynLine(
+        icx, icy, icz,
+        surfMiniX, surfMiniY, surfMiniZ,
+        COL_PHOSPHOR_DIM[0], COL_PHOSPHOR_DIM[1], COL_PHOSPHOR_DIM[2],
+        0.22 * insetFade, 0.44 * insetFade, 7.0
+      );
+      this.pushDynLine(
+        surfMiniX, surfMiniY, surfMiniZ,
+        craftMiniX, craftMiniY, craftMiniZ,
+        COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2],
+        0.58 * insetFade, 0.85 * insetFade, 7.0
+      );
+    }
+
+    // Bright phosphor-green pinpoint at craftMini
+    this.pushPinpointOctahedron(craftMiniX, craftMiniY, craftMiniZ, 0.0016, craftCol, 0.96 * insetFade, 7.0);
+
+    // 3. Tiny crisp radar-green 3D square sector bracket around craftMini showing the magnified local view!
+    const refV: Vec3 = Math.abs(radN[0]) < 0.85 ? [1, 0, 0] : [0, 0, 1];
+    const tanA = normalize3(cross3(radN, refV));
+    const tanB = normalize3(cross3(radN, tanA));
+    const visibleRadiusKm = (clipOuterR * 1.08) / Math.max(this.kmToMeters, 1e-8);
+    const secHalf = clamp((visibleRadiusKm / PLANET_RADIUS_KM) * insetPlanetR, 0.0038, 0.0088);
+    const leg = secHalf * 0.58;
+    const brA = 0.78 * insetFade;
+
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        const cx = craftMiniX + tanA[0] * (sx * secHalf) + tanB[0] * (sy * secHalf);
+        const cy = craftMiniY + tanA[1] * (sx * secHalf) + tanB[1] * (sy * secHalf);
+        const cz = craftMiniZ + tanA[2] * (sx * secHalf) + tanB[2] * (sy * secHalf);
+
+        this.pushDynLine(
+          cx, cy, cz,
+          cx - tanA[0] * (sx * leg), cy - tanA[1] * (sx * leg), cz - tanA[2] * (sx * leg),
+          COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2], brA, brA * 0.75, 7.0
+        );
+        this.pushDynLine(
+          cx, cy, cz,
+          cx - tanB[0] * (sy * leg), cy - tanB[1] * (sy * leg), cz - tanB[2] * (sy * leg),
+          COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2], brA, brA * 0.75, 7.0
+        );
+      }
+    }
+
+    // 4. Pulsing global Signal Target pinpoint on the mini-planet
+    const sp = telemetry.signalTargetPos;
+    const sigRelY = sp[1] + PLANET_RADIUS_KM;
+    const sigDistKm = Math.hypot(sp[0], sigRelY, sp[2]);
+    if (sigDistKm > 1.0) {
+      const sigRatio = Math.min(sigDistKm / PLANET_RADIUS_KM, maxMiniRatio);
+      const sigRadDir: Vec3 = [0, 0, 0];
+      this.transformMapDir(sp[0] / sigDistKm, sigRelY / sigDistKm, sp[2] / sigDistKm, sigRadDir);
+      const sigRadN = normalize3(sigRadDir);
+
+      let sigMiniX = icx + sigRadN[0] * (sigRatio * insetPlanetR);
+      let sigMiniY = icy + sigRadN[1] * (sigRatio * insetPlanetR);
+      let sigMiniZ = icz + sigRadN[2] * (sigRatio * insetPlanetR);
+
+      // Keep delicate 3.4mm separation on mini-globe when nearby in the storm crust so both pinpoints read cleanly
+      const dMini = Math.hypot(sigMiniX - craftMiniX, sigMiniY - craftMiniY, sigMiniZ - craftMiniZ);
+      const minMiniSep = 0.0034 * smoothstep(3.0, 22.0, telemetry.signalDistanceKm);
+      if (dMini < minMiniSep) {
+        const sigDirMap: Vec3 = [0, 0, 0];
+        this.transformMapDir(telemetry.signalDirWorld[0], telemetry.signalDirWorld[1], telemetry.signalDirWorld[2], sigDirMap);
+        const sdn = normalize3(sigDirMap);
+        sigMiniX = craftMiniX + sdn[0] * minMiniSep;
+        sigMiniY = craftMiniY + sdn[1] * minMiniSep;
+        sigMiniZ = craftMiniZ + sdn[2] * minMiniSep;
+      }
+
+      const pulse = clamp(telemetry.signalPulse, 0, 1);
+      const dR = 0.0026 * (0.86 + 0.34 * pulse);
+      const pA = (0.48 + 0.46 * pulse) * insetFade;
+      const ux = scopeRight[0] * dR, uy = scopeRight[1] * dR, uz = scopeRight[2] * dR;
+      const vx = scopeUp[0] * dR, vy = scopeUp[1] * dR, vz = scopeUp[2] * dR;
+      this.pushDynLine(sigMiniX + ux, sigMiniY + uy, sigMiniZ + uz, sigMiniX + vx, sigMiniY + vy, sigMiniZ + vz, COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2], pA, pA, 7.0);
+      this.pushDynLine(sigMiniX + vx, sigMiniY + vy, sigMiniZ + vz, sigMiniX - ux, sigMiniY - uy, sigMiniZ - uz, COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2], pA, pA, 7.0);
+      this.pushDynLine(sigMiniX - ux, sigMiniY - uy, sigMiniZ - uz, sigMiniX - vx, sigMiniY - vy, sigMiniZ - vz, COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2], pA, pA, 7.0);
+      this.pushDynLine(sigMiniX - vx, sigMiniY - vy, sigMiniZ - vz, sigMiniX + ux, sigMiniY + uy, sigMiniZ + uz, COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2], pA, pA, 7.0);
+    }
+  }
+
   private buildDynamicGeometry(
     telemetry: ShipTelemetry,
     mapZoom: number,
     globalFade: number,
+    insetCenter: Vec3,
+    insetBezelR: number,
+    insetPlanetR: number,
+    insetFade: number,
     warning: number,
     calmPocket: number,
     scopeRight: Vec3,
@@ -1440,6 +1625,18 @@ export class HoloGlobePass {
       }
 
       this.buildScopeHudBars(telemetry, mapZoom, warning, calmPocket, scopeRight, scopeUp);
+      this.buildGlobalPlanetInset(
+        telemetry,
+        insetCenter,
+        insetBezelR,
+        insetPlanetR,
+        insetFade,
+        warning,
+        calmPocket,
+        scopeRight,
+        scopeUp,
+        clipOuterR
+      );
     }
 
     // Local 3D curved cloud-deck strata & rotating storm cyclones when zoomed into atmospheric sector
@@ -2127,10 +2324,31 @@ export class HoloGlobePass {
     const scopeMaxTan = (this.displayR * 0.988) / Math.max(toHoloLen, 1e-4);
     const floorY = lerp(this.holoCenter[1] - 0.118, -2.0, smoothstep(0.05, 0.35, mapZoom));
 
+    // Simultaneous 3D Global 70,000 km Planet Mini-Globe Inset in lower-left quadrant when zoomed into local sector.
+    const insetFade = smoothstep(0.20, 0.55, mapZoom) * smoothstep(1.85, 3.6, this.zoomMag);
+    const insetCenter: Vec3 = [
+      this.holoCenter[0] - scopeRight[0] * (this.displayR * 0.45) - scopeUp[0] * (this.displayR * 0.47),
+      this.holoCenter[1] - scopeRight[1] * (this.displayR * 0.45) - scopeUp[1] * (this.displayR * 0.47),
+      this.holoCenter[2] - scopeRight[2] * (this.displayR * 0.45) - scopeUp[2] * (this.displayR * 0.47),
+    ];
+    const insetBezelR = this.displayR * 0.215;
+    const insetPlanetR = insetBezelR * 0.56;
+    const insetLen = Math.hypot(insetCenter[0], insetCenter[1], insetCenter[2]);
+    const insetAxis: Vec3 = [
+      insetCenter[0] / Math.max(insetLen, 1e-4),
+      insetCenter[1] / Math.max(insetLen, 1e-4),
+      insetCenter[2] / Math.max(insetLen, 1e-4),
+    ];
+    const insetMaxTan = (insetBezelR * 1.02) / Math.max(insetLen, 1e-4);
+
     this.buildDynamicGeometry(
       telemetry,
       mapZoom,
       globalFade,
+      insetCenter,
+      insetBezelR,
+      insetPlanetR,
+      insetFade,
       warning,
       calmPocket,
       scopeRight,
@@ -2153,6 +2371,7 @@ export class HoloGlobePass {
       gl.uniform3fv(this.uBackdrop.loc('uScopeUp'), scopeUp);
       gl.uniform1f(this.uBackdrop.loc('uScopeRadius'), this.displayR * 1.045);
       gl.uniform1f(this.uBackdrop.loc('uZoomAlpha'), 0.78 * mapZoom * power);
+      gl.uniform1f(this.uBackdrop.loc('uInsetFade'), insetFade);
       gl.uniform1f(this.uBackdrop.loc('uWarning'), smoothstep(0.05, 0.22, warning) * warning);
       gl.uniform1f(this.uBackdrop.loc('uCalmPocket'), calmPocket);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -2160,18 +2379,13 @@ export class HoloGlobePass {
 
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
 
-    // --- Pass 1: Translucent Monochrome Radar-Green Spherical Shells ---
-    if (globalFade > 0.015) {
+    // --- Pass 1A & 1B: Translucent Monochrome Radar-Green Spherical Shells (Main + Global Inset) ---
+    if (globalFade > 0.015 || insetFade > 0.015) {
       gl.useProgram(this.shellProg);
       gl.bindVertexArray(this.shellVao);
       gl.uniformMatrix4fv(this.uShell.loc('uViewProj'), false, this.viewProjMat);
-      gl.uniform3fv(this.uShell.loc('uHoloCenter'), this.holoCenter);
       gl.uniform3fv(this.uShell.loc('uScopeAxis'), scopeAxis);
       gl.uniform1f(this.uShell.loc('uScopeMaxTan'), scopeMaxTan);
-      gl.uniform1f(this.uShell.loc('uMapZoom'), mapZoom);
-      gl.uniform1f(this.uShell.loc('uGlobalFade'), globalFade);
-      gl.uniform3fv(this.uShell.loc('uPlanetCenter'), this.planetCenterHolo);
-      gl.uniform1f(this.uShell.loc('uPlanetRadius'), this.planetRadiusM);
       gl.uniform3fv(this.uShell.loc('uAxisX'), axisX);
       gl.uniform3fv(this.uShell.loc('uAxisY'), axisY);
       gl.uniform3fv(this.uShell.loc('uAxisZ'), axisZ);
@@ -2180,21 +2394,37 @@ export class HoloGlobePass {
       gl.uniform1f(this.uShell.loc('uWarning'), warning);
       gl.uniform1f(this.uShell.loc('uCalmPocket'), calmPocket);
       gl.uniform1f(this.uShell.loc('uDepthFactor'), depthFactor);
-      gl.uniform1f(this.uShell.loc('uClipOuterR'), clipOuterR);
-      gl.uniform1f(this.uShell.loc('uFloorY'), floorY);
-      gl.drawArrays(gl.TRIANGLES, 0, this.shellVertCount);
+
+      if (globalFade > 0.015) {
+        gl.uniform3fv(this.uShell.loc('uHoloCenter'), this.holoCenter);
+        gl.uniform1f(this.uShell.loc('uMapZoom'), mapZoom);
+        gl.uniform1f(this.uShell.loc('uGlobalFade'), globalFade);
+        gl.uniform3fv(this.uShell.loc('uPlanetCenter'), this.planetCenterHolo);
+        gl.uniform1f(this.uShell.loc('uPlanetRadius'), this.planetRadiusM);
+        gl.uniform1f(this.uShell.loc('uClipOuterR'), clipOuterR);
+        gl.uniform1f(this.uShell.loc('uFloorY'), floorY);
+        gl.drawArrays(gl.TRIANGLES, 0, this.shellVertCount);
+      }
+
+      if (insetFade > 0.015) {
+        gl.uniform3fv(this.uShell.loc('uHoloCenter'), insetCenter);
+        gl.uniform1f(this.uShell.loc('uMapZoom'), 0.0);
+        gl.uniform1f(this.uShell.loc('uGlobalFade'), insetFade * 0.92);
+        gl.uniform3fv(this.uShell.loc('uPlanetCenter'), insetCenter);
+        gl.uniform1f(this.uShell.loc('uPlanetRadius'), insetPlanetR);
+        gl.uniform1f(this.uShell.loc('uClipOuterR'), insetBezelR * 1.02);
+        gl.uniform1f(this.uShell.loc('uFloorY'), -5.0);
+        gl.drawArrays(gl.TRIANGLES, 0, this.shellVertCount);
+      }
     }
 
-    // --- Pass 2: Static Graticule, Dashed Rings, Interior Shells & Spin-Axis Ruler ---
+    // --- Pass 2A & 2B: Static Graticule, Dashed Rings, Interior Shells & Spin-Axis Ruler ---
     gl.useProgram(this.lineProg);
     gl.uniformMatrix4fv(this.uLine.loc('uViewProj'), false, this.viewProjMat);
-    gl.uniform3fv(this.uLine.loc('uHoloCenter'), this.holoCenter);
     gl.uniform3fv(this.uLine.loc('uScopeAxis'), scopeAxis);
     gl.uniform1f(this.uLine.loc('uScopeMaxTan'), scopeMaxTan);
-    gl.uniform1f(this.uLine.loc('uMapZoom'), mapZoom);
-    gl.uniform1f(this.uLine.loc('uGlobalFade'), globalFade);
-    gl.uniform3fv(this.uLine.loc('uPlanetCenter'), this.planetCenterHolo);
-    gl.uniform1f(this.uLine.loc('uPlanetRadius'), this.planetRadiusM);
+    gl.uniform3fv(this.uLine.loc('uInsetAxis'), insetAxis);
+    gl.uniform1f(this.uLine.loc('uInsetMaxTan'), insetMaxTan);
     gl.uniform3fv(this.uLine.loc('uAxisX'), axisX);
     gl.uniform3fv(this.uLine.loc('uAxisY'), axisY);
     gl.uniform3fv(this.uLine.loc('uAxisZ'), axisZ);
@@ -2203,6 +2433,28 @@ export class HoloGlobePass {
     gl.uniform1f(this.uLine.loc('uWarning'), warning);
     gl.uniform1f(this.uLine.loc('uCalmPocket'), calmPocket);
     gl.uniform1f(this.uLine.loc('uDepthFactor'), depthFactor);
+
+    if (insetFade > 0.015) {
+      gl.uniform3fv(this.uLine.loc('uHoloCenter'), insetCenter);
+      gl.uniform1f(this.uLine.loc('uMapZoom'), 0.0);
+      gl.uniform1f(this.uLine.loc('uInsetOcc'), 0.0);
+      gl.uniform1f(this.uLine.loc('uGlobalFade'), insetFade * 0.92);
+      gl.uniform3fv(this.uLine.loc('uPlanetCenter'), insetCenter);
+      gl.uniform1f(this.uLine.loc('uPlanetRadius'), insetPlanetR);
+      gl.uniform1f(this.uLine.loc('uClipOuterR'), insetBezelR * 1.02);
+      gl.uniform1f(this.uLine.loc('uFloorY'), -5.0);
+      gl.uniform1f(this.uLine.loc('uUsePlanetModel'), 1.0);
+      gl.bindVertexArray(this.staticWireVao);
+      gl.drawArrays(gl.LINES, 0, this.staticWireVertCount);
+    }
+
+    // Restore main-scope clip & inset background-dimming uniforms for Pass 2A & Pass 3
+    gl.uniform3fv(this.uLine.loc('uHoloCenter'), this.holoCenter);
+    gl.uniform1f(this.uLine.loc('uMapZoom'), mapZoom);
+    gl.uniform1f(this.uLine.loc('uInsetOcc'), insetFade);
+    gl.uniform1f(this.uLine.loc('uGlobalFade'), globalFade);
+    gl.uniform3fv(this.uLine.loc('uPlanetCenter'), this.planetCenterHolo);
+    gl.uniform1f(this.uLine.loc('uPlanetRadius'), this.planetRadiusM);
     gl.uniform1f(this.uLine.loc('uClipOuterR'), clipOuterR);
     gl.uniform1f(this.uLine.loc('uFloorY'), floorY);
 

@@ -20,6 +20,8 @@ declare global {
       layer: string;
       autoNav: boolean;
       braking: boolean;
+      levelingHorizon: boolean;
+      horizonRollDeg: number;
       throttle: number;
       speedKmS: number;
       vel: Vec3;
@@ -41,6 +43,7 @@ declare global {
       triggerFlash: () => void;
       setLook: (yawDeg: number, pitchDeg: number) => void;
       rotateCraft: (yawDeg: number, pitchDeg: number, rollDeg?: number) => void;
+      levelHorizon: () => void;
       setThrottle: (v: number) => void;
       toggleLogbook: () => void;
       toggleMapZoom: () => void;
@@ -335,6 +338,8 @@ function bootstrap(): void {
     layer: getLayerName(flight.altKm),
     autoNav: flight.autoNav,
     braking: false,
+    levelingHorizon: false,
+    horizonRollDeg: 0,
     throttle: flight.throttle,
     speedKmS: 0,
     vel: [0, 0, 0] as Vec3,
@@ -368,6 +373,10 @@ function bootstrap(): void {
         (pitchDeg * Math.PI) / 180,
         (rollDeg * Math.PI) / 180
       );
+    },
+    levelHorizon: () => {
+      flight.autoNav = false;
+      flight.triggerHorizonLevel();
     },
     setThrottle: (v: number) => {
       flight.throttle = clamp(v, -0.25, 1.0);
@@ -472,6 +481,8 @@ function bootstrap(): void {
 
       throttle: flight.throttle,
       thrustInput: flight.thrustInput,
+      angularVelLocal: flight.angularVelLocal,
+      levelingHorizon: flight.levelingHorizon,
       braking: flight.braking,
       autoNav: flight.autoNav,
       localCloudDensity: flight.localCloudDensity,
@@ -513,6 +524,8 @@ function bootstrap(): void {
     state.layer = getLayerName(flight.altKm);
     state.autoNav = flight.autoNav;
     state.braking = flight.braking;
+    state.levelingHorizon = flight.levelingHorizon;
+    state.horizonRollDeg = Number(((flight.getHorizonRollErrorRad() * 180) / Math.PI).toFixed(1));
     state.throttle = Number(flight.throttle.toFixed(2));
     state.speedKmS = Number(flight.speedKmS.toFixed(3));
     state.vel = [
@@ -549,7 +562,7 @@ function bootstrap(): void {
         `FPS: ${state.fps} (${state.frameMs} ms)\n` +
         `RES: ${state.resolution}  CLOUD: ${state.cloudResolution}\n` +
         `ALT: ${state.altKm.toFixed(1)} km  [${state.layer}]\n` +
-        `NAV: ${state.autoNav ? 'AUTO (G)' : state.braking ? 'BRAKE (X)' : '6DOF (G)'}  SPD: ${spdStr}  THR: ${Math.round(flight.throttle * 100)}%  MAP: ${mapStr}\n` +
+        `NAV: ${state.autoNav ? 'AUTO (G)' : state.levelingHorizon ? 'LEVEL (F)' : state.braking ? 'BRAKE (X)' : '6DOF (G)'}  ROLL: ${state.horizonRollDeg.toFixed(0)}°  SPD: ${spdStr}  THR: ${Math.round(flight.throttle * 100)}%  MAP: ${mapStr}\n` +
         `PRES: ${formatPressure(pressure.pressureBar)}  SHIELD: ${Math.round(pressure.shieldLoad * 100)}%  INT: ${Math.round(pressure.integrity * 100)}%\n` +
         `RAIN: ${telemetry.rainIntensity.toFixed(2)}  STELMO: ${telemetry.stElmoIntensity.toFixed(2)}  AUDIO: ${soundEngine.isUnlocked() ? (soundEngine.isMuted() ? 'MUTE' : 'ON') : 'IDLE'}`;
     }

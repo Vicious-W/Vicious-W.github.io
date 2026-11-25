@@ -615,15 +615,15 @@ const LOGBOOK_CSS = `
 .nf-ctrl-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 10px;
+  gap: 4.5px;
+  margin-bottom: 8px;
 }
 .nf-ctrl-row {
   display: grid;
   grid-template-columns: 126px 1fr;
   gap: 8px;
   align-items: baseline;
-  padding-bottom: 5px;
+  padding-bottom: 4px;
   border-bottom: 1px dashed rgba(68, 60, 48, 0.22);
 }
 .nf-ctrl-row:last-child {
@@ -640,12 +640,12 @@ const LOGBOOK_CSS = `
   border-radius: 2px;
   background: rgba(255, 250, 238, 0.26);
   justify-self: start;
-  line-height: 1.45;
+  line-height: 1.42;
   white-space: nowrap;
 }
 .nf-ctrl-desc {
-  font-size: 11.4px;
-  line-height: 1.48;
+  font-size: 11.2px;
+  line-height: 1.45;
   color: #28231d;
 }
 .nf-ctrl-desc strong {
@@ -658,19 +658,19 @@ const LOGBOOK_CSS = `
 }
 
 .nf-ink-legend {
-  padding: 8px 10px;
+  padding: 6px 9px;
   border: 1px solid rgba(54, 46, 36, 0.24);
   background: rgba(176, 164, 142, 0.18);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 .nf-ink-legend-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: 10.8px;
+  line-height: 1.42;
   color: #3a342c;
 }
 .nf-ink-sym {
@@ -1630,7 +1630,7 @@ export class PersonalLogbook {
                       <!-- Callouts -->
                       <line x1="127" y1="73" x2="164" y2="48" stroke="#245a3d" stroke-width="0.85"/>
                       <text x="167" y="48" fill="#1f5337" font-size="10.2" font-weight="600" font-family="serif">3D 雷达绿立体星图</text>
-                      <text x="167" y="61" fill="#4a443b" font-size="8.7" font-family="serif">点击放大 · 拖拽旋转 · 滚轮缩放空域</text>
+                      <text x="167" y="61" fill="#4a443b" font-size="8.6" font-family="serif">点击放大 · 滚轮缩放 · 左下微缩定位球</text>
 
                       <line x1="119" y1="101" x2="164" y2="94" stroke="#4a443b" stroke-width="0.8"/>
                       <text x="167" y="94" fill="#1d1a16" font-size="10" font-family="serif">机械速度摇杆与底座</text>
@@ -1644,11 +1644,13 @@ export class PersonalLogbook {
                       <line x1="6" y1="164" x2="324" y2="164" stroke="#4a443b" stroke-opacity="0.32" stroke-width="0.8" stroke-dasharray="3 3"/>
 
                       <!-- Part B: Outer Wilds Newtonian Inertial Decoupling Diagram -->
-                      <text x="6" y="182" fill="#4a443b" font-size="9.5" font-family="monospace">FIG.2 — 惯性解耦原理 (朝向 ≠ 惯性速度)</text>
+                      <text x="6" y="182" fill="#4a443b" font-size="9.5" font-family="monospace">FIG.2 — 惯性解耦与地平翼标 (朝向 ≠ 惯性速度)</text>
 
-                      <!-- Craft circle at center-left -->
+                      <!-- Craft circle at center-left + subtle outer horizon bank wings -->
                       <circle cx="116" cy="256" r="19" stroke="#1d1a16" stroke-width="1.2"/>
                       <circle cx="116" cy="256" r="2.2" fill="#1d1a16"/>
+                      <line x1="87" y1="259" x2="95" y2="258" stroke="#245a3d" stroke-width="1.2"/>
+                      <line x1="137" y1="254" x2="145" y2="253" stroke="#245a3d" stroke-width="1.2"/>
 
                       <!-- Craft Heading vector (dashed graphite, angled up-right) -->
                       <line x1="129" y1="242" x2="184" y2="196" stroke="#1d1a16" stroke-width="1.2" stroke-dasharray="4 2.5"/>
@@ -1677,7 +1679,7 @@ export class PersonalLogbook {
 
                       <!-- Angle arc between heading and velocity -->
                       <path d="M148 232 A 44 44 0 0 1 157 264" stroke="#4a443b" stroke-width="0.9" stroke-dasharray="2 2"/>
-                      <text x="12" y="328" fill="#4a443b" font-size="9.2" font-family="serif">※ 右键拖拽自由环视舱内四周，与船体姿态及航向完全独立。</text>
+                      <text x="12" y="328" fill="#4a443b" font-size="9.1" font-family="serif">※ F 键一键对齐巨星地平线回平姿态，不改变船头指向与惯性航向。</text>
                     </svg>
                   </div>
                 </div>
@@ -1703,19 +1705,23 @@ export class PersonalLogbook {
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">WASD · 升降键</span>
-                      <span class="nf-ctrl-desc">六自由度引力推进（<strong>Space/Shift</strong> 升降，<strong>Q/E</strong> 滚转）</span>
+                      <span class="nf-ctrl-desc">六自由度引力推进（<strong>Space</strong> 上升 / <strong>Shift</strong> 下潜）</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">X 键</span>
-                      <span class="nf-ctrl-desc"><strong>惯性制动 / 匹配行星速度</strong>（平稳刹停至相对行星悬停）</span>
+                      <span class="nf-ctrl-key">Q/E · 中键 · F</span>
+                      <span class="nf-ctrl-desc">自由滚转调整舱体姿态；<strong>F 键一键对齐行星地平线</strong>（不改船头指向与速度）</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">G 键 · 实体推杆</span>
-                      <span class="nf-ctrl-desc">切换自动导航；滚轮、<strong>W/S</strong> 或<strong>鼠标直接拖拽右侧实体推杆</strong>调速</span>
+                      <span class="nf-ctrl-key">X · 右侧推杆</span>
+                      <span class="nf-ctrl-desc"><strong>X 惯性制动</strong>至相对行星悬停；<strong>鼠标拖拽右侧实体推杆</strong>或滚轮调速</span>
+                    </div>
+                    <div class="nf-ctrl-row">
+                      <span class="nf-ctrl-key">G 键</span>
+                      <span class="nf-ctrl-desc">切换自动导航（<strong>W/S</strong> 调速，手动操控即自然接管）</span>
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">点击 3D 星图</span>
-                      <span class="nf-ctrl-desc">放大并拖拽旋转；<strong>滚轮无级缩放</strong>（全局巨星 ↔ 局部云层与气旋）</span>
+                      <span class="nf-ctrl-desc">放大后拖拽旋转、滚轮缩放；云层内左下同步显示<strong>全局七万公里行星微缩定位球</strong></span>
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">Tab/L · M</span>
@@ -1726,11 +1732,11 @@ export class PersonalLogbook {
                   <div class="nf-ink-legend">
                     <div class="nf-ink-legend-row">
                       <span class="nf-ink-sym" style="color:#245a3d;">⊕ ⊗</span>
-                      <span>玻璃准星：以气态行星为参照系的顺行与逆行惯性矢量方向</span>
+                      <span>顺/逆行矢量准星；外缘地平线翼标 <strong>— —</strong> 指示相对巨星横滚角</span>
                     </div>
                     <div class="nf-ink-legend-row">
                       <span class="nf-ink-sym" style="color:#245a3d;">✦→</span>
-                      <span>雷达绿微小标点：自身在七万公里巨星中的实时位置与漂移箭头</span>
+                      <span>雷达绿微小标点：自身实时位置与速度箭头（含左下全局微缩球）</span>
                     </div>
                     <div class="nf-ink-legend-row">
                       <span class="nf-ink-sym" style="color:#883124;">◌ !</span>

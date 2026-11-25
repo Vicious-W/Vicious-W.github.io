@@ -95,10 +95,12 @@ export class FlightController {
   lookPitch = 0;
   private recenteringHead = false;
 
-  // Smooth rotational angular velocity (craft-local rad/s) for weighty aerospace steering feel
+  // Smooth rotational angular velocity (craft-local rad/s) for weighty aerospace steering feel & gyro audio
   private angVelYaw = 0;
   private angVelPitch = 0;
   private angVelRoll = 0;
+  angularVelLocal: Vec3 = [0, 0, 0];
+  levelingHorizon = false;
 
   throttle = 0.62;
   thrustInput: Vec3 = [0, 0, 0];
@@ -117,7 +119,7 @@ export class FlightController {
   speedKmS = 0;
 
   private keys = new Set<string>();
-  private dragMode: 'none' | 'steer' | 'freelook' | 'intercepted' = 'none';
+  private dragMode: 'none' | 'steer' | 'roll' | 'freelook' | 'intercepted' = 'none';
   private pointerMoved = 0;
   private lastMouseX = 0;
   private lastMouseY = 0;
@@ -195,6 +197,8 @@ export class FlightController {
     this.angVelYaw = 0;
     this.angVelPitch = 0;
     this.angVelRoll = 0;
+    this.angularVelLocal = [0, 0, 0];
+    this.levelingHorizon = false;
     this.thrustInput = [0, 0, 0];
     this.braking = false;
     this.brakeLatched = false;
@@ -246,6 +250,36 @@ export class FlightController {
     this.syncBasisFromQuat();
   }
 
+  // Trigger smooth one-key planetary horizon leveling (F key):
+  // Rolls the craft cleanly around its current craftForward axis until the console sits level
+  // with the planet's local horizontal plane — zero change to nose aim or inertial velocity!
+  triggerHorizonLevel(): void {
+    this.levelingHorizon = true;
+  }
+
+  // Exact planetary reference up vector (radial outward near/inside planet, blended smoothly toward
+  // world +Y ecliptic north in deep space so horizon leveling aligns cleanly with rings & equator).
+  getPlanetaryRefUp(): Vec3 {
+    const rawUp = normalize3([this.pos[0], this.pos[1] + PLANET_RADIUS_KM, this.pos[2]]);
+    const deepBlend = smoothstep(8000.0, 35000.0, this.altKm);
+    if (deepBlend <= 0.001) return rawUp;
+    return normalize3([
+      rawUp[0] * (1 - deepBlend),
+      rawUp[1] * (1 - deepBlend) + deepBlend,
+      rawUp[2] * (1 - deepBlend),
+    ]);
+  }
+
+  // Signed roll bank angle (radians) relative to the planet's local horizontal plane (0 = dead level).
+  getHorizonRollErrorRad(): number {
+    const refUp = this.getPlanetaryRefUp();
+    const cf = this.craftForward;
+    const projUp = sub3(refUp, scale3(cf, dot3(refUp, cf)));
+    if (len3(projUp) < 1e-3) return 0;
+    const desiredUp = normalize3(projUp);
+    return Math.atan2(dot3(desiredUp, this.craftRight), dot3(desiredUp, this.craftUp));
+  }
+
   private findNextRouteIndex(p: Vec3): number {
     const curAlt = getSphericalAltKm(p);
     for (let i = 1; i < AUTO_ROUTE.length; i++) {
@@ -285,7 +319,8 @@ export class FlightController {
 
     const onPointerDown = (e: PointerEvent) => {
       if (this.isInputSuppressed()) return;
-      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+      if (e.button === 1) e.preventDefault();
       this.pointerMoved = 0;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
@@ -296,7 +331,10 @@ export class FlightController {
         return;
       }
 
-      if (e.button === 2 || e.altKey) {
+      if (e.button === 1) {
+        this.dragMode = 'roll';
+        this.levelingHorizon = false;
+      } else if (e.button === 2 || e.altKey) {
         this.dragMode = 'freelook';
         this.recenteringHead = false;
       } else {
@@ -329,6 +367,14 @@ export class FlightController {
         this.rotateCraftLocal(yawStep, pitchStep, 0);
         this.angVelYaw = clamp(yawStep * 12.0, -1.8, 1.8);
         this.angVelPitch = clamp(pitchStep * 12.0, -1.8, 1.8);
+      } else if (this.dragMode === 'roll') {
+        if (this.pointerMoved > 3.0 && this.autoNav) {
+          this.autoNav = false;
+        }
+        this.levelingHorizon = false;
+        const rollStep = dx * 0.0048;
+        this.rotateCraftLocal(0, 0, rollStep);
+        this.angVelRoll = clamp(rollStep * 12.0, -2.4, 2.4);
       } else if (this.dragMode === 'freelook') {
         this.lookYawOffset = wrapAngle(this.lookYawOffset + dx * sensitivity);
         this.lookPitch = clamp(this.lookPitch - dy * sensitivity, -1.50, 1.50);
@@ -397,6 +443,8 @@ export class FlightController {
         }
       } else if (code === 'KeyR' && !e.repeat) {
         this.recenteringHead = true;
+      } else if (code === 'KeyF' && !e.repeat) {
+        this.levelingHorizon = true;
       } else if (code === 'KeyX' || code === 'Backspace') {
         if (this.autoNav) {
           this.throttle = 0;
@@ -416,6 +464,9 @@ export class FlightController {
       ) {
         this.autoNav = false;
         this.brakeLatched = false;
+        if (code === 'KeyQ' || code === 'KeyE') {
+          this.levelingHorizon = false;
+        }
       } else if (
         !this.autoNav &&
         (code === 'KeyW' || code === 'KeyS' || code === 'ArrowUp' || code === 'ArrowDown')
@@ -450,6 +501,8 @@ export class FlightController {
   private stepAutoNav(dt: number): void {
     this.altKm = getSphericalAltKm(this.pos);
     this.thrustInput = [0, 0, 0];
+    this.angularVelLocal = [0, 0, 0];
+    this.levelingHorizon = false;
     this.braking = this.throttle <= 0.01 && this.speedKmS > 0.005;
 
     let target: Vec3;
@@ -499,12 +552,30 @@ export class FlightController {
   private stepManualNewtonian(dt: number, gravityCorePower: number): void {
     this.altKm = getSphericalAltKm(this.pos);
 
-    // 1. Local 6-DOF Roll (Q / E) + silky damped rotational inertia from mouse steering
+    // 1. Local 6-DOF Roll (Q / E or Middle-Drag) + F One-Key Planetary Horizon Leveling
     let rollInput = 0;
     if (this.keys.has('KeyQ')) rollInput -= 1;
     if (this.keys.has('KeyE')) rollInput += 1;
 
-    this.angVelRoll = damp(this.angVelRoll, rollInput * 1.15, 7.5, dt);
+    if (rollInput !== 0 || this.dragMode === 'roll') {
+      this.levelingHorizon = false;
+    }
+
+    if (this.levelingHorizon) {
+      const rollErr = this.getHorizonRollErrorRad();
+      if (Math.abs(rollErr) < 0.004) {
+        this.rotateCraftLocal(0, 0, rollErr);
+        this.angVelRoll = 0;
+        this.levelingHorizon = false;
+      } else {
+        const rollStep = clamp(rollErr * (1 - Math.exp(-8.2 * dt)), -2.8 * dt, 2.8 * dt);
+        this.rotateCraftLocal(0, 0, rollStep);
+        this.angVelRoll = rollStep / Math.max(dt, 1e-4);
+      }
+    } else if (this.dragMode !== 'roll') {
+      this.angVelRoll = damp(this.angVelRoll, rollInput * 1.75, 8.5, dt);
+    }
+
     if (this.dragMode !== 'steer') {
       this.angVelYaw = damp(this.angVelYaw, 0, 14.0, dt);
       this.angVelPitch = damp(this.angVelPitch, 0, 14.0, dt);
@@ -512,7 +583,7 @@ export class FlightController {
 
     const residualYaw = this.dragMode === 'steer' ? 0 : this.angVelYaw * dt;
     const residualPitch = this.dragMode === 'steer' ? 0 : this.angVelPitch * dt;
-    const rollDelta = this.angVelRoll * dt;
+    const rollDelta = this.levelingHorizon || this.dragMode === 'roll' ? 0 : this.angVelRoll * dt;
     if (
       Math.abs(residualYaw) > 1e-6 ||
       Math.abs(residualPitch) > 1e-6 ||
@@ -520,6 +591,7 @@ export class FlightController {
     ) {
       this.rotateCraftLocal(residualYaw, residualPitch, rollDelta);
     }
+    this.angularVelLocal = [this.angVelPitch, this.angVelYaw, this.angVelRoll];
 
     // 2. 6-DOF Gravity Thrust in Craft Local Frame + Mouse-Dragged Physical Throttle Lever
     let thrFwd = 0;

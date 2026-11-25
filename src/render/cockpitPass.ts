@@ -6,7 +6,8 @@
 // planar chamfered facets, recessed bezels, crisp 1-2px P31 radar phosphor green, zero cartoon/plastic look).
 
 import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
-import { Vec3, clamp, dot3 } from '../core/math';
+import { Vec3, clamp, dot3, lerp, normalize3, smoothstep } from '../core/math';
+import { PLANET_RADIUS_KM } from '../world/atmosphereConfig';
 import { ShipTelemetry } from '../world/shipState';
 
 export interface CockpitRenderParams {
@@ -62,6 +63,8 @@ uniform vec3 uSignalLocal;     // Craft-local unit signal direction
 uniform float uSignalAzimuth;  // Craft-local signal azimuth (-PI..PI)
 uniform float uSignalElev;     // Craft-local signal elevation (-PI/2..PI/2)
 uniform float uSignalPulse;    // 0..1 rhythmic signal pulse
+uniform vec3 uPlanetUpLocal;   // Craft-local outward planetary radial up vector (blended in deep space)
+uniform float uLevelingHorizon; // 1.0 while F one-key planetary horizon leveling is active
 
 uniform float uShieldLoad;     // 0..1 nominal, 1.0..1.45 pressure warning, >=1.45 crush
 uniform float uWarningLevel;   // 0..1 pressure warning intensity
@@ -796,6 +799,30 @@ vec3 evalCollimatedHud(vec3 rd) {
     }
   }
 
+  // 1b. Whisper-thin Collimated Peripheral Artificial Horizon / Bank Indicator (planetary roll awareness!)
+  float horizValid = smoothstep(0.95, 0.72, abs(uPlanetUpLocal.z));
+  if (horizValid > 0.005 && cosFwd > 0.94) {
+    vec2 bf = rd.xy / max(cosFwd, 0.1);
+    vec2 up2 = normalize(uPlanetUpLocal.xy + vec2(0.0, 1e-5));
+    vec2 right2 = vec2(up2.y, -up2.x);
+    float hx = dot(bf, right2);
+    float hy = dot(bf, up2);
+    float ahx = abs(hx);
+
+    if (ahx > 0.063 && ahx < 0.130 && abs(hy) < 0.014) {
+      float wingBar = smoothstep(pxAng * 1.15, pxAng * 0.20, abs(hy)) *
+                      smoothstep(0.0675 - pxAng, 0.0685, ahx) *
+                      smoothstep(0.1255 + pxAng, 0.1245, ahx);
+      // Tiny 0.008 inward downward-pointing corner tips pointing toward planetary nadir (-up2)
+      float nadirTip = smoothstep(pxAng * 1.15, pxAng * 0.20, abs(ahx - 0.068)) *
+                       smoothstep(-0.0085 - pxAng, -0.0078, hy) *
+                       smoothstep(0.0006 + pxAng, -0.0002, hy);
+      float levelPulse = 0.82 + 0.18 * sin(uTime * 9.5);
+      float horizAlpha = mix(0.24, 0.58 * levelPulse, clamp(uLevelingHorizon, 0.0, 1.0)) * horizValid;
+      hud += COL_RADAR * clamp(wingBar + nadirTip, 0.0, 1.0) * horizAlpha;
+    }
+  }
+
   // 2. Prograde Velocity Marker (circle + 3 outer wing/fin ticks) at +uProgradeLocal
   if (uHasVelocity > 0.01) {
     float cosPro = dot(rd, uProgradeLocal);
@@ -1122,6 +1149,23 @@ export class CockpitPass {
     const signalAzimuth = Math.atan2(sigX, sigFwd);
     const signalElev = Math.asin(clamp(sigLen > 1e-6 ? sigY / sigLen : 0.0, -1.0, 1.0));
 
+    // Local outward planetary up vector (blended smoothly toward [0,1,0] above 8,000..35,000 km in deep space)
+    const rawUp = normalize3([tel.pos[0], tel.pos[1] + PLANET_RADIUS_KM, tel.pos[2]]);
+    const deepBlend = smoothstep(8000.0, 35000.0, tel.altKm);
+    const blendedUp: Vec3 = [
+      lerp(rawUp[0], 0.0, deepBlend),
+      lerp(rawUp[1], 1.0, deepBlend),
+      lerp(rawUp[2], 0.0, deepBlend),
+    ];
+    const bUpLen = Math.hypot(blendedUp[0], blendedUp[1], blendedUp[2]);
+    const refUp: Vec3 = bUpLen > 1e-5 ? [blendedUp[0] / bUpLen, blendedUp[1] / bUpLen, blendedUp[2] / bUpLen] : [0.0, 1.0, 0.0];
+    const puX = dot3(refUp, cRight);
+    const puY = dot3(refUp, cUp);
+    const puFwd = dot3(refUp, cFwd);
+    const puLen = Math.hypot(puX, puY, puFwd);
+    const planetUpLocal: Vec3 =
+      puLen > 1e-6 ? [puX / puLen, puY / puLen, -puFwd / puLen] : [0.0, 1.0, 0.0];
+
     const effectivePower = tel.pressure.imploded ? 0.0 : clamp(tel.gravityCorePower, 0.0, 1.0);
 
     gl.useProgram(this.program);
@@ -1153,6 +1197,8 @@ export class CockpitPass {
     gl.uniform1f(this.u.loc('uSignalAzimuth'), signalAzimuth);
     gl.uniform1f(this.u.loc('uSignalElev'), signalElev);
     gl.uniform1f(this.u.loc('uSignalPulse'), tel.signalPulse);
+    gl.uniform3fv(this.u.loc('uPlanetUpLocal'), planetUpLocal);
+    gl.uniform1f(this.u.loc('uLevelingHorizon'), tel.levelingHorizon ? 1.0 : 0.0);
 
     gl.uniform1f(this.u.loc('uShieldLoad'), tel.pressure.shieldLoad);
     gl.uniform1f(this.u.loc('uWarningLevel'), tel.pressure.warningLevel);
