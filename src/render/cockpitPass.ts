@@ -73,6 +73,10 @@ uniform float uCalmPocket;     // 0..1 anomalous calm pocket
 uniform float uMapZoom;        // 0 = compact console radar, 1 = expanded centered inspection
 uniform float uAltKm;
 
+uniform float uInstrumentDistortion; // 0..1 UAP / Abyssal proximity analog avionics & sensor-bus failure
+uniform float uBlackoutIntensity;    // 0..1 direct lightning-strike dead-cabin blackout
+uniform float uBeaconScanProgress;   // 0..1 passive Li Jun relay / Pod-02 capture lock progress
+
 const vec3 SPHERE_CENTER = vec3(${GLASS_SPHERE_CENTER[0].toFixed(3)}, ${GLASS_SPHERE_CENTER[1].toFixed(3)}, ${GLASS_SPHERE_CENTER[2].toFixed(3)});
 const float SPHERE_R = ${GLASS_SPHERE_RADIUS.toFixed(3)};
 
@@ -129,10 +133,23 @@ float sdOctagonY(vec3 p, float r, float h) {
   return min(max(oct, dy), 0.0) + length(max(vec2(oct, dy), 0.0));
 }
 
+float hash11(float p) {
+  p = fract(p * 0.1031);
+  p *= p + 33.33;
+  p *= p + p;
+  return fract(p);
+}
+
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
   return fract(p.x * p.y);
+}
+
+// Effective cabin avionics power: extinguishes cleanly on blackout and flickers back with uGravityCorePower
+float avionicsPower() {
+  return clamp(uGravityCorePower, 0.0, 1.0) *
+         (1.0 - smoothstep(0.02, 0.42, clamp(uBlackoutIntensity, 0.0, 1.0)));
 }
 
 float safeAtan(float y, float x) {
@@ -372,7 +389,8 @@ float calcAO(vec3 p, vec3 n) {
 
 // Restrained gravity core thermal state (subtle dark-amber deep in floor louvers; pulsing dark red on overload)
 void evalCoreState(out vec3 coreCol, out float corePulse) {
-  float pwr = clamp(uGravityCorePower, 0.0, 1.0);
+  float pwr = clamp(uGravityCorePower, 0.0, 1.0) *
+              (1.0 - smoothstep(0.02, 0.55, clamp(uBlackoutIntensity, 0.0, 1.0)));
   float warn = clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket);
   float rate = mix(0.95, 5.4, warn);
   float wave = 0.5 + 0.5 * sin(uTime * rate);
@@ -395,13 +413,33 @@ float segDist2D(vec2 p, vec2 a, vec2 b) {
 // Lower: Logarithmic Inertial Velocity scale + 3-axis Thrust micro-cross + Match-Velocity Brake indicator
 // ---------------------------------------------------------------------------
 vec3 evalLeftScreen(vec3 p, float tHit) {
-  float pwr = clamp(uGravityCorePower, 0.0, 1.0);
+  float pwr = avionicsPower();
   if (pwr < 0.01) return vec3(0.0);
 
   vec3 qw = toWingLocal(p, -1.0);
   // Screen local coords: u in [-1, 1] left-to-right, v in [-1, 1] bottom-to-top (-qw.z is up!)
-  vec2 uv = vec2(qw.x / 0.130, -(qw.z - 0.004) / 0.054);
-  if (abs(uv.x) > 1.02 || abs(uv.y) > 1.02) return vec3(0.0);
+  vec2 uvRaw = vec2(qw.x / 0.130, -(qw.z - 0.004) / 0.054);
+  if (abs(uvRaw.x) > 1.02 || abs(uvRaw.y) > 1.02) return vec3(0.0);
+
+  // Analog CRT horizontal sync slip & sensor-bus failure when approaching non-human UAPs / Origin
+  float dist = clamp(uInstrumentDistortion, 0.0, 1.0);
+  vec2 uv = uvRaw;
+  float busZero = 0.0;
+  float busJitA = 0.0;
+  float busJitB = 0.0;
+  float crtSag = 1.0;
+  if (dist > 0.02) {
+    float bandId = floor(uvRaw.y * 18.0 + uTime * 7.3);
+    float syncTrig = step(1.0 - dist * 0.44, hash11(bandId + floor(uTime * 15.0) * 19.7));
+    float hSlip = (hash11(bandId * 3.1 + floor(uTime * 23.0)) - 0.5) * 0.24 * dist * syncTrig;
+    uv.x += hSlip;
+
+    float busStep = floor(uTime * 11.0);
+    busZero = step(0.86 - dist * 0.48, hash11(busStep * 7.3 + 1.9)) * smoothstep(0.16, 0.55, dist);
+    busJitA = (hash11(busStep * 13.7 + 4.1) - 0.5) * 0.62 * dist * (1.0 - busZero);
+    busJitB = (hash11(busStep * 21.3 + 8.7) - 0.5) * 0.68 * dist * (1.0 - busZero);
+    crtSag = 1.0 - 0.52 * dist * step(0.80, hash11(floor(uTime * 19.0) + 2.3));
+  }
 
   // Convert physical pixel angular size into screen UV units (~1.2px sharp hairline AA!)
   float pxU = max(tHit * uTanHalfFov * 0.0014 / 0.130, 0.0062);
@@ -415,7 +453,7 @@ vec3 evalLeftScreen(vec3 p, float tHit) {
   vec3 em = vec3(0.0);
 
   // 1. Hairline tactical radar frame border & horizontal section divider
-  float borderD = abs(max(abs(uv.x) - 0.94, abs(uv.y) - 0.88));
+  float borderD = abs(max(abs(uvRaw.x) - 0.94, abs(uvRaw.y) - 0.88));
   float borderLine = smoothstep(pxV * 1.15, pxV * 0.25, borderD);
   float divLine = smoothstep(pxV * 1.1, pxV * 0.2, abs(uv.y - 0.04)) * step(abs(uv.x), 0.90);
   em += COL_RADAR_DIM * (borderLine * 0.55 + divLine * 0.35);
@@ -438,9 +476,9 @@ vec3 evalLeftScreen(vec3 p, float tHit) {
   vec3 tickCol = mix(COL_RADAR_DIM * 1.15, COL_CRIMSON * 0.55, step(11.0, tickIdx));
   em += tickCol * tickLine;
 
-  // Shield load precision hairline indicator + sharp vernier tick
+  // Shield load precision hairline indicator + sharp vernier tick (briefly zeroes or jitters under UAP distortion!)
   float effLoad = uShieldLoad * (1.0 - 0.82 * uCalmPocket);
-  float loadNorm = clamp(effLoad / 1.45, 0.0, 1.0);
+  float loadNorm = clamp((effLoad / 1.45 + busJitA) * (1.0 - busZero), 0.0, 1.0);
   float loadBar = smoothstep(pxV * 1.5, pxV * 0.35, abs(uv.y - 0.42)) *
                   step(0.0, scaleX) * smoothstep(loadNorm + 0.008, loadNorm - 0.004, scaleX) * inScale;
   // Crisp vertical pointer cursor right at current shield load
@@ -480,8 +518,9 @@ vec3 evalLeftScreen(vec3 p, float tHit) {
                 step(-0.44, uv.y) * step(uv.y, -0.34) * inSpd;
   em += COL_RADAR_DIM * sTick * 0.85;
 
-  // Logarithmic speed normalization: 0.001 km/s (1 m/s) -> 0.03, 0.4 km/s -> 0.45, 5000 km/s -> 0.95
-  float logSpd = clamp(log2(1.0 + max(uSpeedKmS, 0.0) * 60.0) / 18.0, 0.0, 1.0);
+  // Logarithmic speed normalization (briefly zeroes or jitters erratically under sensor-bus distortion!)
+  float rawLogSpd = clamp(log2(1.0 + max(uSpeedKmS, 0.0) * 60.0) / 18.0, 0.0, 1.0);
+  float logSpd = clamp((rawLogSpd + busJitB) * (1.0 - busZero), 0.0, 1.0);
   float spdBar = smoothstep(pxV * 1.4, pxV * 0.3, abs(uv.y + 0.50)) *
                  smoothstep(logSpd + 0.01, logSpd - 0.005, spdU) * inSpd;
   float spdPtrX = -0.84 + logSpd * 1.10;
@@ -512,6 +551,22 @@ vec3 evalLeftScreen(vec3 p, float tHit) {
   vec3 brkCol = mix(COL_RADAR_DIM * 0.35, COL_RADAR * 1.45 * brkPulse, uBraking);
   em += brkCol * clamp(brkBar + brkCap, 0.0, 1.0);
 
+  // Subtle rolling monochrome CRT interference & phosphor snow when UAP distortion is active
+  if (dist > 0.02 && abs(uvRaw.x) < 0.93 && abs(uvRaw.y) < 0.87) {
+    float hWave = 0.5 + 0.5 * sin(uvRaw.y * 7.5 + uTime * 12.4);
+    float humBar = hWave * hWave * hWave;
+    float snow = step(0.955 - dist * 0.12, hash21(floor(uvRaw * vec2(150.0, 64.0)) + vec2(floor(uTime * 27.0))));
+    em = em * crtSag + COL_RADAR_DIM * (humBar * 0.28 + snow * 0.95) * dist;
+  }
+
+  // Organic CRT vertical-deflection re-ignition flash during staggered blackout reboot
+  if (pwr < 0.85) {
+    float vSpan = mix(0.04, 1.0, smoothstep(0.04, 0.55, pwr));
+    float crtMask = smoothstep(vSpan + 0.06, vSpan - 0.02, abs(uvRaw.y));
+    float scanFlash = exp(-abs(uvRaw.y) * 26.0) * (1.0 - smoothstep(0.12, 0.52, pwr)) * 0.85;
+    em = em * crtMask + COL_RADAR * scanFlash * step(abs(uvRaw.x), 0.88);
+  }
+
   return em * pwr;
 }
 
@@ -521,12 +576,30 @@ vec3 evalLeftScreen(vec3 p, float tHit) {
 // Lower: Precision Drive / Throttle Reference Ruler + Recessed Auto-Nav LED
 // ---------------------------------------------------------------------------
 vec3 evalRightScreen(vec3 p, float tHit) {
-  float pwr = clamp(uGravityCorePower, 0.0, 1.0);
+  float pwr = avionicsPower();
   if (pwr < 0.01) return vec3(0.0);
 
   vec3 qw = toWingLocal(p, 1.0);
-  vec2 uv = vec2(qw.x / 0.130, -(qw.z - 0.004) / 0.054);
-  if (abs(uv.x) > 1.02 || abs(uv.y) > 1.02) return vec3(0.0);
+  vec2 uvRaw = vec2(qw.x / 0.130, -(qw.z - 0.004) / 0.054);
+  if (abs(uvRaw.x) > 1.02 || abs(uvRaw.y) > 1.02) return vec3(0.0);
+
+  float dist = clamp(uInstrumentDistortion, 0.0, 1.0);
+  vec2 uv = uvRaw;
+  float crtSag = 1.0;
+  float huntAz = 0.0;
+  float huntEl = 0.0;
+  float unlockDrop = 0.0;
+  if (dist > 0.02) {
+    float bandId = floor(uvRaw.y * 18.0 - uTime * 6.7 + 5.1);
+    float syncTrig = step(1.0 - dist * 0.44, hash11(bandId + floor(uTime * 14.0) * 23.1));
+    uv.x += (hash11(bandId * 4.7 + floor(uTime * 21.0)) - 0.5) * 0.24 * dist * syncTrig;
+
+    float huntStep = floor(uTime * 8.5);
+    huntAz = (hash11(huntStep * 9.1 + 3.7) * 2.0 - 1.0) * 0.82 * smoothstep(0.14, 0.72, dist);
+    huntEl = (hash11(huntStep * 15.3 + 7.1) * 2.0 - 1.0) * 0.24 * smoothstep(0.14, 0.72, dist);
+    unlockDrop = step(0.84 - dist * 0.45, hash11(floor(uTime * 12.0) * 11.3)) * smoothstep(0.22, 0.65, dist);
+    crtSag = 1.0 - 0.52 * dist * step(0.80, hash11(floor(uTime * 17.0) + 6.9));
+  }
 
   float pxU = max(tHit * uTanHalfFov * 0.0014 / 0.130, 0.0062);
   float pxV = max(tHit * uTanHalfFov * 0.0014 / 0.054, 0.014);
@@ -536,7 +609,7 @@ vec3 evalRightScreen(vec3 p, float tHit) {
   vec3 em = vec3(0.0);
 
   // 1. Hairline radar frame border & divider
-  float borderD = abs(max(abs(uv.x) - 0.94, abs(uv.y) - 0.88));
+  float borderD = abs(max(abs(uvRaw.x) - 0.94, abs(uvRaw.y) - 0.88));
   float borderLine = smoothstep(pxV * 1.15, pxV * 0.25, borderD);
   float divLine = smoothstep(pxV * 1.1, pxV * 0.2, abs(uv.y - 0.04)) * step(abs(uv.x), 0.90);
   em += COL_RADAR_DIM * (borderLine * 0.55 + divLine * 0.35);
@@ -550,21 +623,23 @@ vec3 evalRightScreen(vec3 p, float tHit) {
                   step(0.41, uv.y) * step(uv.y, 0.51) * step(abs(uv.x), 0.84);
   em += COL_RADAR_DIM * (azLine * 0.60 + centerMark * 0.50 + azTicks * 0.75);
 
-  // Pinpoint Signal Bearing Pip in (azimuth, elevation)
-  float sigU = clamp(uSignalAzimuth / 1.65, -1.0, 1.0) * 0.80;
-  float sigV = 0.46 + clamp(uSignalElev / 1.25, -1.0, 1.0) * 0.24;
+  // Pinpoint Signal Bearing Pip (hunts erratically / loses bearing when UAP distortion is active!)
+  float sigU = clamp(mix(clamp(uSignalAzimuth / 1.65, -1.0, 1.0) * 0.80, huntAz, smoothstep(0.18, 0.78, dist)), -0.82, 0.82);
+  float sigV = 0.46 + clamp(mix(clamp(uSignalElev / 1.25, -1.0, 1.0) * 0.24, huntEl, smoothstep(0.18, 0.78, dist)), -0.26, 0.26);
   vec2 qSig = q - vec2(sigU * 2.41, sigV);
   float rSig = length(qSig);
-  float isBehind = smoothstep(1.50, 1.72, abs(uSignalAzimuth));
-  float pulse = 0.65 + 0.75 * uSignalPulse;
+  float isBehind = max(smoothstep(1.50, 1.72, abs(uSignalAzimuth)), unlockDrop);
+  float pulse = (0.65 + 0.75 * uSignalPulse) * (1.0 - 0.62 * unlockDrop);
   float sigCore = mix(
     smoothstep(0.068, 0.020, rSig),
     smoothstep(px * 1.2, px * 0.2, abs(rSig - 0.068)),
     isBehind
   );
-  // Subtle receiver phase ring expanding softly with signalPulse
-  float phaseRingR = 0.08 + uSignalPulse * 0.14;
-  float phaseRing = smoothstep(px * 1.1, px * 0.2, abs(rSig - phaseRingR)) * (1.0 - uSignalPulse) * 0.55;
+  // Subtle receiver phase ring expanding softly with signalPulse (or tightening during beacon scan!)
+  float scan = clamp(uBeaconScanProgress, 0.0, 1.0);
+  float phaseRingR = mix(0.08 + uSignalPulse * 0.14, mix(0.18, 0.072, scan), step(0.02, scan));
+  float phaseRing = smoothstep(px * 1.1, px * 0.2, abs(rSig - phaseRingR)) *
+                    mix((1.0 - uSignalPulse) * 0.55, 0.85, step(0.02, scan));
   em += COL_RADAR * (sigCore * 1.35 + phaseRing) * pulse;
 
   // 3. LOWER PANEL (v in [-0.76..-0.12]): Drive Output Hairline Ruler + Tiny Recessed Auto-Nav LED
@@ -579,7 +654,7 @@ vec3 evalRightScreen(vec3 p, float tHit) {
                  step(-0.44, uv.y) * step(uv.y, -0.35) * inThr;
   em += COL_RADAR_DIM * (thrAxis * 0.65 + zeroTick * 1.15 + tTicks * 0.70);
 
-  float curT = clamp((uThrottle + 0.25) / 1.25, 0.0, 1.0);
+  float curT = clamp((uThrottle + 0.25) / 1.25, 0.0, 1.0) * (1.0 - unlockDrop * 0.85);
   float loT = min(zeroU, curT);
   float hiT = max(zeroU, curT);
   float thrBar = smoothstep(pxV * 1.4, pxV * 0.3, abs(uv.y + 0.50)) *
@@ -594,9 +669,25 @@ vec3 evalRightScreen(vec3 p, float tHit) {
   float rLed = length(qLed);
   float ledBezel = smoothstep(px * 1.2, px * 0.25, abs(rLed - 0.145));
   float ledCore = smoothstep(0.105, 0.035, rLed);
-  float navBreath = 0.86 + 0.14 * sin(uTime * 2.0);
+  float navBreath = (0.86 + 0.14 * sin(uTime * 2.0)) * (1.0 - unlockDrop);
   em += COL_RADAR_DIM * ledBezel * 0.65;
   em += mix(vec3(0.008, 0.014, 0.010), COL_RADAR * 1.45 * navBreath, uAutoNav) * ledCore;
+
+  // Rolling monochrome CRT interference & phosphor snow under UAP distortion
+  if (dist > 0.02 && abs(uvRaw.x) < 0.93 && abs(uvRaw.y) < 0.87) {
+    float hWave = 0.5 + 0.5 * sin(uvRaw.y * 7.5 - uTime * 11.8 + 2.1);
+    float humBar = hWave * hWave * hWave;
+    float snow = step(0.955 - dist * 0.12, hash21(floor(uvRaw * vec2(150.0, 64.0)) + vec2(floor(uTime * 29.0) + 17.0)));
+    em = em * crtSag + COL_RADAR_DIM * (humBar * 0.28 + snow * 0.95) * dist;
+  }
+
+  // Organic CRT vertical-deflection re-ignition flash during staggered blackout reboot
+  if (pwr < 0.85) {
+    float vSpan = mix(0.04, 1.0, smoothstep(0.04, 0.55, pwr));
+    float crtMask = smoothstep(vSpan + 0.06, vSpan - 0.02, abs(uvRaw.y));
+    float scanFlash = exp(-abs(uvRaw.y) * 26.0) * (1.0 - smoothstep(0.12, 0.52, pwr)) * 0.85;
+    em = em * crtMask + COL_RADAR * scanFlash * step(abs(uvRaw.x), 0.88);
+  }
 
   return em * pwr;
 }
@@ -671,7 +762,7 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
     // Whisper-dim dark emerald optical lens glint deep inside aperture when radar is powered
     float lensCenter = exp(-rEm * rEm * 1400.0) * 0.042;
     float subtleLensEdge = smoothstep(0.0035, 0.0008, abs(rEm - 0.046)) * 0.028;
-    emissive = COL_RADAR * (lensCenter + subtleLensEdge) * clamp(uGravityCorePower, 0.0, 1.0);
+    emissive = COL_RADAR * (lensCenter + subtleLensEdge) * avionicsPower();
   } else if (matId == MAT_SCREEN_L) {
     // Recessed matte low-glare instrument glass + razor-sharp radar-green left telemetry
     albedo = vec3(0.004, 0.007, 0.006);
@@ -707,7 +798,7 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
                  smoothstep(0.0022, 0.0008, abs(qGrip.z)) *
                  step(0.011, qGrip.y);
     vec3 slitCol = mix(COL_RADAR * 0.75, COL_CRIMSON * 0.9, clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket));
-    emissive = slitCol * slit * clamp(uGravityCorePower, 0.0, 1.0);
+    emissive = slitCol * slit * avionicsPower();
   }
 
   // Physically restrained specular parameters (matte bead-blasted metal, NEVER glossy plastic!)
@@ -739,7 +830,7 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
   vec3 hH = normalize(lHolo + v);
   float specH = pow(max(dot(n, hH), 0.0), specPow) * specScale;
   vec3 holoCol = mix(COL_RADAR, COL_CRIMSON, clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket) * 0.65);
-  vec3 holoRad = holoCol * (0.045 * clamp(uGravityCorePower, 0.0, 1.0) / dHolo2);
+  vec3 holoRad = holoCol * (0.045 * avionicsPower() / dHolo2);
   col += (albedo * ndlH + f0 * specH) * holoRad * (0.55 + 0.45 * ao);
 
   // 4. External Lightning Flash crisp directional relief across chamfered matte titanium edges!
@@ -752,13 +843,14 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
     col += (albedo * ndlF * 1.75 + f0 * specF) * uFlashColor * flashStrength * ao;
   }
 
-  // 5. Anti-collision crimson beacon faint upper edge kiss
-  if (uBeaconIntensity > 0.005) {
+  // 5. Anti-collision crimson beacon faint upper edge kiss (extinguished when craft power is dead)
+  float effBeacon = uBeaconIntensity * avionicsPower();
+  if (effBeacon > 0.005) {
     vec3 lBeac = normalize(vec3(0.0, 0.92, -0.38));
     float ndlB = max(dot(n, lBeac), 0.0);
     vec3 hB = normalize(lBeac + v);
     float specB = pow(max(dot(n, hB), 0.0), specPow) * specScale * 0.85;
-    col += (albedo * ndlB * 0.45 + f0 * specB) * COL_CRIMSON * (uBeaconIntensity * 0.18) * ao;
+    col += (albedo * ndlB * 0.45 + f0 * specB) * COL_CRIMSON * (effBeacon * 0.18) * ao;
   }
 
   // Crisp subtle edge rim separating dark matte hardware cleanly from obsidian night clouds
@@ -777,9 +869,26 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
 // - Faint Signal Bearing corner bracket at signalDirLocal
 // ---------------------------------------------------------------------------
 vec3 evalCollimatedHud(vec3 rd) {
-  float hudVis = smoothstep(0.20, 0.60, clamp(uGravityCorePower, 0.0, 1.0)) *
+  float pwr = avionicsPower();
+  float hudVis = smoothstep(0.18, 0.58, pwr) *
                  smoothstep(0.32, 0.05, clamp(uMapZoom, 0.0, 1.0));
   if (hudVis < 0.005) return vec3(0.0);
+
+  // Grounded optical-collimator jitter, intermittent lock dropout & fragmented hairline ticks under UAP distortion
+  float dist = clamp(uInstrumentDistortion, 0.0, 1.0);
+  vec2 hudJit = vec2(0.0);
+  float lockKeep = 1.0;
+  float fragKeep = 1.0;
+  if (dist > 0.03) {
+    float jStep = floor(uTime * 17.0);
+    hudJit = (vec2(hash11(jStep * 5.3 + 1.1), hash11(jStep * 9.7 + 4.3)) - 0.5) * 0.0046 * dist;
+    lockKeep = 1.0 - step(1.0 - dist * 0.56, hash11(floor(uTime * 13.0) * 7.1 + 2.9)) * smoothstep(0.30, 0.72, dist);
+    if (dist > 0.42) {
+      float fMask = step(0.42 * smoothstep(0.42, 0.88, dist), hash21(floor(rd.xy * 620.0) + floor(uTime * 16.0)));
+      fragKeep = mix(1.0, fMask, smoothstep(0.42, 0.76, dist));
+    }
+  }
+  if (lockKeep * fragKeep < 0.01) return vec3(0.0);
 
   // Angular pixel width (~1.05px @ 2560x1600, TanHalfFov=0.6745)
   float pxAng = uTanHalfFov * 0.00125;
@@ -788,7 +897,7 @@ vec3 evalCollimatedHud(vec3 rd) {
   // 1. Subtle Craft Nose Boresight at (0, 0, -1): four ultra-thin 4-5px ticks with empty center
   float cosFwd = -rd.z;
   if (cosFwd > 0.992) {
-    vec2 bf = rd.xy / max(cosFwd, 0.1);
+    vec2 bf = rd.xy / max(cosFwd, 0.1) + hudJit * 0.35;
     float rB = length(bf);
     if (rB < 0.022) {
       float hTick = smoothstep(pxAng * 1.1, pxAng * 0.2, abs(bf.y)) *
@@ -802,7 +911,7 @@ vec3 evalCollimatedHud(vec3 rd) {
   // 1b. Whisper-thin Collimated Peripheral Artificial Horizon / Bank Indicator (planetary roll awareness!)
   float horizValid = smoothstep(0.95, 0.72, abs(uPlanetUpLocal.z));
   if (horizValid > 0.005 && cosFwd > 0.94) {
-    vec2 bf = rd.xy / max(cosFwd, 0.1);
+    vec2 bf = rd.xy / max(cosFwd, 0.1) + hudJit;
     vec2 up2 = normalize(uPlanetUpLocal.xy + vec2(0.0, 1e-5));
     vec2 right2 = vec2(up2.y, -up2.x);
     float hx = dot(bf, right2);
@@ -818,7 +927,7 @@ vec3 evalCollimatedHud(vec3 rd) {
                        smoothstep(-0.0085 - pxAng, -0.0078, hy) *
                        smoothstep(0.0006 + pxAng, -0.0002, hy);
       float levelPulse = 0.82 + 0.18 * sin(uTime * 9.5);
-      float horizAlpha = mix(0.24, 0.58 * levelPulse, clamp(uLevelingHorizon, 0.0, 1.0)) * horizValid;
+      float horizAlpha = mix(0.24, 0.58 * levelPulse, clamp(uLevelingHorizon, 0.0, 1.0)) * horizValid * lockKeep;
       hud += COL_RADAR * clamp(wingBar + nadirTip, 0.0, 1.0) * horizAlpha;
     }
   }
@@ -826,35 +935,35 @@ vec3 evalCollimatedHud(vec3 rd) {
   // 2. Prograde Velocity Marker (circle + 3 outer wing/fin ticks) at +uProgradeLocal
   if (uHasVelocity > 0.01) {
     float cosPro = dot(rd, uProgradeLocal);
-    if (cosPro > 0.990) {
+    if (cosPro > 0.988) {
       vec3 upRef = (abs(uProgradeLocal.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
       vec3 pRight = normalize(cross(uProgradeLocal, upRef));
       vec3 pUp = cross(pRight, uProgradeLocal);
       vec3 dv = rd - uProgradeLocal * cosPro;
-      vec2 pv = vec2(dot(dv, pRight), dot(dv, pUp));
+      vec2 pv = vec2(dot(dv, pRight), dot(dv, pUp)) + hudJit;
       float rP = length(pv);
-      if (rP < 0.028) {
+      if (rP < 0.030) {
         float circ = smoothstep(pxAng * 1.2, pxAng * 0.22, abs(rP - 0.0105));
         float wings = smoothstep(pxAng * 1.15, pxAng * 0.2, abs(pv.y)) *
                       step(0.0105, abs(pv.x)) * step(abs(pv.x), 0.0185);
         float fin = smoothstep(pxAng * 1.15, pxAng * 0.2, abs(pv.x)) *
                     step(0.0105, pv.y) * step(pv.y, 0.0170);
         float brkBoost = 1.0 + uBraking * (0.35 + 0.25 * sin(uTime * 10.0));
-        hud += COL_RADAR * clamp(circ + wings + fin, 0.0, 1.0) * 0.62 * uHasVelocity * brkBoost;
+        hud += COL_RADAR * clamp(circ + wings + fin, 0.0, 1.0) * 0.62 * uHasVelocity * brkBoost * lockKeep;
       }
     }
 
     // 3. Retrograde Velocity Marker (circle + inner X ticks) at -uProgradeLocal
     vec3 retroDir = -uProgradeLocal;
     float cosRet = dot(rd, retroDir);
-    if (cosRet > 0.990) {
+    if (cosRet > 0.988) {
       vec3 upRef = (abs(retroDir.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
       vec3 rRight = normalize(cross(retroDir, upRef));
       vec3 rUp = cross(rRight, retroDir);
       vec3 dv = rd - retroDir * cosRet;
-      vec2 rv = vec2(dot(dv, rRight), dot(dv, rUp));
+      vec2 rv = vec2(dot(dv, rRight), dot(dv, rUp)) + hudJit;
       float rR = length(rv);
-      if (rR < 0.024) {
+      if (rR < 0.026) {
         float circ = smoothstep(pxAng * 1.2, pxAng * 0.22, abs(rR - 0.0100));
         // Diagonal inner X ticks
         float d1 = abs(rv.x - rv.y) * 0.70710678;
@@ -863,31 +972,50 @@ vec3 evalCollimatedHud(vec3 rd) {
                        step(0.0028, rR) * step(rR, 0.0095);
         float brkPulse = mix(0.48, 0.85 + 0.35 * sin(uTime * 11.5), uBraking);
         vec3 retCol = mix(COL_RADAR, COL_AMBER_DIM * 1.85, uBraking * 0.45);
-        hud += retCol * clamp(circ + xCross, 0.0, 1.0) * uHasVelocity * brkPulse;
+        hud += retCol * clamp(circ + xCross, 0.0, 1.0) * uHasVelocity * brkPulse * lockKeep;
       }
     }
   }
 
-  // 4. Faint Radar-Green Signal Bearing Corner Bracket at uSignalLocal
+  // 4. Faint Radar-Green Signal Bearing Corner Bracket + Passive Beacon Capture Lock Ring at uSignalLocal
   float cosSig = dot(rd, uSignalLocal);
-  if (cosSig > 0.985) {
+  if (cosSig > 0.978) {
     vec3 upRef = (abs(uSignalLocal.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 sRight = normalize(cross(uSignalLocal, upRef));
     vec3 sUp = cross(sRight, uSignalLocal);
     vec3 dv = rd - uSignalLocal * cosSig;
-    vec2 sv = abs(vec2(dot(dv, sRight), dot(dv, sUp)));
-    if (max(sv.x, sv.y) < 0.026) {
+    vec2 svSigned = vec2(dot(dv, sRight), dot(dv, sUp)) + hudJit * 1.3;
+    vec2 sv = abs(svSigned);
+    if (max(sv.x, sv.y) < 0.036) {
       float boxS = 0.0165;
       float cornerH = smoothstep(pxAng * 1.15, pxAng * 0.2, abs(sv.y - boxS)) *
                       step(boxS - 0.0055, sv.x) * step(sv.x, boxS + 0.0008);
       float cornerV = smoothstep(pxAng * 1.15, pxAng * 0.2, abs(sv.x - boxS)) *
                       step(boxS - 0.0055, sv.y) * step(sv.y, boxS + 0.0008);
-      float sigAlpha = 0.22 + 0.24 * uSignalPulse;
+      float sigAlpha = (0.22 + 0.24 * uSignalPulse) * lockKeep;
       hud += COL_RADAR * clamp(cornerH + cornerV, 0.0, 1.0) * sigAlpha;
+
+      // Whisper-thin radar-green contracting lock bracket ring while capturing Li Jun's Relay / Pod-02!
+      float scan = clamp(uBeaconScanProgress, 0.0, 1.0);
+      if (scan > 0.02) {
+        float rLock = mix(0.0285, 0.0108, smoothstep(0.0, 1.0, scan));
+        float dDiam = abs((sv.x + sv.y) * 0.70710678 - rLock * 0.78);
+        // Leave subtle gap near axes so it reads as 4 contracting precision diamond brackets
+        float diamGap = step(0.0022, min(sv.x, sv.y));
+        float lockDiam = smoothstep(pxAng * 1.15, pxAng * 0.2, dDiam) * diamGap * step(sv.x + sv.y, rLock * 1.18);
+
+        // Radial progress sweep arc tightening cleanly from 0 -> 100% capture (zero text!)
+        float rCirc = length(svSigned);
+        float ang01 = fract(safeAtan(svSigned.x, svSigned.y) / (2.0 * PI) + 1.0);
+        float progArc = smoothstep(pxAng * 1.1, pxAng * 0.2, abs(rCirc - (rLock + 0.0032))) *
+                        smoothstep(scan + 0.02, scan - 0.01, ang01);
+        float lockBoost = 0.42 + 0.36 * smoothstep(0.88, 1.0, scan);
+        hud += COL_RADAR * clamp(lockDiam + progArc * 0.85, 0.0, 1.0) * lockBoost;
+      }
     }
   }
 
-  return hud * hudVis;
+  return hud * hudVis * fragKeep;
 }
 
 // Physical 360-degree ultra-clean spherical glass envelope, subtle reflections, & collimated HUD
@@ -903,7 +1031,7 @@ vec4 shadeGlassEnvelope(vec3 rd) {
   float edgeCurv = pow(clamp(length(screenCentered * vec2(0.84, 0.94)), 0.0, 1.35), 3.0);
 
   vec3 rRef = reflect(rd, nIn);
-  float pwr = clamp(uGravityCorePower, 0.0, 1.0);
+  float pwr = avionicsPower();
   float warn = clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket);
 
   vec3 refl = vec3(0.0);
@@ -933,10 +1061,11 @@ vec4 shadeGlassEnvelope(vec3 rd) {
     }
   }
 
-  // 3. Periodic crimson anti-collision strobe beacon rim kiss
-  if (uBeaconIntensity > 0.005) {
+  // 3. Periodic crimson anti-collision strobe beacon rim kiss (extinguished during blackout)
+  float effBeacon = uBeaconIntensity * pwr;
+  if (effBeacon > 0.005) {
     float upperKiss = smoothstep(-0.20, 0.80, sDir.y) * 0.55 + edgeCurv * 0.40;
-    refl += COL_CRIMSON * (uBeaconIntensity * upperKiss * 0.055);
+    refl += COL_CRIMSON * (effBeacon * upperKiss * 0.055);
   }
 
   // 4. External electric lightning catching subtle curved optical glass surface
@@ -1206,6 +1335,10 @@ export class CockpitPass {
     gl.uniform1f(this.u.loc('uCalmPocket'), tel.pressure.inCalmAnomalyPocket ? 1.0 : 0.0);
     gl.uniform1f(this.u.loc('uMapZoom'), clamp(tel.mapZoom, 0.0, 1.0));
     gl.uniform1f(this.u.loc('uAltKm'), tel.altKm);
+
+    gl.uniform1f(this.u.loc('uInstrumentDistortion'), clamp(tel.instrumentDistortion, 0.0, 1.0));
+    gl.uniform1f(this.u.loc('uBlackoutIntensity'), clamp(tel.blackoutIntensity, 0.0, 1.0));
+    gl.uniform1f(this.u.loc('uBeaconScanProgress'), clamp(tel.beaconScanProgress, 0.0, 1.0));
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

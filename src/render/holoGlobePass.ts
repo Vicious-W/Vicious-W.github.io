@@ -57,6 +57,12 @@ const COL_PHOSPHOR_SUB: Vec3 = [0.10, 0.64, 0.285];
 const COL_PHOSPHOR_HI: Vec3 = [0.24, 1.05, 0.46];
 const COL_CRIMSON_WARN: Vec3 = [1.35, 0.045, 0.025];
 const COL_CALM_POCKET: Vec3 = [0.22, 0.72, 0.80];
+const COL_HUMAN_AMBER: Vec3 = [0.52, 0.22, 0.04];
+
+function hash11(p: number): number {
+  const x = Math.sin(p * 127.1 + 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
 
 // Key Jovian atmospheric strata altitudes (km) for local 3D sector visualization.
 const CLOUD_DECK_STRATA: readonly { altKm: number; major: boolean }[] = [
@@ -123,11 +129,13 @@ uniform vec3 uScopeCenter;
 uniform vec3 uScopeRight;
 uniform vec3 uScopeUp;
 uniform float uScopeRadius;
+uniform float uCrtCollapse;
 
 out vec2 vLocal;
 
 void main() {
-  vec3 craftPos = uScopeCenter + (uScopeRight * aCorner.x + uScopeUp * aCorner.y) * uScopeRadius;
+  float yCollapsed = aCorner.y * (1.0 - 0.90 * uCrtCollapse);
+  vec3 craftPos = uScopeCenter + (uScopeRight * aCorner.x + uScopeUp * yCollapsed) * uScopeRadius;
   vLocal = aCorner;
   gl_Position = uViewProj * vec4(craftPos, 1.0);
 }
@@ -183,6 +191,9 @@ layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec3 aParams; // x = shellId (0 outer, 1 metallic, 2 core), y = sin(lat), z = az
 
 uniform mat4 uViewProj;
+uniform vec3 uHoloCenter;
+uniform vec3 uScopeUp;
+uniform float uCrtCollapse;
 uniform vec3 uPlanetCenter;
 uniform float uPlanetRadius;
 uniform vec3 uAxisX;
@@ -196,6 +207,10 @@ out vec3 vParams;
 void main() {
   vec3 rotated = uAxisX * aPos.x + uAxisY * aPos.y + uAxisZ * aPos.z;
   vec3 craftPos = uPlanetCenter + rotated * uPlanetRadius;
+  if (uCrtCollapse > 0.001) {
+    float vOff = dot(craftPos - uHoloCenter, uScopeUp);
+    craftPos -= uScopeUp * (vOff * 0.90 * uCrtCollapse);
+  }
   vec3 craftNorm = normalize(uAxisX * aNormal.x + uAxisY * aNormal.y + uAxisZ * aNormal.z);
 
   vCraftPos = craftPos;
@@ -306,6 +321,9 @@ layout(location = 3) in float aGroup;
 
 uniform mat4 uViewProj;
 uniform float uUsePlanetModel;
+uniform vec3 uHoloCenter;
+uniform vec3 uScopeUp;
+uniform float uCrtCollapse;
 uniform vec3 uPlanetCenter;
 uniform float uPlanetRadius;
 uniform vec3 uAxisX;
@@ -362,6 +380,11 @@ void main() {
     }
   }
 
+  if (uCrtCollapse > 0.001) {
+    float vOff = dot(craftPos - uHoloCenter, uScopeUp);
+    craftPos -= uScopeUp * (vOff * 0.90 * uCrtCollapse);
+  }
+
   vCraftPos = craftPos;
   vColor = col;
   vAlpha = alpha;
@@ -386,11 +409,16 @@ uniform float uScopeMaxTan;
 uniform vec3 uInsetAxis;
 uniform float uInsetMaxTan;
 uniform float uInsetOcc;
+uniform float uDistortion;
 uniform float uMapZoom;
 uniform float uTime;
 uniform float uPower;
 uniform float uClipOuterR;
 uniform float uFloorY;
+
+float hash11(float p) {
+  return fract(sin(p * 127.1 + 311.7) * 43758.5453123);
+}
 
 void main() {
   float envMask = 1.0;
@@ -426,6 +454,13 @@ void main() {
 
     if (vGroup < 5.5) {
       scan = 0.94 + 0.06 * sin(vCraftPos.y * 560.0 - uTime * 2.2);
+      // Grounded analog CRT scan-band dropout flicker on wireframe strata when near non-human UAPs
+      if (uDistortion > 0.03) {
+        float bandId = floor(vCraftPos.y * 68.0 + floor(uTime * 19.0) * 3.7);
+        float dropRnd = hash11(bandId);
+        float dropGate = step(uDistortion * 0.58, dropRnd);
+        scan *= mix(0.18, 1.0, dropGate);
+      }
     }
   }
 
@@ -1151,7 +1186,22 @@ export class HoloGlobePass {
     }
 
     // Live real-time altitude cursor needle + chevron tracking telemetry.altKm!
-    const curY = altKmToDepthBarNorm(telemetry.altKm) * halfH;
+    const distort = clamp(telemetry.instrumentDistortion ?? 0, 0, 1);
+    let curY = altKmToDepthBarNorm(telemetry.altKm) * halfH;
+    let curNeedleVis = hudVis;
+    if (distort > 0.02) {
+      const qStep = Math.floor(t * 15.0);
+      const jRnd = hash11(qStep + 7.3) - 0.5;
+      curY = clamp(curY + jRnd * halfH * 0.42 * distort, -halfH, halfH);
+      // Heavy UAP distortion (> 0.55): intermittent depth gauge zeroing / lock loss
+      if (distort > 0.55) {
+        const dropRnd = hash11(Math.floor(t * 9.0) + 31.1);
+        if (dropRnd < (distort - 0.45) * 1.15) {
+          curY = 0.0;
+          curNeedleVis *= 0.34;
+        }
+      }
+    }
     const curCol: Vec3 = calmPocket > 0.5
       ? COL_CALM_POCKET
       : warnActive > 0.05
@@ -1166,15 +1216,15 @@ export class HoloGlobePass {
     const needleRight = barX + barW + R * 0.022;
     this.scopePlanePos(needleLeft, curY, p0, scopeRight, scopeUp);
     this.scopePlanePos(needleRight, curY, p1, scopeRight, scopeUp);
-    this.pushDynLine(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], curCol[0], curCol[1], curCol[2], 0.96 * hudVis, 0.96 * hudVis, 7.0);
+    this.pushDynLine(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], curCol[0], curCol[1], curCol[2], 0.96 * curNeedleVis, 0.96 * curNeedleVis, 7.0);
 
     // Crisp pointer chevron (`>`) on left edge of depth needle
     const chev = R * 0.018;
     this.scopePlanePos(needleLeft - chev, curY + chev * 0.72, p0, scopeRight, scopeUp);
     this.scopePlanePos(needleLeft, curY, p1, scopeRight, scopeUp);
     this.scopePlanePos(needleLeft - chev, curY - chev * 0.72, p2, scopeRight, scopeUp);
-    this.pushDynLine(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], curCol[0], curCol[1], curCol[2], 0.88 * hudVis, 0.96 * hudVis, 7.0);
-    this.pushDynLine(p2[0], p2[1], p2[2], p1[0], p1[1], p1[2], curCol[0], curCol[1], curCol[2], 0.88 * hudVis, 0.96 * hudVis, 7.0);
+    this.pushDynLine(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], curCol[0], curCol[1], curCol[2], 0.88 * curNeedleVis, 0.96 * curNeedleVis, 7.0);
+    this.pushDynLine(p2[0], p2[1], p2[2], p1[0], p1[1], p1[2], curCol[0], curCol[1], curCol[2], 0.88 * curNeedleVis, 0.96 * curNeedleVis, 7.0);
 
     // -------------------------------------------------------------------------
     // B) Left Inner Chord: Scroll-Wheel Sector Magnification Bar (1x .. 28x)
@@ -1429,9 +1479,23 @@ export class HoloGlobePass {
     );
     const radN = normalize3(radDir);
 
-    const craftMiniX = icx + radN[0] * (clampedRatio * insetPlanetR);
-    const craftMiniY = icy + radN[1] * (clampedRatio * insetPlanetR);
-    const craftMiniZ = icz + radN[2] * (clampedRatio * insetPlanetR);
+    const craftMiniBaseX = icx + radN[0] * (clampedRatio * insetPlanetR);
+    const craftMiniBaseY = icy + radN[1] * (clampedRatio * insetPlanetR);
+    const craftMiniBaseZ = icz + radN[2] * (clampedRatio * insetPlanetR);
+
+    // Echo subtle coordinate jitter on the global mini-globe craft marker when near non-human UAPs
+    const distort = clamp(telemetry.instrumentDistortion ?? 0, 0, 1);
+    let miniJitX = 0, miniJitY = 0, miniJitZ = 0;
+    if (distort > 0.02) {
+      const qT = Math.floor(telemetry.time * 16.0);
+      const jAmp = insetPlanetR * 0.065 * distort;
+      miniJitX = (hash11(qT + 1.3) - 0.5) * jAmp;
+      miniJitY = (hash11(qT + 5.9) - 0.5) * jAmp;
+      miniJitZ = (hash11(qT + 9.7) - 0.5) * jAmp;
+    }
+    const craftMiniX = craftMiniBaseX + miniJitX;
+    const craftMiniY = craftMiniBaseY + miniJitY;
+    const craftMiniZ = craftMiniBaseZ + miniJitZ;
 
     const surfMiniX = icx + radN[0] * insetPlanetR;
     const surfMiniY = icy + radN[1] * insetPlanetR;
@@ -1543,6 +1607,55 @@ export class HoloGlobePass {
       this.pushDynLine(sigMiniX - ux, sigMiniY - uy, sigMiniZ - uz, sigMiniX - vx, sigMiniY - vy, sigMiniZ - vz, COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2], pA, pA, 7.0);
       this.pushDynLine(sigMiniX - vx, sigMiniY - vy, sigMiniZ - vz, sigMiniX + ux, sigMiniY + uy, sigMiniZ + uz, COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2], pA, pA, 7.0);
     }
+
+    // 5. Discovered Human Hardware Marker on Global Mini-Globe (Li Jun Relay / Empty Pod-02 ONLY)
+    const hb = telemetry.humanBeaconPos;
+    if (hb !== null) {
+      const hbRelY = hb[1] + PLANET_RADIUS_KM;
+      const hbDistKm = Math.hypot(hb[0], hbRelY, hb[2]);
+      if (hbDistKm > 1.0) {
+        const hbRatio = Math.min(hbDistKm / PLANET_RADIUS_KM, maxMiniRatio);
+        const hbRadDir: Vec3 = [0, 0, 0];
+        this.transformMapDir(hb[0] / hbDistKm, hbRelY / hbDistKm, hb[2] / hbDistKm, hbRadDir);
+        const hbRadN = normalize3(hbRadDir);
+
+        let hbMiniX = icx + hbRadN[0] * (hbRatio * insetPlanetR);
+        let hbMiniY = icy + hbRadN[1] * (hbRatio * insetPlanetR);
+        let hbMiniZ = icz + hbRadN[2] * (hbRatio * insetPlanetR);
+
+        const dCraftHbKm = Math.hypot(hb[0] - telemetry.pos[0], hb[1] - telemetry.pos[1], hb[2] - telemetry.pos[2]);
+        const dMiniHb = Math.hypot(hbMiniX - craftMiniBaseX, hbMiniY - craftMiniBaseY, hbMiniZ - craftMiniBaseZ);
+        const minHbSep = 0.0030 * smoothstep(2.0, 18.0, dCraftHbKm);
+        if (dMiniHb < minHbSep && dCraftHbKm > 0.5) {
+          const hbDirMap: Vec3 = [0, 0, 0];
+          this.transformMapDir(
+            (hb[0] - telemetry.pos[0]) / dCraftHbKm,
+            (hb[1] - telemetry.pos[1]) / dCraftHbKm,
+            (hb[2] - telemetry.pos[2]) / dCraftHbKm,
+            hbDirMap
+          );
+          const hbdn = normalize3(hbDirMap);
+          hbMiniX = craftMiniBaseX + hbdn[0] * minHbSep;
+          hbMiniY = craftMiniBaseY + hbdn[1] * minHbSep;
+          hbMiniZ = craftMiniBaseZ + hbdn[2] * minHbSep;
+        }
+
+        const chirp = clamp(telemetry.beaconChirpPulse ?? 0, 0, 1);
+        const sqR = 0.0022;
+        const sqA = (0.74 + 0.24 * chirp) * insetFade;
+        const bc: Vec3 = [
+          COL_HUMAN_AMBER[0] * (0.90 + 0.45 * chirp),
+          COL_HUMAN_AMBER[1] * (0.90 + 0.45 * chirp),
+          COL_HUMAN_AMBER[2] * (0.90 + 0.45 * chirp),
+        ];
+        const rx = scopeRight[0] * sqR, ry = scopeRight[1] * sqR, rz = scopeRight[2] * sqR;
+        const ux = scopeUp[0] * sqR, uy = scopeUp[1] * sqR, uz = scopeUp[2] * sqR;
+        this.pushDynLine(hbMiniX - rx - ux, hbMiniY - ry - uy, hbMiniZ - rz - uz, hbMiniX + rx - ux, hbMiniY + ry - uy, hbMiniZ + rz - uz, bc[0], bc[1], bc[2], sqA, sqA, 7.0);
+        this.pushDynLine(hbMiniX + rx - ux, hbMiniY + ry - uy, hbMiniZ + rz - uz, hbMiniX + rx + ux, hbMiniY + ry + uy, hbMiniZ + rz + uz, bc[0], bc[1], bc[2], sqA, sqA, 7.0);
+        this.pushDynLine(hbMiniX + rx + ux, hbMiniY + ry + uy, hbMiniZ + rz + uz, hbMiniX - rx + ux, hbMiniY - ry + uy, hbMiniZ - rz + uz, bc[0], bc[1], bc[2], sqA, sqA, 7.0);
+        this.pushDynLine(hbMiniX - rx + ux, hbMiniY - ry + uy, hbMiniZ - rz + uz, hbMiniX - rx - ux, hbMiniY - ry - uy, hbMiniZ - rz - uz, bc[0], bc[1], bc[2], sqA, sqA, 7.0);
+      }
+    }
   }
 
   private buildDynamicGeometry(
@@ -1642,13 +1755,46 @@ export class HoloGlobePass {
     // Local 3D curved cloud-deck strata & rotating storm cyclones when zoomed into atmospheric sector
     this.buildLocalStormSector(telemetry, mapZoom, clipOuterR);
 
-    // Craft position in hologram space
+    // Craft position in hologram space (with subtle analog sensor drift under UAP distortion)
+    const distort = clamp(telemetry.instrumentDistortion ?? 0, 0, 1);
     const craftHolo: Vec3 = [0, 0, 0];
     this.worldKmToHolo(telemetry.pos, craftHolo);
+    if (distort > 0.02) {
+      const qT = Math.floor(t * 16.0);
+      const jAmp = this.displayR * 0.026 * distort;
+      craftHolo[0] += (hash11(qT + 1.3) - 0.5) * jAmp;
+      craftHolo[1] += (hash11(qT + 5.9) - 0.5) * jAmp;
+      craftHolo[2] += (hash11(qT + 9.7) - 0.5) * jAmp;
+    }
     const craftRelY = telemetry.pos[1] + PLANET_RADIUS_KM;
     const craftDistKm = Math.hypot(telemetry.pos[0], craftRelY, telemetry.pos[2]);
     const craftRatio = craftDistKm / PLANET_RADIUS_KM;
     const segSphereClipR = clipOuterR * 1.08;
+
+    // Transient scattered P31 radar phosphor micro-echo snow sparks when near non-human anomalies
+    if (distort > 0.04) {
+      const sparkTick = Math.floor(t * 22.0);
+      const sparkCount = Math.round(6 + 38 * distort);
+      const sparkHalf = lerp(0.0009, 0.0020, mapZoom);
+      const maxSnowR = clipOuterR * 0.86;
+      for (let s = 0; s < sparkCount; s++) {
+        const seed = sparkTick * 53.7 + s * 17.31;
+        const u = hash11(seed) * 2.0 - 1.0;
+        const az = hash11(seed + 3.1) * Math.PI * 2;
+        const rad = Math.cbrt(hash11(seed + 7.9)) * maxSnowR;
+        const xy = Math.sqrt(Math.max(0.0, 1.0 - u * u)) * rad;
+        const sx = hcx + Math.cos(az) * xy;
+        const sy = hcy + u * rad;
+        const sz = hcz + Math.sin(az) * xy;
+        const sa = (0.14 + 0.36 * hash11(seed + 13.7)) * distort;
+        const scol = hash11(seed + 21.3) > 0.72 ? COL_PHOSPHOR_SUB : COL_PHOSPHOR_MID;
+        this.pushDynLine(
+          sx - scopeRight[0] * sparkHalf, sy - scopeRight[1] * sparkHalf, sz - scopeRight[2] * sparkHalf,
+          sx + scopeRight[0] * sparkHalf, sy + scopeRight[1] * sparkHalf, sz + scopeRight[2] * sparkHalf,
+          scol[0], scol[1], scol[2], sa, sa * 0.4, 5.0
+        );
+      }
+    }
 
     // -------------------------------------------------------------------------
     // 2. 3D Auto-Nav Route Waypoints (clamped per-segment to scope sphere before subdividing!)
@@ -1858,9 +2004,20 @@ export class HoloGlobePass {
       const pcz = this.planetCenterHolo[2];
       const R = this.planetRadiusM;
 
-      const surfX = pcx + radDir[0] * R;
-      const surfY = pcy + radDir[1] * R;
-      const surfZ = pcz + radDir[2] * R;
+      let surfX = pcx + radDir[0] * R;
+      let surfY = pcy + radDir[1] * R;
+      let surfZ = pcz + radDir[2] * R;
+      let plumbMalfunctionGain = 1.0;
+      if (distort > 0.02) {
+        const pq = Math.floor(t * 14.0);
+        const drift = this.displayR * 0.055 * distort;
+        surfX += tanA[0] * (hash11(pq + 2.1) - 0.5) * drift + tanB[0] * (hash11(pq + 8.3) - 0.5) * drift;
+        surfY += tanA[1] * (hash11(pq + 2.1) - 0.5) * drift + tanB[1] * (hash11(pq + 8.3) - 0.5) * drift;
+        surfZ += tanA[2] * (hash11(pq + 2.1) - 0.5) * drift + tanB[2] * (hash11(pq + 8.3) - 0.5) * drift;
+        if (distort > 0.55 && hash11(Math.floor(t * 11.0) + 41.7) < (distort - 0.45) * 1.1) {
+          plumbMalfunctionGain = 0.14;
+        }
+      }
 
       // Clamp plumb-line bottom inside 2 * clipOuterR so giant 30m magnified radius stays crisp
       const maxPlumbSpan = clipOuterR * 1.45;
@@ -1879,7 +2036,7 @@ export class HoloGlobePass {
           ];
 
       if (craftRatio < 0.9999) {
-        this.pushDynLine(pbX, pbY, pbZ, craftHolo[0], craftHolo[1], craftHolo[2], plumbCol[0], plumbCol[1], plumbCol[2], 0.22, 0.56, 5.0);
+        this.pushDynLine(pbX, pbY, pbZ, craftHolo[0], craftHolo[1], craftHolo[2], plumbCol[0], plumbCol[1], plumbCol[2], 0.22 * plumbMalfunctionGain, 0.56 * plumbMalfunctionGain, 5.0);
         const diveCol: Vec3 = calmPocket > 0.5
           ? COL_CALM_POCKET
           : [
@@ -1892,7 +2049,7 @@ export class HoloGlobePass {
           this.pushDynLine(
             lerp(surfX, craftHolo[0], t0), lerp(surfY, craftHolo[1], t0), lerp(surfZ, craftHolo[2], t0),
             lerp(surfX, craftHolo[0], t1), lerp(surfY, craftHolo[1], t1), lerp(surfZ, craftHolo[2], t1),
-            diveCol[0], diveCol[1], diveCol[2], lerp(0.48, 0.88, t0), lerp(0.48, 0.88, t1), 5.0
+            diveCol[0], diveCol[1], diveCol[2], lerp(0.48, 0.88, t0) * plumbMalfunctionGain, lerp(0.48, 0.88, t1) * plumbMalfunctionGain, 5.0
           );
         }
       } else {
@@ -1901,7 +2058,7 @@ export class HoloGlobePass {
           this.pushDynLine(
             lerp(pbX, surfX, t0), lerp(pbY, surfY, t0), lerp(pbZ, surfZ, t0),
             lerp(pbX, surfX, t1), lerp(pbY, surfY, t1), lerp(pbZ, surfZ, t1),
-            COL_PHOSPHOR_DIM[0], COL_PHOSPHOR_DIM[1], COL_PHOSPHOR_DIM[2], 0.18, 0.36, 5.0
+            COL_PHOSPHOR_DIM[0], COL_PHOSPHOR_DIM[1], COL_PHOSPHOR_DIM[2], 0.18 * plumbMalfunctionGain, 0.36 * plumbMalfunctionGain, 5.0
           );
         }
         if (this.clipSegmentToSphere(surfX, surfY, surfZ, craftHolo[0], craftHolo[1], craftHolo[2], hcx, hcy, hcz, segSphereClipR)) {
@@ -1909,7 +2066,7 @@ export class HoloGlobePass {
           this.pushDynLine(
             lerp(surfX, craftHolo[0], t0), lerp(surfY, craftHolo[1], t0), lerp(surfZ, craftHolo[2], t0),
             lerp(surfX, craftHolo[0], t1), lerp(surfY, craftHolo[1], t1), lerp(surfZ, craftHolo[2], t1),
-            COL_PHOSPHOR_MID[0], COL_PHOSPHOR_MID[1], COL_PHOSPHOR_MID[2], 0.52, 0.68, 5.0
+            COL_PHOSPHOR_MID[0], COL_PHOSPHOR_MID[1], COL_PHOSPHOR_MID[2], 0.52 * plumbMalfunctionGain, 0.68 * plumbMalfunctionGain, 5.0
           );
         }
       }
@@ -2023,12 +2180,23 @@ export class HoloGlobePass {
       COL_PHOSPHOR_MID[0], COL_PHOSPHOR_MID[1], COL_PHOSPHOR_MID[2], 0.75, 0.75, 6.0
     );
 
-    // B) True 3D Inertial Velocity Vector Arrow
+    // B) True 3D Inertial Velocity Vector Arrow (with analog sensor hunting / zeroing under UAP distortion)
     const spd = telemetry.speedKmS;
-    const velVis = smoothstep(0.0012, 0.010, spd);
+    let velVis = smoothstep(0.0012, 0.010, spd);
+    const vQuant = Math.floor(t * 15.0);
+    if (distort > 0.55 && hash11(vQuant + 63.1) < (distort - 0.44) * 1.2) {
+      // Momentary inertial velocity readout zeroing near non-human UAPs
+      velVis = 0.0;
+    }
     if (velVis > 0.005) {
       const velMap: Vec3 = [0, 0, 0];
       this.transformMapDir(telemetry.vel[0], telemetry.vel[1], telemetry.vel[2], velMap);
+      if (distort > 0.02) {
+        const huntAmp = Math.max(0.04, Math.hypot(velMap[0], velMap[1], velMap[2])) * 0.55 * distort;
+        velMap[0] += (hash11(vQuant + 11.4) - 0.5) * huntAmp;
+        velMap[1] += (hash11(vQuant + 17.8) - 0.5) * huntAmp;
+        velMap[2] += (hash11(vQuant + 23.2) - 0.5) * huntAmp;
+      }
       const vLen3 = Math.hypot(velMap[0], velMap[1], velMap[2]);
       if (vLen3 > 1e-6) {
         const vx = velMap[0] / vLen3;
@@ -2037,7 +2205,8 @@ export class HoloGlobePass {
         const vDir: Vec3 = [vx, vy, vz];
 
         const logNorm = clamp(Math.log10(1.0 + spd * 18.0) / 4.8, 0.0, 1.0);
-        const arrowLen = this.displayR * (0.085 + 0.255 * logNorm) * velVis;
+        const jitterScale = distort > 0.02 ? lerp(1.0, 0.35 + 1.15 * hash11(vQuant + 29.5), distort * 0.72) : 1.0;
+        const arrowLen = this.displayR * (0.085 + 0.255 * logNorm) * velVis * jitterScale;
         const startOff = pinpointR * 1.4;
 
         if (arrowLen > startOff + 0.0015) {
@@ -2162,6 +2331,58 @@ export class HoloGlobePass {
     const pulseA = (0.16 + 0.64 * pulse) * (1.0 - 0.38 * pulse);
     this.pushRing3D(sigHolo[0], sigHolo[1], sigHolo[2], sigU, sigV, pulseR, 28, COL_PHOSPHOR_HI, pulseA, 6.0);
 
+    // Passive short-range Signal Capture Lock Ring (contracts cleanly 0 -> 1 onto sigHolo, zero text!)
+    const scanProg = clamp(telemetry.beaconScanProgress ?? 0, 0, 1);
+    if (scanProg > 0.02) {
+      const lockEase = smoothstep(0.0, 1.0, scanProg);
+      const lockR = lerp(lerp(0.0175, 0.036, mapZoom), diaR * 1.12, lockEase);
+      const lockAlpha = 0.36 + 0.62 * scanProg;
+      const lockRot = (1.0 - lockEase) * 1.65;
+
+      // 4 crisp contracting radar lock-arcs snapping into cardinal alignment at completion
+      for (let q = 0; q < 4; q++) {
+        const baseAng = lockRot + (q * 0.5) * Math.PI;
+        const arcSpan = lerp(0.32, 0.44, lockEase) * Math.PI;
+        const arcSegs = 5;
+        for (let s = 0; s < arcSegs; s++) {
+          const a0 = baseAng - arcSpan * 0.5 + (s / arcSegs) * arcSpan;
+          const a1 = baseAng - arcSpan * 0.5 + ((s + 1) / arcSegs) * arcSpan;
+          const c0 = Math.cos(a0) * lockR, s0 = Math.sin(a0) * lockR;
+          const c1 = Math.cos(a1) * lockR, s1 = Math.sin(a1) * lockR;
+          this.pushDynLine(
+            sigHolo[0] + sigU[0] * c0 + sigV[0] * s0,
+            sigHolo[1] + sigU[1] * c0 + sigV[1] * s0,
+            sigHolo[2] + sigU[2] * c0 + sigV[2] * s0,
+            sigHolo[0] + sigU[0] * c1 + sigV[0] * s1,
+            sigHolo[1] + sigU[1] * c1 + sigV[1] * s1,
+            sigHolo[2] + sigU[2] * c1 + sigV[2] * s1,
+            COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2],
+            lockAlpha, lockAlpha, 6.0
+          );
+        }
+      }
+
+      // Continuous circular handshake progress sweep arc inside lockR
+      const progSegs = Math.max(1, Math.round(28 * scanProg));
+      const progR = lockR * 0.88;
+      for (let s = 0; s < progSegs; s++) {
+        const a0 = -Math.PI * 0.5 + (s / 28) * Math.PI * 2;
+        const a1 = -Math.PI * 0.5 + ((s + 1) / 28) * Math.PI * 2;
+        const c0 = Math.cos(a0) * progR, s0 = Math.sin(a0) * progR;
+        const c1 = Math.cos(a1) * progR, s1 = Math.sin(a1) * progR;
+        this.pushDynLine(
+          sigHolo[0] + sigU[0] * c0 + sigV[0] * s0,
+          sigHolo[1] + sigU[1] * c0 + sigV[1] * s0,
+          sigHolo[2] + sigU[2] * c0 + sigV[2] * s0,
+          sigHolo[0] + sigU[0] * c1 + sigV[0] * s1,
+          sigHolo[1] + sigU[1] * c1 + sigV[1] * s1,
+          sigHolo[2] + sigU[2] * c1 + sigV[2] * s1,
+          COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2],
+          0.78, 0.86, 6.0
+        );
+      }
+    }
+
     const displaySep = Math.hypot(
       sigHolo[0] - craftHolo[0],
       sigHolo[1] - craftHolo[1],
@@ -2181,21 +2402,103 @@ export class HoloGlobePass {
         );
       }
     }
+
+    // -------------------------------------------------------------------------
+    // 7. Discovered Human Hardware Marker (Li Jun Relay / Empty Pod-02 ONLY — UAPs stay zero-echo!)
+    // -------------------------------------------------------------------------
+    const humanPos = telemetry.humanBeaconPos;
+    if (humanPos !== null) {
+      const hbHolo: Vec3 = [0, 0, 0];
+      this.worldKmToHolo(humanPos, hbHolo);
+      const dHbKm = Math.hypot(
+        humanPos[0] - telemetry.pos[0],
+        humanPos[1] - telemetry.pos[1],
+        humanPos[2] - telemetry.pos[2]
+      );
+      const hbTrueSep = Math.hypot(
+        hbHolo[0] - craftHolo[0],
+        hbHolo[1] - craftHolo[1],
+        hbHolo[2] - craftHolo[2]
+      );
+      const minHbSep =
+        this.displayR *
+        0.115 *
+        smoothstep(1.5, 18.0, dHbKm) *
+        (1.0 - smoothstep(1.8, 3.8, this.zoomMag));
+      if (hbTrueSep < minHbSep && dHbKm > 0.3) {
+        const hbDirMap: Vec3 = [0, 0, 0];
+        this.transformMapDir(
+          (humanPos[0] - telemetry.pos[0]) / dHbKm,
+          (humanPos[1] - telemetry.pos[1]) / dHbKm,
+          (humanPos[2] - telemetry.pos[2]) / dHbKm,
+          hbDirMap
+        );
+        const hbdn = normalize3(hbDirMap);
+        hbHolo[0] = craftHolo[0] + hbdn[0] * minHbSep;
+        hbHolo[1] = craftHolo[1] + hbdn[1] * minHbSep;
+        hbHolo[2] = craftHolo[2] + hbdn[2] * minHbSep;
+      } else if (mapZoom > 0.35) {
+        const dScope = Math.hypot(hbHolo[0] - hcx, hbHolo[1] - hcy, hbHolo[2] - hcz);
+        const maxHbR = clipOuterR * 0.88;
+        if (dScope > maxHbR && dScope > 1e-5) {
+          const k = maxHbR / dScope;
+          hbHolo[0] = hcx + (hbHolo[0] - hcx) * k;
+          hbHolo[1] = hcy + (hbHolo[1] - hcy) * k;
+          hbHolo[2] = hcz + (hbHolo[2] - hcz) * k;
+        }
+      }
+
+      const chirp = clamp(telemetry.beaconChirpPulse ?? 0, 0, 1);
+      const hbCol: Vec3 = [
+        COL_HUMAN_AMBER[0] * (0.90 + 0.55 * chirp),
+        COL_HUMAN_AMBER[1] * (0.90 + 0.55 * chirp),
+        COL_HUMAN_AMBER[2] * (0.90 + 0.55 * chirp),
+      ];
+      const sqHalf = lerp(0.0030, 0.0064, mapZoom);
+      const sqAlpha = 0.82 + 0.16 * chirp;
+
+      // Tiny dark-amber center pip + crisp upright micro-square blip
+      this.pushPinpointOctahedron(hbHolo[0], hbHolo[1], hbHolo[2], lerp(0.0011, 0.0021, mapZoom), hbCol, 0.88, 6.0);
+
+      const rx = scopeRight[0] * sqHalf, ry = scopeRight[1] * sqHalf, rz = scopeRight[2] * sqHalf;
+      const ux = scopeUp[0] * sqHalf, uy = scopeUp[1] * sqHalf, uz = scopeUp[2] * sqHalf;
+      this.pushDynLine(hbHolo[0] - rx - ux, hbHolo[1] - ry - uy, hbHolo[2] - rz - uz, hbHolo[0] + rx - ux, hbHolo[1] + ry - uy, hbHolo[2] + rz - uz, hbCol[0], hbCol[1], hbCol[2], sqAlpha, sqAlpha, 6.0);
+      this.pushDynLine(hbHolo[0] + rx - ux, hbHolo[1] + ry - uy, hbHolo[2] + rz - uz, hbHolo[0] + rx + ux, hbHolo[1] + ry + uy, hbHolo[2] + rz + uz, hbCol[0], hbCol[1], hbCol[2], sqAlpha, sqAlpha, 6.0);
+      this.pushDynLine(hbHolo[0] + rx + ux, hbHolo[1] + ry + uy, hbHolo[2] + rz + uz, hbHolo[0] - rx + ux, hbHolo[1] - ry + uy, hbHolo[2] - rz + uz, hbCol[0], hbCol[1], hbCol[2], sqAlpha, sqAlpha, 6.0);
+      this.pushDynLine(hbHolo[0] - rx + ux, hbHolo[1] - ry + uy, hbHolo[2] - rz + uz, hbHolo[0] - rx - ux, hbHolo[1] - ry - uy, hbHolo[2] - rz - uz, hbCol[0], hbCol[1], hbCol[2], sqAlpha, sqAlpha, 6.0);
+    }
   }
 
   render(params: HoloGlobeRenderParams): void {
     const { telemetry } = params;
     const t = telemetry.time;
 
-    let power = clamp(telemetry.gravityCorePower, 0, 1);
+    // Direct lightning blackout & gravity-core cutoff: kill projection cleanly in darkness,
+    // with a crisp analog CRT vertical collapse/flicker during 0.08..0.60 power recovery!
+    const blackout = clamp(telemetry.blackoutIntensity ?? 0, 0, 1);
+    const corePower = clamp(telemetry.gravityCorePower, 0, 1);
+    if (!telemetry.pressure.imploded && (blackout > 0.05 || corePower < 0.08)) {
+      return;
+    }
+
+    let power = corePower * (1.0 - smoothstep(0.0, 0.05, blackout));
+    let crtCollapse = 0.0;
     if (telemetry.pressure.imploded) {
       const it = telemetry.pressure.implosionTimer;
-      power *= it < 0.16 ? 1.0 + (1.0 - it / 0.16) * 0.65 : Math.max(0, 1.0 - (it - 0.16) / 0.14);
+      power = it < 0.16 ? 1.0 + (1.0 - it / 0.16) * 0.65 : Math.max(0, 1.0 - (it - 0.16) / 0.14);
+      crtCollapse = smoothstep(0.12, 0.28, it);
+    } else if (corePower < 0.62) {
+      const rec = clamp((corePower - 0.08) / 0.52, 0, 1);
+      crtCollapse = Math.pow(1.0 - rec, 2.2);
+      const relayGate = hash11(Math.floor(t * 28.0) + 3.7) > (1.0 - rec) * 0.58 ? 1.0 : 0.16;
+      power *= lerp(relayGate, 1.0, smoothstep(0.15, 0.95, rec));
     } else if (power < 0.96 && power > 0.002) {
       const stutter = 0.72 + 0.28 * Math.sin(t * 71.0) * Math.sin(t * 29.0);
       power *= lerp(stutter, 1.0, smoothstep(0.05, 0.85, power));
     }
     if (power <= 0.002) return;
+
+    const distort = clamp(telemetry.instrumentDistortion ?? 0, 0, 1);
 
     const mapZoom = clamp(telemetry.mapZoom, 0, 1);
     this.holoCenter[0] = lerp(COMPACT_CENTER_X, ZOOM_CENTER_X, mapZoom);
@@ -2370,6 +2673,7 @@ export class HoloGlobePass {
       gl.uniform3fv(this.uBackdrop.loc('uScopeRight'), scopeRight);
       gl.uniform3fv(this.uBackdrop.loc('uScopeUp'), scopeUp);
       gl.uniform1f(this.uBackdrop.loc('uScopeRadius'), this.displayR * 1.045);
+      gl.uniform1f(this.uBackdrop.loc('uCrtCollapse'), crtCollapse);
       gl.uniform1f(this.uBackdrop.loc('uZoomAlpha'), 0.78 * mapZoom * power);
       gl.uniform1f(this.uBackdrop.loc('uInsetFade'), insetFade);
       gl.uniform1f(this.uBackdrop.loc('uWarning'), smoothstep(0.05, 0.22, warning) * warning);
@@ -2384,6 +2688,8 @@ export class HoloGlobePass {
       gl.useProgram(this.shellProg);
       gl.bindVertexArray(this.shellVao);
       gl.uniformMatrix4fv(this.uShell.loc('uViewProj'), false, this.viewProjMat);
+      gl.uniform3fv(this.uShell.loc('uScopeUp'), scopeUp);
+      gl.uniform1f(this.uShell.loc('uCrtCollapse'), crtCollapse);
       gl.uniform3fv(this.uShell.loc('uScopeAxis'), scopeAxis);
       gl.uniform1f(this.uShell.loc('uScopeMaxTan'), scopeMaxTan);
       gl.uniform3fv(this.uShell.loc('uAxisX'), axisX);
@@ -2421,6 +2727,8 @@ export class HoloGlobePass {
     // --- Pass 2A & 2B: Static Graticule, Dashed Rings, Interior Shells & Spin-Axis Ruler ---
     gl.useProgram(this.lineProg);
     gl.uniformMatrix4fv(this.uLine.loc('uViewProj'), false, this.viewProjMat);
+    gl.uniform3fv(this.uLine.loc('uScopeUp'), scopeUp);
+    gl.uniform1f(this.uLine.loc('uCrtCollapse'), crtCollapse);
     gl.uniform3fv(this.uLine.loc('uScopeAxis'), scopeAxis);
     gl.uniform1f(this.uLine.loc('uScopeMaxTan'), scopeMaxTan);
     gl.uniform3fv(this.uLine.loc('uInsetAxis'), insetAxis);
@@ -2438,6 +2746,7 @@ export class HoloGlobePass {
       gl.uniform3fv(this.uLine.loc('uHoloCenter'), insetCenter);
       gl.uniform1f(this.uLine.loc('uMapZoom'), 0.0);
       gl.uniform1f(this.uLine.loc('uInsetOcc'), 0.0);
+      gl.uniform1f(this.uLine.loc('uDistortion'), distort * 0.18);
       gl.uniform1f(this.uLine.loc('uGlobalFade'), insetFade * 0.92);
       gl.uniform3fv(this.uLine.loc('uPlanetCenter'), insetCenter);
       gl.uniform1f(this.uLine.loc('uPlanetRadius'), insetPlanetR);
@@ -2452,6 +2761,7 @@ export class HoloGlobePass {
     gl.uniform3fv(this.uLine.loc('uHoloCenter'), this.holoCenter);
     gl.uniform1f(this.uLine.loc('uMapZoom'), mapZoom);
     gl.uniform1f(this.uLine.loc('uInsetOcc'), insetFade);
+    gl.uniform1f(this.uLine.loc('uDistortion'), distort);
     gl.uniform1f(this.uLine.loc('uGlobalFade'), globalFade);
     gl.uniform3fv(this.uLine.loc('uPlanetCenter'), this.planetCenterHolo);
     gl.uniform1f(this.uLine.loc('uPlanetRadius'), this.planetRadiusM);

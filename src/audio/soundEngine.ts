@@ -34,7 +34,18 @@ interface TransientVoice {
 }
 
 const FADE_IN_SECONDS = 1.8;
-const MAX_TRANSIENT_VOICES = 44;
+const MAX_TRANSIENT_VOICES = 52;
+
+function createSoftClipCurve(drive = 2.2): Float32Array<ArrayBuffer> {
+  const n = 512;
+  const buf = new ArrayBuffer(n * Float32Array.BYTES_PER_ELEMENT);
+  const curve = new Float32Array(buf);
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 2 - 1;
+    curve[i] = Math.tanh(x * drive) / Math.tanh(drive);
+  }
+  return curve;
+}
 
 const VORTEX_CENTERS: readonly Vec3[] = [
   LANDMARKS.supercellCenter,
@@ -141,6 +152,22 @@ export class SoundEngine {
   // Layer 12 (M3+): Liquid metallic hydrogen geomagnetic dynamo hum (< -12,000 km)
   private dynamoGain: GainNode | null = null;
 
+  // Layer 13 (M4/M5): UAP proximity electromagnetic bus interference & dead-air static
+  private emiHumGain: GainNode | null = null;
+  private emiHissGain: GainNode | null = null;
+
+  // Layer 14 (M5): Directional atmospheric leviathan sub-harmonic infrasound (21-32 + 44 Hz)
+  private levOscSub: OscillatorNode | null = null;
+  private levOscBeat: OscillatorNode | null = null;
+  private levOscHarm: OscillatorNode | null = null;
+  private levLp: BiquadFilterNode | null = null;
+  private levPanner: StereoPannerNode | null = null;
+  private levGain: GainNode | null = null;
+
+  // Layer 15 (M5): Abyssal Origin non-musical crystalline stillness sub-resonance
+  private originGain: GainNode | null = null;
+  private hullSatCurve: Float32Array<ArrayBuffer> | null = null;
+
   // Lifecycle tracking for leak-free disposal
   private persistentSources: AudioScheduledSourceNode[] = [];
   private persistentNodes: AudioNode[] = [];
@@ -156,6 +183,10 @@ export class SoundEngine {
   private prevIntegrityStep = 22;
   private prevAltKm = 230600;
   private prevCloudDensity = 0.0;
+  private prevHullStrikeHigh = false;
+  private prevBeaconChirpHigh = false;
+  private prevBeaconScan = 0.0;
+  private beaconConfirmLatched = false;
   private smoothedCloudRate = 0.0;
   private smoothedAngSpeed = 0.0;
   private flashChargeBoost = 0.0;
@@ -168,6 +199,12 @@ export class SoundEngine {
   private mapRelayCooldown = 0.0;
   private thermalTickCooldown = 0.9;
   private cloudWhooshCooldown = 0.0;
+  private hullStrikeCooldown = 0.0;
+  private rebootRelayCooldown = 0.0;
+  private beaconChirpCooldown = 0.0;
+  private fskTickCooldown = 0.0;
+  private emiCrackleCooldown = 0.2;
+  private radioBurstCooldown = 1.2;
 
   unlock(): void {
     if (this.disposed) return;
@@ -1003,6 +1040,231 @@ export class SoundEngine {
       dynamoGain,
       dynamoWet
     );
+
+    this.hullSatCurve = createSoftClipCurve(2.3);
+
+    // -------------------------------------------------------------------------
+    // LAYER 13 (M4/M5): UAP Proximity Electromagnetic Bus Interference & Static
+    // -------------------------------------------------------------------------
+    const emiOsc1 = ctx.createOscillator();
+    emiOsc1.type = 'triangle';
+    emiOsc1.frequency.setValueAtTime(118.0, now);
+
+    const emiOscBeat = ctx.createOscillator();
+    emiOscBeat.type = 'sine';
+    emiOscBeat.frequency.setValueAtTime(118.45, now);
+    const emiBeatMix = ctx.createGain();
+    emiBeatMix.gain.setValueAtTime(0.38, now);
+
+    const emiOsc2 = ctx.createOscillator();
+    emiOsc2.type = 'sine';
+    emiOsc2.frequency.setValueAtTime(236.0, now);
+    const emiOsc2Mix = ctx.createGain();
+    emiOsc2Mix.gain.setValueAtTime(0.52, now);
+
+    const emiHumLp = ctx.createBiquadFilter();
+    emiHumLp.type = 'lowpass';
+    emiHumLp.Q.setValueAtTime(1.8, now);
+    emiHumLp.frequency.setValueAtTime(310, now);
+
+    const emiHumGain = ctx.createGain();
+    emiHumGain.gain.setValueAtTime(0, now);
+
+    emiOsc1.connect(emiHumLp);
+    emiOscBeat.connect(emiBeatMix);
+    emiBeatMix.connect(emiHumLp);
+    emiOsc2.connect(emiOsc2Mix);
+    emiOsc2Mix.connect(emiHumLp);
+    emiHumLp.connect(emiHumGain);
+    emiHumGain.connect(worldBus);
+
+    emiOsc1.start(now);
+    emiOscBeat.start(now);
+    emiOsc2.start(now);
+
+    const emiHissSrc = this.createLoopedBufferSource(ctx, buffers.white, 2.95);
+    const emiHissHp = ctx.createBiquadFilter();
+    emiHissHp.type = 'highpass';
+    emiHissHp.frequency.setValueAtTime(2800, now);
+    const emiHissBp = ctx.createBiquadFilter();
+    emiHissBp.type = 'bandpass';
+    emiHissBp.Q.setValueAtTime(1.65, now);
+    emiHissBp.frequency.setValueAtTime(4150, now);
+    const emiHissGain = ctx.createGain();
+    emiHissGain.gain.setValueAtTime(0, now);
+
+    emiHissSrc.connect(emiHissHp);
+    emiHissHp.connect(emiHissBp);
+    emiHissBp.connect(emiHissGain);
+    emiHissGain.connect(worldBus);
+
+    this.createLfo(ctx, 0.63, 580, emiHissBp.frequency);
+
+    this.emiHumGain = emiHumGain;
+    this.emiHissGain = emiHissGain;
+    this.persistentSources.push(emiOsc1, emiOscBeat, emiOsc2);
+    this.persistentNodes.push(
+      emiOsc1,
+      emiOscBeat,
+      emiBeatMix,
+      emiOsc2,
+      emiOsc2Mix,
+      emiHumLp,
+      emiHumGain,
+      emiHissHp,
+      emiHissBp,
+      emiHissGain
+    );
+
+    // -------------------------------------------------------------------------
+    // LAYER 14 (M5): Directional Atmospheric Leviathan Infrasound (21-32 + 44 Hz)
+    // -------------------------------------------------------------------------
+    const levOscSub = ctx.createOscillator();
+    levOscSub.type = 'sine';
+    levOscSub.frequency.setValueAtTime(25.0, now);
+
+    const levOscBeat = ctx.createOscillator();
+    levOscBeat.type = 'sine';
+    levOscBeat.frequency.setValueAtTime(25.55, now);
+    const levBeatMix = ctx.createGain();
+    levBeatMix.gain.setValueAtTime(0.68, now);
+
+    const levOscHarm = ctx.createOscillator();
+    levOscHarm.type = 'triangle';
+    levOscHarm.frequency.setValueAtTime(44.0, now);
+    const levHarmMix = ctx.createGain();
+    levHarmMix.gain.setValueAtTime(0.42, now);
+
+    const levFluidSrc = this.createLoopedBufferSource(ctx, buffers.brown, 7.1);
+    const levFluidBp = ctx.createBiquadFilter();
+    levFluidBp.type = 'bandpass';
+    levFluidBp.Q.setValueAtTime(1.85, now);
+    levFluidBp.frequency.setValueAtTime(38.0, now);
+    const levFluidMix = ctx.createGain();
+    levFluidMix.gain.setValueAtTime(0.55, now);
+
+    const levLp = ctx.createBiquadFilter();
+    levLp.type = 'lowpass';
+    levLp.Q.setValueAtTime(1.35, now);
+    levLp.frequency.setValueAtTime(84.0, now);
+
+    const levPanner = ctx.createStereoPanner();
+    levPanner.pan.setValueAtTime(0, now);
+
+    const levGain = ctx.createGain();
+    levGain.gain.setValueAtTime(0, now);
+
+    const levWet = ctx.createGain();
+    levWet.gain.setValueAtTime(0.38, now);
+
+    levOscSub.connect(levLp);
+    levOscBeat.connect(levBeatMix);
+    levBeatMix.connect(levLp);
+    levOscHarm.connect(levHarmMix);
+    levHarmMix.connect(levLp);
+    levFluidSrc.connect(levFluidBp);
+    levFluidBp.connect(levFluidMix);
+    levFluidMix.connect(levLp);
+
+    levLp.connect(levPanner);
+    levPanner.connect(levGain);
+    levGain.connect(worldBus);
+    levGain.connect(levWet);
+    levWet.connect(reverbSend);
+
+    levOscSub.start(now);
+    levOscBeat.start(now);
+    levOscHarm.start(now);
+
+    this.levOscSub = levOscSub;
+    this.levOscBeat = levOscBeat;
+    this.levOscHarm = levOscHarm;
+    this.levLp = levLp;
+    this.levPanner = levPanner;
+    this.levGain = levGain;
+
+    this.persistentSources.push(levOscSub, levOscBeat, levOscHarm);
+    this.persistentNodes.push(
+      levOscSub,
+      levOscBeat,
+      levBeatMix,
+      levOscHarm,
+      levHarmMix,
+      levFluidBp,
+      levFluidMix,
+      levLp,
+      levPanner,
+      levGain,
+      levWet
+    );
+
+    // -------------------------------------------------------------------------
+    // LAYER 15 (M5): Abyssal Origin Non-Musical Crystalline Sub-Resonance
+    // -------------------------------------------------------------------------
+    const originOsc1 = ctx.createOscillator();
+    originOsc1.type = 'sine';
+    originOsc1.frequency.setValueAtTime(38.0, now);
+
+    const originOsc2 = ctx.createOscillator();
+    originOsc2.type = 'sine';
+    originOsc2.frequency.setValueAtTime(114.2, now);
+    const originOsc2Mix = ctx.createGain();
+    originOsc2Mix.gain.setValueAtTime(0.46, now);
+
+    const originOsc3 = ctx.createOscillator();
+    originOsc3.type = 'sine';
+    originOsc3.frequency.setValueAtTime(287.0, now);
+    const originOsc3Mix = ctx.createGain();
+    originOsc3Mix.gain.setValueAtTime(0.22, now);
+
+    const originOsc3Beat = ctx.createOscillator();
+    originOsc3Beat.type = 'sine';
+    originOsc3Beat.frequency.setValueAtTime(287.34, now);
+    const originOsc3BeatMix = ctx.createGain();
+    originOsc3BeatMix.gain.setValueAtTime(0.16, now);
+
+    const originLp = ctx.createBiquadFilter();
+    originLp.type = 'lowpass';
+    originLp.Q.setValueAtTime(1.2, now);
+    originLp.frequency.setValueAtTime(460, now);
+
+    const originGain = ctx.createGain();
+    originGain.gain.setValueAtTime(0, now);
+
+    const originWet = ctx.createGain();
+    originWet.gain.setValueAtTime(0.55, now);
+
+    originOsc1.connect(originLp);
+    originOsc2.connect(originOsc2Mix);
+    originOsc2Mix.connect(originLp);
+    originOsc3.connect(originOsc3Mix);
+    originOsc3Mix.connect(originLp);
+    originOsc3Beat.connect(originOsc3BeatMix);
+    originOsc3BeatMix.connect(originLp);
+    originLp.connect(originGain);
+    originGain.connect(worldBus);
+    originGain.connect(originWet);
+    originWet.connect(reverbSend);
+
+    originOsc1.start(now);
+    originOsc2.start(now);
+    originOsc3.start(now);
+    originOsc3Beat.start(now);
+
+    this.originGain = originGain;
+    this.persistentSources.push(originOsc1, originOsc2, originOsc3, originOsc3Beat);
+    this.persistentNodes.push(
+      originOsc1,
+      originOsc2,
+      originOsc2Mix,
+      originOsc3,
+      originOsc3Mix,
+      originOsc3Beat,
+      originOsc3BeatMix,
+      originLp,
+      originGain,
+      originWet
+    );
   }
 
   update(telemetry: ShipTelemetry, camRight: Vec3, camForward: Vec3): void {
@@ -1018,6 +1280,9 @@ export class SoundEngine {
     const integrityStep = quantizeIntegrityStep(integrity);
     const altKm = safeFinite(telemetry.altKm, 100);
     const cloudDensity = clamp(safeFinite(telemetry.localCloudDensity, 0), 0, 1);
+    const blackoutFlash = clamp(safeFinite(telemetry.blackoutFlash, 0), 0, 1);
+    const beaconChirpPulse = clamp(safeFinite(telemetry.beaconChirpPulse, 0), 0, 1);
+    const beaconScanProgress = clamp(safeFinite(telemetry.beaconScanProgress, 0), 0, 1);
 
     if (!this.ctx || !this.unlocked || this.ctx.state !== 'running') {
       // Keep edge trackers in sync so unlocking mid-flight causes no spurious triggers.
@@ -1030,6 +1295,10 @@ export class SoundEngine {
       this.prevIntegrityStep = integrityStep;
       this.prevAltKm = altKm;
       this.prevCloudDensity = cloudDensity;
+      this.prevHullStrikeHigh = blackoutFlash > 0.45;
+      this.prevBeaconChirpHigh = beaconChirpPulse > 0.5;
+      this.prevBeaconScan = beaconScanProgress;
+      this.beaconConfirmLatched = beaconScanProgress >= 0.98;
       this.smoothedCloudRate = 0;
       this.edgeInitialized = true;
       return;
@@ -1061,6 +1330,10 @@ export class SoundEngine {
       this.prevIntegrityStep = integrityStep;
       this.prevAltKm = altKm;
       this.prevCloudDensity = cloudDensity;
+      this.prevHullStrikeHigh = blackoutFlash > 0.45;
+      this.prevBeaconChirpHigh = beaconChirpPulse > 0.5;
+      this.prevBeaconScan = beaconScanProgress;
+      this.beaconConfirmLatched = beaconScanProgress >= 0.98;
       this.smoothedCloudRate = 0;
       this.edgeInitialized = true;
     }
@@ -1073,6 +1346,8 @@ export class SoundEngine {
       this.smoothedCloudRate = 0;
       this.prevIntegrityStep = integrityStep;
       this.prevThrottleNotch = throttleNotch;
+      this.prevBeaconScan = beaconScanProgress;
+      this.beaconConfirmLatched = beaconScanProgress >= 0.98;
     }
 
     // -------------------------------------------------------------------------
@@ -1094,6 +1369,10 @@ export class SoundEngine {
       this.prevBookPageTurnSeq = bookPageTurnSeq;
       this.prevIntegrityStep = integrityStep;
       this.prevCloudDensity = cloudDensity;
+      this.prevHullStrikeHigh = blackoutFlash > 0.45;
+      this.prevBeaconChirpHigh = beaconChirpPulse > 0.5;
+      this.prevBeaconScan = beaconScanProgress;
+      this.beaconConfirmLatched = beaconScanProgress >= 0.98;
       this.smoothedCloudRate = 0;
       if (this.worldBus) {
         this.worldBus.gain.cancelScheduledValues(now);
@@ -1110,6 +1389,9 @@ export class SoundEngine {
       this.prevBookPageTurnSeq = bookPageTurnSeq;
       this.prevIntegrityStep = integrityStep;
       this.prevCloudDensity = cloudDensity;
+      this.prevHullStrikeHigh = blackoutFlash > 0.45;
+      this.prevBeaconChirpHigh = beaconChirpPulse > 0.5;
+      this.prevBeaconScan = beaconScanProgress;
       this.smoothedCloudRate = 0;
       if (this.worldBus) {
         this.worldBus.gain.setTargetAtTime(0.0, now, 0.02);
@@ -1126,7 +1408,15 @@ export class SoundEngine {
     const shieldLoad = Math.max(0, safeFinite(telemetry.pressure?.shieldLoad, 0));
     const warningLevel = clamp(safeFinite(telemetry.pressure?.warningLevel, 0), 0, 1);
     const inCalmPocket = Boolean(telemetry.pressure?.inCalmAnomalyPocket);
-    const calmScale = inCalmPocket ? 0.28 : 1.0;
+    const gravityAnomaly = clamp(safeFinite(telemetry.gravityAnomalyStrength, 0), 0, 1);
+    const instrumentDistortion = clamp(safeFinite(telemetry.instrumentDistortion, 0), 0, 1);
+    const blackoutIntensity = clamp(safeFinite(telemetry.blackoutIntensity, 0), 0, 1);
+    const leviathanPulse = clamp(safeFinite(telemetry.leviathanPulse, 0), 0, 1);
+    const radioEchoActive = clamp(safeFinite(telemetry.radioEchoActive, 0), 0, 1);
+
+    // Deep anomalous stillness near the -43,500 km Abyssal Origin / calm pocket
+    const anomalyQuiet = Math.max(inCalmPocket ? 0.88 : 0.0, clamp(gravityAnomaly * 0.90, 0, 0.92));
+    const calmScale = 1.0 - anomalyQuiet;
 
     // Logarithmic airspeed normalization: 0 hover -> ~0.62 cruise -> ~0.91 max atmo -> ~1.25 high-speed
     const normSpeed = clamp(Math.log1p(speedKmS * 4.5) / Math.log1p(5.0), 0, 1.32);
@@ -1213,14 +1503,38 @@ export class SoundEngine {
     }
 
     // -------------------------------------------------------------------------
-    // LAYER 2: Gravity Core Deep Infrasonic Hum + Blackout / Restart Transients
+    // LAYER 2: Gravity Core Deep Infrasonic Hum + Hull-Strike Blackout & Reboot
     // -------------------------------------------------------------------------
+    // Direct hull-strike lightning detonation on rising edge of blackoutFlash > 0.45
+    this.hullStrikeCooldown = Math.max(0, this.hullStrikeCooldown - dt);
+    if (!this.prevHullStrikeHigh && blackoutFlash > 0.45 && this.hullStrikeCooldown <= 0) {
+      this.prevHullStrikeHigh = true;
+      this.hullStrikeCooldown = 1.2;
+      this.spawnHullStrikeBlackoutBang();
+    } else if (blackoutFlash < 0.25) {
+      this.prevHullStrikeHigh = false;
+    }
+
     const coreActive = corePower >= 0.05;
     const prevCoreActive = this.prevCorePower >= 0.05;
+    const coreStepUp = corePower - this.prevCorePower;
+    this.rebootRelayCooldown = Math.max(0, this.rebootRelayCooldown - dt);
+
     if (prevCoreActive && !coreActive) {
       this.spawnCorePowerDown();
     } else if (!prevCoreActive && coreActive) {
       this.spawnCoreReboot();
+    }
+
+    // Staggered reboot physical relay clacks as core power steps/flickers upward
+    if (
+      !presetJumped &&
+      coreStepUp > 0.12 &&
+      this.prevCorePower < 0.92 &&
+      this.rebootRelayCooldown <= 0
+    ) {
+      this.spawnRebootRelayClack(corePower);
+      this.rebootRelayCooldown = 0.085;
     }
     this.prevCorePower = corePower;
 
@@ -1401,7 +1715,8 @@ export class SoundEngine {
     const ultraDepth = smoothstep(-140.0, -32000.0, altKm);
     if (this.abyssGain && this.abyssOsc3Gain) {
       const slowBreath = 0.72 + 0.28 * Math.sin(t * 0.52 + 0.8);
-      const targetAbyssGain = (abyssDepth * 0.14 + ultraDepth * 0.085) * slowBreath;
+      const abyssStillness = 1.0 - 0.58 * anomalyQuiet;
+      const targetAbyssGain = (abyssDepth * 0.14 + ultraDepth * 0.085) * slowBreath * abyssStillness;
       this.abyssGain.gain.setTargetAtTime(safeGain(targetAbyssGain, 0.26), now, 0.25);
       this.abyssOsc3Gain.gain.setTargetAtTime(safeGain(0.14 + ultraDepth * 0.26, 0.45), now, 0.30);
     }
@@ -1610,13 +1925,131 @@ export class SoundEngine {
     // -------------------------------------------------------------------------
     // LAYER 12 (M3+): Liquid Metallic Hydrogen Geomagnetic Dynamo Hum (< -12,000 km)
     // -------------------------------------------------------------------------
-    const metallicFactor = smoothstep(-11500.0, -18500.0, altKm) * (inCalmPocket ? 0.04 : 1.0);
+    const metallicFactor = smoothstep(-11500.0, -18500.0, altKm) * Math.min(calmScale, inCalmPocket ? 0.04 : 1.0);
     if (this.dynamoGain) {
       const dynamoSwell = 0.78 + 0.22 * Math.sin(t * 0.41 + 1.9);
       this.dynamoGain.gain.setTargetAtTime(
         safeGain(metallicFactor * 0.045 * dynamoSwell, 0.048),
         now,
         0.28
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // LAYER 13 (M4/M5): UAP Proximity Electromagnetic Interference (drops on blackout)
+    // -------------------------------------------------------------------------
+    const emiPowerGate =
+      blackoutIntensity > 0.6
+        ? 0.0
+        : smoothstep(0.60, 0.35, blackoutIntensity) * (coreActive ? 1.0 : 0.0);
+    const emiStutter =
+      instrumentDistortion > 0.45
+        ? 0.78 + 0.22 * Math.sin(t * 17.3) * Math.cos(t * 29.1)
+        : 1.0;
+
+    if (this.emiHumGain && this.emiHissGain) {
+      const targetHum = instrumentDistortion * 0.038 * emiStutter * emiPowerGate;
+      const targetHiss = Math.pow(instrumentDistortion, 1.15) * 0.026 * emiPowerGate;
+      const emiTau = emiPowerGate < 0.05 ? 0.025 : 0.10;
+      this.emiHumGain.gain.setTargetAtTime(safeGain(targetHum, 0.048), now, emiTau);
+      this.emiHissGain.gain.setTargetAtTime(safeGain(targetHiss, 0.036), now, emiTau);
+    }
+
+    this.emiCrackleCooldown -= dt;
+    const activeEmi = instrumentDistortion * emiPowerGate;
+    if (activeEmi > 0.22 && this.emiCrackleCooldown <= 0) {
+      this.spawnEmiStaticTick(activeEmi);
+      this.emiCrackleCooldown = randRange(0.11, 0.48) / clamp(activeEmi * 1.4, 0.25, 1.4);
+    }
+
+    // -------------------------------------------------------------------------
+    // LAYER 14 (M5): Directional Atmospheric Leviathan Infrasound (21-32 + 44 Hz)
+    // -------------------------------------------------------------------------
+    if (
+      this.levGain &&
+      this.levPanner &&
+      this.levLp &&
+      this.levOscSub &&
+      this.levOscBeat &&
+      this.levOscHarm
+    ) {
+      const levDir = telemetry.leviathanDirWorld;
+      const levPan = levDir && camRight ? safePan(dot3(levDir, camRight) * 0.90) : 0;
+      const levFront =
+        levDir && camForward ? clamp(safeFinite(dot3(levDir, camForward), 0), -1, 1) * 0.5 + 0.5 : 0.5;
+
+      this.levPanner.pan.setTargetAtTime(levPan, now, 0.14);
+
+      if (leviathanPulse > 0.02) {
+        const subHz = lerp(21.5, 31.5, Math.pow(leviathanPulse, 0.72));
+        const harmHz = lerp(41.5, 46.5, leviathanPulse);
+        this.levOscSub.frequency.setTargetAtTime(safeFreq(ctx, subHz), now, 0.20);
+        this.levOscBeat.frequency.setTargetAtTime(safeFreq(ctx, subHz + 0.58), now, 0.20);
+        this.levOscHarm.frequency.setTargetAtTime(safeFreq(ctx, harmHz), now, 0.20);
+        this.levLp.frequency.setTargetAtTime(safeFreq(ctx, lerp(66, 114, levFront * leviathanPulse)), now, 0.20);
+        this.levGain.gain.setTargetAtTime(safeGain(leviathanPulse * 0.24, 0.28), now, 0.16);
+      } else {
+        this.levGain.gain.setTargetAtTime(0.0, now, 0.22);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // LAYER 15 (M4/M5): Li Jun Hardware Transponder Ping & Data-Capture Handshake
+    // -------------------------------------------------------------------------
+    const beaconDir = telemetry.beaconDirWorld;
+    const beaconPan = beaconDir && camRight ? safePan(dot3(beaconDir, camRight) * 0.88) : 0;
+    const beaconFront =
+      beaconDir && camForward ? clamp(safeFinite(dot3(beaconDir, camForward), 0), -1, 1) * 0.5 + 0.5 : 0.5;
+
+    this.beaconChirpCooldown = Math.max(0, this.beaconChirpCooldown - dt);
+    if (!this.prevBeaconChirpHigh && beaconChirpPulse > 0.5 && this.beaconChirpCooldown <= 0) {
+      this.prevBeaconChirpHigh = true;
+      this.beaconChirpCooldown = 0.35;
+      this.spawnBeaconDoublePing(beaconPan, beaconFront);
+    } else if (beaconChirpPulse < 0.32) {
+      this.prevBeaconChirpHigh = false;
+    }
+
+    if (beaconScanProgress < 0.25) {
+      this.beaconConfirmLatched = false;
+    }
+    this.fskTickCooldown = Math.max(0, this.fskTickCooldown - dt);
+    if (coreActive && !presetJumped) {
+      if (
+        beaconScanProgress >= 0.05 &&
+        beaconScanProgress < 0.98 &&
+        beaconScanProgress > this.prevBeaconScan + 0.0004 &&
+        this.fskTickCooldown <= 0
+      ) {
+        this.spawnBeaconFskTick(beaconPan * 0.35);
+        this.fskTickCooldown = randRange(0.068, 0.105);
+      }
+      if (!this.beaconConfirmLatched && this.prevBeaconScan < 0.98 && beaconScanProgress >= 0.98) {
+        this.beaconConfirmLatched = true;
+        this.spawnBeaconCaptureConfirm();
+      }
+    }
+    this.prevBeaconScan = beaconScanProgress;
+
+    // -------------------------------------------------------------------------
+    // LAYER 16 (M5): Uncanny Distorted Long-Wave Radio Echoes (<-90 km / Origin)
+    // -------------------------------------------------------------------------
+    this.radioBurstCooldown -= dt;
+    if (radioEchoActive > 0.15 && coreActive && this.radioBurstCooldown <= 0) {
+      this.spawnGhostRadioEchoBurst(radioEchoActive);
+      this.radioBurstCooldown = randRange(3.6, 6.8);
+    }
+
+    // -------------------------------------------------------------------------
+    // LAYER 17 (M5): Abyssal Origin Anomalous Crystalline Sub-Resonance
+    // -------------------------------------------------------------------------
+    if (this.originGain) {
+      const originPresence = clamp(Math.max(inCalmPocket ? 0.78 : 0.0, gravityAnomaly), 0, 1.0);
+      const originBreath = (0.62 + 0.38 * shapedPulse) * (0.82 + 0.18 * Math.sin(t * 0.37));
+      this.originGain.gain.setTargetAtTime(
+        safeGain(originPresence * originBreath * 0.034, 0.036),
+        now,
+        0.30
       );
     }
   }
@@ -2718,6 +3151,532 @@ export class SoundEngine {
 
     // ringOsc (t0 + 0.215..0.285) strictly outlasts all 3 short cleave impulses (max t0 + ~0.115)
     this.registerTransientVoice(nodes, sources, ringOsc, ringDur + 0.04);
+  }
+
+  // Dry 2.8-5.5 kHz avionics receiver dropout static tick during UAP electromagnetic interference
+  private spawnEmiStaticTick(intensity: number): void {
+    if (!this.ctx || !this.worldBus || !this.buffers) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.004;
+    const dur = randRange(0.006, 0.016);
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.buffers.white;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.setValueAtTime(2.6, t0);
+    bp.frequency.setValueAtTime(safeFreq(ctx, randRange(2850, 5450)), t0);
+
+    const gain = ctx.createGain();
+    const peak = safeGain((0.014 + 0.022 * intensity) * randRange(0.65, 1.15), 0.042);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(safeExpGain(peak), t0 + 0.0012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(safePan(randRange(-0.48, 0.48)), t0);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(pan);
+    pan.connect(this.worldBus);
+
+    src.start(t0, randRange(0, Math.max(0.1, this.buffers.white.duration - 0.5)));
+    src.stop(t0 + dur + 0.012);
+
+    this.registerTransientVoice([src, bp, gain, pan], [src], src, dur + 0.025);
+  }
+
+  // Visceral ~0.4s direct hull-strike electric discharge crack + heavy glass-dome pressure bang
+  private spawnHullStrikeBlackoutBang(): void {
+    if (!this.ctx || !this.worldBus || !this.buffers) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.004;
+    const nodes: AudioNode[] = [];
+    const sources: AudioScheduledSourceNode[] = [];
+
+    // Soft-clipping limiter stage so the direct strike hits viscerally without speaker distortion
+    const strikeClip = ctx.createWaveShaper();
+    if (this.hullSatCurve) {
+      strikeClip.curve = this.hullSatCurve;
+    }
+    strikeClip.oversample = 'none';
+    const outGain = ctx.createGain();
+    outGain.gain.setValueAtTime(0.78, t0);
+    strikeClip.connect(outGain);
+    outGain.connect(this.worldBus);
+    nodes.push(strikeClip, outGain);
+
+    // 1. High-voltage canopy discharge arc snap (0..0.068s)
+    const arcDur = 0.068;
+    const arcSrc = ctx.createBufferSource();
+    arcSrc.buffer = this.buffers.white;
+    const arcBp = ctx.createBiquadFilter();
+    arcBp.type = 'bandpass';
+    arcBp.Q.setValueAtTime(1.15, t0);
+    arcBp.frequency.setValueAtTime(2650, t0);
+    arcBp.frequency.exponentialRampToValueAtTime(720, t0 + arcDur);
+    const arcGain = ctx.createGain();
+    arcGain.gain.setValueAtTime(0.0001, t0);
+    arcGain.gain.linearRampToValueAtTime(0.62, t0 + 0.0025);
+    arcGain.gain.exponentialRampToValueAtTime(0.0001, t0 + arcDur);
+
+    const whipOsc = ctx.createOscillator();
+    whipOsc.type = 'triangle';
+    whipOsc.frequency.setValueAtTime(3600, t0);
+    whipOsc.frequency.exponentialRampToValueAtTime(240, t0 + 0.042);
+    const whipGain = ctx.createGain();
+    whipGain.gain.setValueAtTime(0.0001, t0);
+    whipGain.gain.linearRampToValueAtTime(0.36, t0 + 0.0018);
+    whipGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.045);
+
+    arcSrc.connect(arcBp);
+    arcBp.connect(arcGain);
+    arcGain.connect(strikeClip);
+    whipOsc.connect(whipGain);
+    whipGain.connect(strikeClip);
+
+    arcSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.white.duration - 0.5)));
+    arcSrc.stop(t0 + arcDur + 0.015);
+    whipOsc.start(t0);
+    whipOsc.stop(t0 + 0.055);
+    nodes.push(arcSrc, arcBp, arcGain, whipOsc, whipGain);
+    sources.push(arcSrc, whipOsc);
+
+    // 2. Heavy spherical glass-dome sub-bass pressure bang + shell ring (0..0.41s)
+    const subDur = 0.41;
+    const subOsc = ctx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(86.0, t0);
+    subOsc.frequency.exponentialRampToValueAtTime(23.0, t0 + subDur * 0.85);
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.0001, t0);
+    subGain.gain.linearRampToValueAtTime(0.68, t0 + 0.010);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, t0 + subDur);
+
+    const blastDur = 0.36;
+    const blastSrc = ctx.createBufferSource();
+    blastSrc.buffer = this.buffers.brown;
+    const blastLp = ctx.createBiquadFilter();
+    blastLp.type = 'lowpass';
+    blastLp.Q.setValueAtTime(1.9, t0);
+    blastLp.frequency.setValueAtTime(220, t0);
+    blastLp.frequency.exponentialRampToValueAtTime(42, t0 + blastDur);
+    const blastGain = ctx.createGain();
+    blastGain.gain.setValueAtTime(0.0001, t0);
+    blastGain.gain.linearRampToValueAtTime(0.54, t0 + 0.012);
+    blastGain.gain.exponentialRampToValueAtTime(0.0001, t0 + blastDur);
+
+    const ringDur = 0.34;
+    const ringOsc = ctx.createOscillator();
+    ringOsc.type = 'sine';
+    ringOsc.frequency.setValueAtTime(386, t0);
+    ringOsc.frequency.exponentialRampToValueAtTime(366, t0 + ringDur);
+    const ringGain = ctx.createGain();
+    ringGain.gain.setValueAtTime(0.0001, t0);
+    ringGain.gain.linearRampToValueAtTime(0.14, t0 + 0.005);
+    ringGain.gain.exponentialRampToValueAtTime(0.0001, t0 + ringDur);
+
+    subOsc.connect(subGain);
+    subGain.connect(strikeClip);
+    blastSrc.connect(blastLp);
+    blastLp.connect(blastGain);
+    blastGain.connect(strikeClip);
+    ringOsc.connect(ringGain);
+    ringGain.connect(strikeClip);
+
+    subOsc.start(t0);
+    subOsc.stop(t0 + subDur + 0.03);
+    blastSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.brown.duration - 0.8)));
+    blastSrc.stop(t0 + blastDur + 0.025);
+    ringOsc.start(t0);
+    ringOsc.stop(t0 + ringDur + 0.025);
+
+    nodes.push(subOsc, subGain, blastSrc, blastLp, blastGain, ringOsc, ringGain);
+    sources.push(subOsc, blastSrc, ringOsc);
+
+    this.registerTransientVoice(nodes, sources, subOsc, subDur + 0.05);
+  }
+
+  // Physical heavy contactor / solenoid relay clack during staggered gravity-core reboot flicker
+  private spawnRebootRelayClack(powerLevel: number): void {
+    if (!this.ctx || !this.worldBus || !this.buffers) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.004;
+    const thunkDur = 0.034;
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(safePan(randRange(-0.22, 0.22)), t0);
+    pan.connect(this.worldBus);
+
+    const snapOsc = ctx.createOscillator();
+    snapOsc.type = 'triangle';
+    snapOsc.frequency.setValueAtTime(1680, t0);
+    snapOsc.frequency.exponentialRampToValueAtTime(660, t0 + 0.012);
+    const snapGain = ctx.createGain();
+    snapGain.gain.setValueAtTime(0.0001, t0);
+    snapGain.gain.linearRampToValueAtTime(safeExpGain(0.042 * (0.5 + 0.5 * powerLevel)), t0 + 0.0012);
+    snapGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.013);
+
+    const sparkSrc = ctx.createBufferSource();
+    sparkSrc.buffer = this.buffers.white;
+    const sparkBp = ctx.createBiquadFilter();
+    sparkBp.type = 'bandpass';
+    sparkBp.Q.setValueAtTime(2.4, t0);
+    sparkBp.frequency.setValueAtTime(2950, t0);
+    const sparkGain = ctx.createGain();
+    sparkGain.gain.setValueAtTime(0.0001, t0);
+    sparkGain.gain.linearRampToValueAtTime(0.028, t0 + 0.001);
+    sparkGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.007);
+
+    const thunkOsc = ctx.createOscillator();
+    thunkOsc.type = 'sine';
+    thunkOsc.frequency.setValueAtTime(195, t0);
+    thunkOsc.frequency.exponentialRampToValueAtTime(82, t0 + thunkDur);
+    const thunkGain = ctx.createGain();
+    thunkGain.gain.setValueAtTime(0.0001, t0);
+    thunkGain.gain.linearRampToValueAtTime(safeExpGain(0.068 * (0.45 + 0.55 * powerLevel)), t0 + 0.0025);
+    thunkGain.gain.exponentialRampToValueAtTime(0.0001, t0 + thunkDur);
+
+    snapOsc.connect(snapGain);
+    snapGain.connect(pan);
+    sparkSrc.connect(sparkBp);
+    sparkBp.connect(sparkGain);
+    sparkGain.connect(pan);
+    thunkOsc.connect(thunkGain);
+    thunkGain.connect(pan);
+
+    snapOsc.start(t0);
+    snapOsc.stop(t0 + 0.018);
+    sparkSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.white.duration - 0.5)));
+    sparkSrc.stop(t0 + 0.011);
+    thunkOsc.start(t0);
+    thunkOsc.stop(t0 + thunkDur + 0.015);
+
+    this.registerTransientVoice(
+      [pan, snapOsc, snapGain, sparkSrc, sparkBp, sparkGain, thunkOsc, thunkGain],
+      [snapOsc, sparkSrc, thunkOsc],
+      thunkOsc,
+      thunkDur + 0.025
+    );
+  }
+
+  // Lonely submarine-like directional double-ping transponder chirp (1320 -> 1180 Hz) from Li Jun hardware
+  private spawnBeaconDoublePing(panVal: number, frontFactor: number): void {
+    if (!this.ctx || !this.worldBus) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.006;
+    const nodes: AudioNode[] = [];
+    const sources: AudioScheduledSourceNode[] = [];
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.setValueAtTime(1.1, t0);
+    lp.frequency.setValueAtTime(safeFreq(ctx, lerp(1420, 2320, frontFactor)), t0);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(safePan(panVal), t0);
+
+    lp.connect(pan);
+    pan.connect(this.worldBus);
+    nodes.push(lp, pan);
+
+    if (this.reverbSend) {
+      const wet = ctx.createGain();
+      wet.gain.setValueAtTime(0.36, t0);
+      pan.connect(wet);
+      wet.connect(this.reverbSend);
+      nodes.push(wet);
+    }
+
+    const pings = [
+      { offset: 0.0, hz: 1320, dur: 0.055, amp: 0.052 },
+      { offset: 0.086, hz: 1180, dur: 0.062, amp: 0.040 },
+    ];
+
+    let lastOsc: OscillatorNode | null = null;
+    for (const p of pings) {
+      const st = t0 + p.offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.hz, st);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.linearRampToValueAtTime(safeExpGain(p.amp * (0.72 + 0.28 * frontFactor)), st + 0.0035);
+      g.gain.exponentialRampToValueAtTime(0.0001, st + p.dur);
+
+      osc.connect(g);
+      g.connect(lp);
+      osc.start(st);
+      osc.stop(st + p.dur + 0.015);
+
+      nodes.push(osc, g);
+      sources.push(osc);
+      lastOsc = osc;
+    }
+
+    if (lastOsc) {
+      this.registerTransientVoice(nodes, sources, lastOsc, 0.19);
+    }
+  }
+
+  // Quiet FSK telemetry handshake packet tick (960 / 1140 Hz, <= 0.025 gain) while capturing beacon log
+  private spawnBeaconFskTick(panVal: number): void {
+    if (!this.ctx || !this.worldBus) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.003;
+    const dur = 0.019;
+    const hz = Math.random() < 0.5 ? 960 : 1140;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(hz, t0);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1600, t0);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(0.020, t0 + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(safePan(panVal), t0);
+
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(pan);
+    pan.connect(this.worldBus);
+
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.012);
+
+    this.registerTransientVoice([osc, lp, g, pan], [osc], osc, dur + 0.025);
+  }
+
+  // Clean muted two-tone avionics capture-complete chime when black-box handshake reaches >= 0.98
+  private spawnBeaconCaptureConfirm(): void {
+    if (!this.ctx || !this.worldBus) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.006;
+    const nodes: AudioNode[] = [];
+    const sources: AudioScheduledSourceNode[] = [];
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1550, t0);
+    lp.connect(this.worldBus);
+    nodes.push(lp);
+
+    if (this.reverbSend) {
+      const wet = ctx.createGain();
+      wet.gain.setValueAtTime(0.22, t0);
+      lp.connect(wet);
+      wet.connect(this.reverbSend);
+      nodes.push(wet);
+    }
+
+    const tones = [
+      { offset: 0.0, hz: 740, dur: 0.092, amp: 0.034 },
+      { offset: 0.095, hz: 988, dur: 0.145, amp: 0.038 },
+    ];
+
+    let lastOsc: OscillatorNode | null = null;
+    for (const tn of tones) {
+      const st = t0 + tn.offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(tn.hz, st);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.linearRampToValueAtTime(tn.amp, st + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, st + tn.dur);
+
+      osc.connect(g);
+      g.connect(lp);
+      osc.start(st);
+      osc.stop(st + tn.dur + 0.018);
+
+      nodes.push(osc, g);
+      sources.push(osc);
+      lastOsc = osc;
+    }
+
+    if (lastOsc) {
+      this.registerTransientVoice(nodes, sources, lastOsc, 0.28);
+    }
+  }
+
+  // Sparse ghostly shortwave static burst shaped by dual vocal-tract formant filters (gain <= 0.042)
+  private spawnGhostRadioEchoBurst(strength: number): void {
+    if (!this.ctx || !this.worldBus || !this.buffers) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.01;
+    const sylCount = Math.random() < 0.5 ? 3 : 4;
+
+    // Build syllabic formant trajectory first so totalDur strictly encloses all scheduled ramps
+    interface SyllableSpec {
+      start: number;
+      peakT: number;
+      end: number;
+      f1Start: number;
+      f1End: number;
+      f2Start: number;
+      f2End: number;
+      weight: number;
+    }
+    const syllables: SyllableSpec[] = [];
+    let cursor = 0.16;
+    for (let s = 0; s < sylCount; s++) {
+      const sDur = randRange(0.20, 0.31);
+      const start = t0 + cursor;
+      const peakT = start + sDur * 0.36;
+      const end = start + sDur;
+      syllables.push({
+        start,
+        peakT,
+        end,
+        f1Start: randRange(385, 625),
+        f1End: randRange(390, 635),
+        f2Start: randRange(1060, 1820),
+        f2End: randRange(1080, 1840),
+        weight: s === 0 ? 0.85 : s === 1 ? 1.0 : randRange(0.55, 0.88),
+      });
+      cursor += sDur + randRange(0.08, 0.16);
+    }
+    const totalDur = cursor + 0.26;
+
+    const nodes: AudioNode[] = [];
+    const sources: AudioScheduledSourceNode[] = [];
+
+    // Narrowband SSB long-wave radio passband + stereo pan + canyon/abyss reverb send
+    const radioHp = ctx.createBiquadFilter();
+    radioHp.type = 'highpass';
+    radioHp.frequency.setValueAtTime(320, t0);
+
+    const radioLp = ctx.createBiquadFilter();
+    radioLp.type = 'lowpass';
+    radioLp.frequency.setValueAtTime(2550, t0);
+
+    const masterBurstGain = ctx.createGain();
+    const masterPeak = safeGain((0.026 + 0.016 * clamp(strength, 0, 1)) * randRange(0.88, 1.04), 0.042);
+    masterBurstGain.gain.setValueAtTime(0.0001, t0);
+    masterBurstGain.gain.linearRampToValueAtTime(safeExpGain(masterPeak), t0 + 0.14);
+    masterBurstGain.gain.linearRampToValueAtTime(safeExpGain(masterPeak * 0.82), t0 + totalDur - 0.22);
+    masterBurstGain.gain.exponentialRampToValueAtTime(0.0001, t0 + totalDur);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(safePan(randRange(-0.28, 0.28)), t0);
+
+    radioHp.connect(radioLp);
+    radioLp.connect(masterBurstGain);
+    masterBurstGain.connect(pan);
+    pan.connect(this.worldBus);
+    nodes.push(radioHp, radioLp, masterBurstGain, pan);
+
+    if (this.reverbSend) {
+      const wet = ctx.createGain();
+      wet.gain.setValueAtTime(0.45, t0);
+      pan.connect(wet);
+      wet.connect(this.reverbSend);
+      nodes.push(wet);
+    }
+
+    // 1. Shortwave static bed
+    const staticSrc = ctx.createBufferSource();
+    staticSrc.buffer = this.buffers.white;
+    staticSrc.loop = true;
+    const staticMix = ctx.createGain();
+    staticMix.gain.setValueAtTime(0.48, t0);
+    staticSrc.connect(staticMix);
+    staticMix.connect(radioHp);
+    staticSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.white.duration - 1.0)));
+    staticSrc.stop(t0 + totalDur + 0.04);
+    nodes.push(staticSrc, staticMix);
+    sources.push(staticSrc);
+
+    // 2. Faint drifting SSB heterodyne carrier whistle
+    const hetOsc = ctx.createOscillator();
+    hetOsc.type = 'sine';
+    const hetStart = randRange(1480, 1940);
+    hetOsc.frequency.setValueAtTime(safeFreq(ctx, hetStart), t0);
+    hetOsc.frequency.linearRampToValueAtTime(safeFreq(ctx, hetStart + randRange(-42, 42)), t0 + totalDur);
+    const hetMix = ctx.createGain();
+    hetMix.gain.setValueAtTime(0.11, t0);
+    hetOsc.connect(hetMix);
+    hetMix.connect(radioHp);
+    hetOsc.start(t0);
+    hetOsc.stop(t0 + totalDur + 0.02);
+    nodes.push(hetOsc, hetMix);
+    sources.push(hetOsc);
+
+    // 3. Warped glottal + aspiration source shaped by dual vocal-tract formants (F1 & F2)
+    const glottalOsc = ctx.createOscillator();
+    glottalOsc.type = 'sawtooth';
+    const f0Voice = randRange(132, 162);
+    glottalOsc.frequency.setValueAtTime(safeFreq(ctx, f0Voice), t0);
+    glottalOsc.frequency.linearRampToValueAtTime(safeFreq(ctx, f0Voice * randRange(0.88, 1.08)), t0 + totalDur);
+    const glottalMix = ctx.createGain();
+    glottalMix.gain.setValueAtTime(0.38, t0);
+
+    const breathSrc = ctx.createBufferSource();
+    breathSrc.buffer = this.buffers.pink;
+    breathSrc.loop = true;
+    const breathMix = ctx.createGain();
+    breathMix.gain.setValueAtTime(0.65, t0);
+
+    const formantF1 = ctx.createBiquadFilter();
+    formantF1.type = 'bandpass';
+    formantF1.Q.setValueAtTime(7.5, t0);
+    formantF1.frequency.setValueAtTime(syllables[0].f1Start, t0);
+
+    const formantF2 = ctx.createBiquadFilter();
+    formantF2.type = 'bandpass';
+    formantF2.Q.setValueAtTime(9.0, t0);
+    formantF2.frequency.setValueAtTime(syllables[0].f2Start, t0);
+    const f2Mix = ctx.createGain();
+    f2Mix.gain.setValueAtTime(0.78, t0);
+
+    const sylGate = ctx.createGain();
+    sylGate.gain.setValueAtTime(0.0001, t0);
+
+    for (const syl of syllables) {
+      formantF1.frequency.setValueAtTime(safeFreq(ctx, syl.f1Start), syl.start);
+      formantF1.frequency.exponentialRampToValueAtTime(safeFreq(ctx, syl.f1End), syl.end);
+      formantF2.frequency.setValueAtTime(safeFreq(ctx, syl.f2Start), syl.start);
+      formantF2.frequency.exponentialRampToValueAtTime(safeFreq(ctx, syl.f2End), syl.end);
+
+      sylGate.gain.setValueAtTime(0.0001, syl.start);
+      sylGate.gain.linearRampToValueAtTime(safeExpGain(0.92 * syl.weight), syl.peakT);
+      sylGate.gain.exponentialRampToValueAtTime(0.0001, syl.end);
+    }
+
+    glottalOsc.connect(glottalMix);
+    breathSrc.connect(breathMix);
+    glottalMix.connect(formantF1);
+    glottalMix.connect(formantF2);
+    breathMix.connect(formantF1);
+    breathMix.connect(formantF2);
+
+    formantF1.connect(sylGate);
+    formantF2.connect(f2Mix);
+    f2Mix.connect(sylGate);
+    sylGate.connect(radioHp);
+
+    glottalOsc.start(t0);
+    glottalOsc.stop(t0 + totalDur + 0.02);
+    breathSrc.start(t0, randRange(0, Math.max(0.1, this.buffers.pink.duration - 1.0)));
+    breathSrc.stop(t0 + totalDur + 0.02);
+
+    nodes.push(glottalOsc, glottalMix, breathSrc, breathMix, formantF1, formantF2, f2Mix, sylGate);
+    sources.push(glottalOsc, breathSrc);
+
+    // staticSrc (t0 + totalDur + 0.04) strictly outlasts all other sources in this voice
+    this.registerTransientVoice(nodes, sources, staticSrc, totalDur + 0.06);
   }
 
   dispose(): void {

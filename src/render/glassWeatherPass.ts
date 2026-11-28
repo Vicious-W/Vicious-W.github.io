@@ -42,6 +42,10 @@ uniform float uImploded;
 uniform float uImplosionTimer;
 uniform float uCalmPocket;
 
+uniform float uBlackoutFlash;
+uniform float uBlackoutIntensity;
+uniform float uGravityAnomalyStrength;
+
 const vec3 SPHERE_CENTER = vec3(${GLASS_SPHERE_CENTER[0].toFixed(3)}, ${GLASS_SPHERE_CENTER[1].toFixed(3)}, ${GLASS_SPHERE_CENTER[2].toFixed(3)});
 const float SPHERE_R = ${GLASS_SPHERE_RADIUS.toFixed(3)};
 
@@ -72,6 +76,11 @@ vec2 hash22(vec2 p) {
 
 float safeAtan(float y, float x) {
   return (abs(x) + abs(y) < 1e-6) ? 0.0 : atan(y, x);
+}
+
+float cabinLiveFactor() {
+  return clamp(uGravityCorePower, 0.0, 1.0) *
+         (1.0 - smoothstep(0.15, 0.50, clamp(uBlackoutIntensity, 0.0, 1.0)));
 }
 
 float intersectGlassSphere(vec3 rd) {
@@ -182,10 +191,11 @@ vec4 evalRainAndHail(vec3 sDir) {
   float dirLobe = pow(clamp(dot(sDir, flashDir) * 0.5 + 0.5, 0.0, 1.0), 2.8);
   float glancing = 0.22 + 0.78 * smoothstep(0.10, 0.76, noseAngle);
 
+  float cabinLive = cabinLiveFactor();
   vec3 flashLit = uFlashColor * clamp((uNearFlash * 2.15 * dirLobe + uTotalFlash * 0.026 * dirLobe) * glancing, 0.0, 2.4);
-  vec3 beaconLit = COL_CRIMSON * (uBeaconIntensity * 0.58 * glancing);
+  vec3 beaconLit = COL_CRIMSON * (uBeaconIntensity * 0.58 * glancing * cabinLive);
   float lowerGlass = smoothstep(0.08, -0.52, sDir.y) * smoothstep(0.20, -0.40, sDir.z);
-  vec3 consoleLit = COL_RADAR_DIM * (0.16 * lowerGlass * clamp(uGravityCorePower, 0.0, 1.0));
+  vec3 consoleLit = COL_RADAR_DIM * (0.16 * lowerGlass * cabinLive);
 
   vec3 rgb = (darkAmbient + flashLit + beaconLit + consoleLit) * specSum * 0.60;
   float alpha = clamp(bodySum * mix(0.012, 0.038, clamp(uNearFlash * dirLobe + uBeaconIntensity * 0.4, 0.0, 1.0)), 0.0, 0.045);
@@ -580,10 +590,10 @@ vec4 evalPressureStressAndCracks(vec3 sDir) {
   vec3 silverSpec = vec3(0.78, 0.86, 0.96) * (0.34 + uNearFlash * 1.55 + uTotalFlash * 0.08) +
                     uFlashColor * (uNearFlash * 0.85);
 
-  // Subtle dark-red warning glint strictly on downward-facing cleavage bevels
+  // Subtle dark-red warning glint strictly on downward-facing cleavage bevels (extinguished during dead-cabin blackout)
   float downDot = smoothstep(0.35, 0.78, dot(nView, vec2(0.0, -1.0))) * bevelPeak;
   float warnBeat = 0.55 + 0.45 * sin(uTime * mix(4.2, 8.2, warn));
-  vec3 redBevel = vec3(0.45, 0.024, 0.018) * (warn * warnBeat * 0.65 + uBeaconIntensity * 0.32);
+  vec3 redBevel = vec3(0.45, 0.024, 0.018) * ((warn * warnBeat * 0.65 + uBeaconIntensity * 0.32) * cabinLiveFactor());
 
   vec3 bevelCol = silverSpec * litSilver + redBevel * downDot;
   bevelCol += vec3(1.85, 1.95, 2.15) * implFlash * (bevelPeak * 1.15 + crackBody * 0.45);
@@ -598,6 +608,54 @@ vec4 evalPressureStressAndCracks(vec3 sDir) {
   vec3 outRgb = delamCol + bevelCol + frostCol + rimCol;
   float outAlpha = clamp(delamAlpha + frostAlpha + rimAlpha, 0.0, 0.92);
   return vec4(outRgb, outAlpha);
+}
+
+// ---------------------------------------------------------------------------
+// 4. Direct Hull-Strike Corona Flash & Abyssal Gravitational Lensing Shimmer
+// ---------------------------------------------------------------------------
+
+vec3 evalHullStrikeFlash(vec3 sDir) {
+  float bf = clamp(uBlackoutFlash, 0.0, 1.0);
+  if (bf <= 0.01) return vec3(0.0);
+
+  float fwdAlign = clamp(-sDir.z, -1.0, 1.0);
+  float radAng = acos(fwdAlign);
+  float ang = safeAtan(sDir.y, sDir.x);
+  float sinRad = max(sin(radAng), 0.14);
+
+  // Blinding pale blue-white dielectric sheet glare across the curved outer canopy
+  float rimEnv = 0.28 + 0.92 * smoothstep(0.12, 0.96, radAng) + 0.26 * max(sDir.y, 0.0);
+  vec3 glare = vec3(0.76, 0.90, 1.52) * (pow(bf, 1.45) * 2.35 * rimEnv);
+
+  // Razor-sharp radial corona spider arcs snapping inward from the outer dome rim
+  float snapSeed = floor(uTime * 28.0);
+  float uSp = (ang / TAU + 0.5) * 12.0;
+  float secId = mod(floor(uSp), 12.0);
+  float secLocal = (fract(uSp) - 0.5) * (TAU / 12.0);
+
+  float sRnd = hash11(secId * 19.7 + snapSeed * 3.1);
+  float kinkMain = triFold(radAng * 12.5 + secId * 2.7 + sRnd * 4.0) * 0.14 +
+                   triFold(radAng * 31.0 - sRnd * 7.0) * 0.052;
+  float dMain = abs(secLocal - kinkMain) * sinRad;
+  float reachMask = smoothstep(0.16, 0.68, radAng + bf * 0.34) * smoothstep(0.15, 0.85, sRnd + bf * 0.55);
+
+  float wCore = mix(0.0014, 0.0038, bf);
+  float spiderCore = smoothstep(wCore, wCore * 0.12, dMain) * reachMask;
+  float spiderGlow = exp(-dMain * 105.0) * reachMask * 0.55;
+
+  // Secondary forked spider capillary branches snapping off outer rim
+  float uSub = (ang / TAU + 0.5) * 24.0 + 0.27;
+  float subId = mod(floor(uSub), 24.0);
+  float subLocal = (fract(uSub) - 0.5) * (TAU / 24.0);
+  float subKink = triFold(radAng * 21.0 + subId * 4.3 + snapSeed * 0.7) * 0.085;
+  float dSub = abs(subLocal - subKink) * sinRad;
+  float subReach = smoothstep(0.36, 0.82, radAng + bf * 0.22);
+  float subArc = smoothstep(wCore * 0.68, wCore * 0.10, dSub) * subReach * 0.80;
+
+  vec3 arcCol = vec3(1.75, 1.98, 2.95) * (spiderCore + subArc) +
+                vec3(0.48, 0.68, 1.65) * (spiderGlow + exp(-dSub * 140.0) * subReach * 0.30);
+
+  return glare + arcCol * smoothstep(0.01, 0.22, bf) * (0.65 + 0.75 * bf);
 }
 
 void main() {
@@ -615,12 +673,27 @@ void main() {
   vec4 rain = evalRainAndHail(sDir);
   vec3 stElmo = evalStElmoFire(sDir);
   vec4 cracks = evalPressureStressAndCracks(sDir);
+  vec3 strikeFlash = evalHullStrikeFlash(sDir);
+
+  // Ultra-restrained refractive lensing caustic whisper along outer curved glass rim near Abyssal Origin (< 5 ops)
+  vec3 gravShimmer = vec3(0.0);
+  if (uGravityAnomalyStrength > 0.05) {
+    float gRim = clamp(1.28 - (-sDir.z) * 1.42, 0.0, 1.0);
+    float cPhase = sin(sDir.x * 11.0 + sDir.y * 7.0 - uTime * 0.78) *
+                   cos(sDir.y * 13.0 - sDir.z * 9.0 + uTime * 0.57);
+    float cPos = max(cPhase, 0.0);
+    float gRim2 = gRim * gRim;
+    vec3 gCol = mix(vec3(0.08, 0.34, 0.50), vec3(0.18, 0.15, 0.52), 0.5 + 0.5 * sDir.y);
+    gravShimmer = gCol * (cPos * cPos * cPos * gRim2 * 0.26 + gRim2 * 0.024) * clamp(uGravityAnomalyStrength, 0.0, 1.0);
+  }
 
   // Premultiplied alpha composite: dark delamination occludes clouds, glints & dielectric corona add cleanly!
-  vec3 outRgb = rain.rgb * (1.0 - cracks.a) + stElmo * (1.0 - cracks.a * 0.45) + cracks.rgb;
+  vec3 outRgb = rain.rgb * (1.0 - cracks.a) +
+                (stElmo + strikeFlash + gravShimmer) * (1.0 - cracks.a * 0.40) +
+                cracks.rgb;
   float outAlpha = clamp(cracks.a + rain.a * (1.0 - cracks.a), 0.0, 0.92);
 
-  fragColor = vec4(clamp(outRgb, vec3(0.0), vec3(10.0)), outAlpha);
+  fragColor = vec4(clamp(outRgb, vec3(0.0), vec3(12.0)), outAlpha);
 }
 `;
 
@@ -645,9 +718,11 @@ export class GlassWeatherPass {
       tel.pressure.warningLevel > 0.005 ||
       tel.pressure.integrity < 0.995 ||
       tel.pressure.imploded;
+    const hasBlackoutFlash = tel.blackoutFlash > 0.005;
+    const hasGravityAnomaly = tel.gravityAnomalyStrength > 0.02;
 
     // Zero GPU cost in clean outer space vacuum!
-    if (!hasRain && !hasStElmo && !hasStress) {
+    if (!hasRain && !hasStElmo && !hasStress && !hasBlackoutFlash && !hasGravityAnomaly) {
       return;
     }
 
@@ -680,6 +755,10 @@ export class GlassWeatherPass {
     gl.uniform1f(this.u.loc('uImploded'), tel.pressure.imploded ? 1.0 : 0.0);
     gl.uniform1f(this.u.loc('uImplosionTimer'), tel.pressure.implosionTimer);
     gl.uniform1f(this.u.loc('uCalmPocket'), tel.pressure.inCalmAnomalyPocket ? 1.0 : 0.0);
+
+    gl.uniform1f(this.u.loc('uBlackoutFlash'), clamp(tel.blackoutFlash, 0.0, 1.0));
+    gl.uniform1f(this.u.loc('uBlackoutIntensity'), clamp(tel.blackoutIntensity, 0.0, 1.0));
+    gl.uniform1f(this.u.loc('uGravityAnomalyStrength'), clamp(tel.gravityAnomalyStrength, 0.0, 1.0));
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

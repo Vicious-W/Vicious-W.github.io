@@ -45,21 +45,26 @@ import {
   getSphericalAltKm,
 } from './atmosphereConfig';
 
-// Seamless Auto-Nav trajectory from 230,600 km deep space -> orbital skim -> 238 km Jovian interior.
+// Seamless Auto-Nav trajectory from 230,600 km deep space -> Signal #1 (Li Jun Relay) ->
+// Layer 2 Chasm & Mega-Cyclone -> Signal #2 (Empty Pod-02) -> Layer 3 Water-Storm ->
+// Supercritical & Metallic Hydrogen -> Signal #3 (Ultimate Abyssal Origin Calm Pocket).
 const AUTO_ROUTE: Vec3[] = [
-  [0.0, 215000.0, 96000.0], // 0: 230,600 km deep space (full 70,000 km Jupiter + rings in starry void)
-  [0.0, 58000.0, 26500.0],  // 1: Rapidly growing colossal banded sphere
-  [0.0, 14500.0, 6800.0],   // 2: Planet swallows sky, Great Crimson Storm & Pearl Ovals loom
-  [0.0, 2800.0, 1380.0],    // 3: Curved horizon stretches edge-to-edge
-  [0.0, 520.0, 310.0],      // 4: Skimming outer atmospheric halo
-  [0.0, 148.0, 115.0],      // 5: Piercing glowing limb into volumetric storm ocean
-  [4.0, 86.0, -30.0],       // 6: Entering Layer 1 upper cirrus & supercell anvil top
-  [12.0, 60.0, -115.0],     // 7: Deep inside 60 km Layer 1 ammonia-rust supercell canyon
-  [18.0, 44.0, -170.0],     // 8: Signal #1 deep inside storm core
-  [12.0, 14.0, -210.0],     // 9: Breaking into 64 km Layer 2 inter-deck chasm
-  [26.0, 4.0, -265.0],      // 10: Sweeping past the 115 km Jovian Mega-Cyclone
-  [-18.0, -38.0, -335.0],   // 11: Diving into Layer 3 deep water-storm ocean
-  [-45.0, -68.0, -430.0],   // 12: Crushing deep abyssal depths
+  [0.0, 215000.0, 96000.0],   // 0: 230,600 km deep space (full 70,000 km Jupiter + rings in starry void)
+  [0.0, 58000.0, 26500.0],    // 1: Rapidly growing colossal banded sphere
+  [0.0, 14500.0, 6800.0],     // 2: Planet swallows sky, Great Crimson Storm & Pearl Ovals loom
+  [0.0, 2800.0, 1380.0],      // 3: Curved horizon stretches edge-to-edge
+  [0.0, 520.0, 310.0],        // 4: Skimming outer atmospheric halo
+  [0.0, 148.0, 115.0],        // 5: Piercing glowing limb into volumetric storm ocean
+  [4.0, 86.0, -30.0],         // 6: Entering Layer 1 upper cirrus & supercell anvil top
+  [12.0, 60.0, -115.0],       // 7: Deep inside 60 km Layer 1 ammonia-rust supercell canyon (Orb encounter)
+  [18.0, 52.0, -165.0],       // 8: Signal #1 — Li Jun's frosted Pod-02 relay canister
+  [10.0, 14.0, -215.0],       // 9: Breaking into 64 km Layer 2 inter-deck chasm (Leviathan sector)
+  [36.0, 5.0, -268.0],        // 10: Sweeping past 115 km Mega-Cyclone & Cigar Monolith
+  [-14.0, -18.0, -298.0],     // 11: Signal #2 — Li Jun's intact empty Pod-02 in serene wind gap
+  [-24.0, -54.0, -355.0],     // 12: Layer 3 deep water-storm (Galileo limit & Blackout climax)
+  [-38.0, -3200.0, -415.0],   // 13: Supercritical fluid hydrogen ocean descent
+  [-44.0, -22000.0, -434.0],  // 14: Liquid metallic hydrogen dynamo transition
+  [-45.0, -43496.5, -436.6],  // 15: Signal #3 — Ultimate Abyssal Origin vantage inside Calm Pocket
 ];
 
 export interface PointerInterceptor {
@@ -111,6 +116,7 @@ export class FlightController {
   autoNav = true;
   routeIndex = 1;
   elapsed = 0;
+  private activeSignalTarget: Vec3 | null = null;
 
   altKm = 230600;
   localCloudDensity = 0;
@@ -537,7 +543,12 @@ export class FlightController {
     this.syncBasisFromQuat();
 
     const spd = this.throttleToSpeed(this.throttle, this.altKm);
-    const desiredVel: Vec3 = [dir[0] * spd, dir[1] * spd, dir[2] * spd];
+    // Gently slow to a quiet observation hover as Auto-Nav arrives at the Ultimate Abyssal Origin
+    const isFinalOriginWp = this.routeIndex === AUTO_ROUTE.length - 1;
+    const distToTarget = len3(toTarget);
+    const arriveScale = isFinalOriginWp ? smoothstep(0.6, 18.0, distToTarget) : 1.0;
+    const effSpd = spd * arriveScale;
+    const desiredVel: Vec3 = [dir[0] * effSpd, dir[1] * effSpd, dir[2] * effSpd];
 
     this.vel[0] = damp(this.vel[0], desiredVel[0], 2.0, dt);
     this.vel[1] = damp(this.vel[1], desiredVel[1], 2.0, dt);
@@ -545,6 +556,44 @@ export class FlightController {
 
     this.pos[0] += this.vel[0] * dt;
     this.pos[1] += this.vel[1] * dt;
+    this.pos[2] += this.vel[2] * dt;
+    this.altKm = getSphericalAltKm(this.pos);
+  }
+
+  // Unstabilized 2.53g Jovian free-fall during M5 lightning-strike gravity core blackout!
+  private stepBlackoutFreeFall(dt: number, gravityCorePower: number): void {
+    this.altKm = getSphericalAltKm(this.pos);
+    this.thrustInput = [0, 0, 0];
+    this.braking = false;
+    this.levelingHorizon = false;
+
+    const corePwr = clamp(gravityCorePower, 0, 1);
+    const rx = -this.pos[0];
+    const ry = -PLANET_RADIUS_KM - this.pos[1];
+    const rz = -this.pos[2];
+    const dist = Math.max(12000.0, Math.hypot(rx, ry, rz));
+    // True 2.53g Jovian gravity (24.79 m/s^2 = 0.02479 km/s^2) uncompensated during core outage
+    const gKmS2 = 0.02479 * Math.pow(PLANET_RADIUS_KM / dist, 2) * (1.0 - corePwr);
+    this.vel[0] += (rx / dist) * gKmS2 * dt;
+    this.vel[1] += (ry / dist) * gKmS2 * dt;
+    this.vel[2] += (rz / dist) * gKmS2 * dt;
+
+    // Gentle dense-storm aerodynamic drag
+    if (this.altKm < 115.0) {
+      const dragMul = Math.exp(-(0.06 + this.localCloudDensity * 0.10) * dt);
+      this.vel[0] *= dragMul;
+      this.vel[1] *= dragMul;
+      this.vel[2] *= dragMul;
+    }
+
+    // Subtle unstabilized roll/pitch storm tumble drift while gravity gyros are offline
+    const tumbleRoll = (0.24 + 0.12 * Math.sin(this.elapsed * 2.1)) * (1.0 - corePwr);
+    const tumblePitch = (-0.09 + 0.06 * Math.cos(this.elapsed * 1.7)) * (1.0 - corePwr);
+    this.rotateCraftLocal(0, tumblePitch * dt, tumbleRoll * dt);
+    this.angularVelLocal = [tumblePitch, 0, tumbleRoll];
+
+    this.pos[0] += this.vel[0] * dt;
+    this.pos[1] = clamp(this.pos[1] + this.vel[1] * dt, -59000.0, 340000.0);
     this.pos[2] += this.vel[2] * dt;
     this.altKm = getSphericalAltKm(this.pos);
   }
@@ -720,7 +769,10 @@ export class FlightController {
       this.keys.clear();
     }
 
-    if (this.autoNav) {
+    if (gravityCorePower < 0.25) {
+      // Gravity Core offline (M5 lightning blackout): uncompensated 2.53g free-fall & gyro tumble!
+      this.stepBlackoutFreeFall(safeDt, gravityCorePower);
+    } else if (this.autoNav) {
       if (this.draggedThrottleTarget === null) {
         if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) {
           this.throttle = clamp(this.throttle + safeDt * 0.52, -0.25, 1.0);
@@ -810,9 +862,15 @@ export class FlightController {
     };
   }
 
+  setActiveSignalTarget(pos: Vec3): void {
+    this.activeSignalTarget = [pos[0], pos[1], pos[2]];
+  }
+
   getSignalTarget(): Vec3 {
+    if (this.activeSignalTarget) return this.activeSignalTarget;
     if (this.altKm > 30.0) return LANDMARKS.signal1Pos;
-    return LANDMARKS.signal2Pos;
+    if (this.altKm > -85.0) return LANDMARKS.emptyPodPos;
+    return LANDMARKS.abyssOriginPos;
   }
 
   getSignalDirection(): Vec3 {

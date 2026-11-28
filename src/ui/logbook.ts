@@ -31,8 +31,8 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   sig_02: {
     id: 'sig_02',
-    code: '02',
-    title: '二号舱中继信标残段',
+    code: '02B',
+    title: '二号舱中继语音残段',
     tag: '氨冰云峡截获',
     body: '从失联折返点边缘捞出的缓存片段。雷达回波在三十秒内彻底归零，只有气压与风速记录仍在持续。李君留下的最后一段语音很平静：“它停在玻璃外面，可所有仪器都说那里是空的。我跟着它往下。”',
     wavePath:
@@ -65,9 +65,18 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
     wavePath:
       'M 2 14 L 62 14 C 72 14 78 5 92 5 C 106 5 112 14 122 14 L 182 14',
   },
+  uap_monolith: {
+    id: 'uap_monolith',
+    code: '04',
+    title: '无尾流非人构体',
+    tag: '仪表失真记录',
+    body: '在狂暴垂直风切变中静悬或无声掠过的暗色几何体。表面无接缝、无推进羽流、无气动激波，雷达截面恒为零。抵近时舱内高度、气压与速度读数成片跳变失锁，驶离后才自行恢复。',
+    wavePath:
+      'M 2 14 L 54 14 L 54 24 L 57 3 L 59 14 L 126 14 L 126 4 L 128 24 L 130 14 L 182 14',
+  },
   empty_pod: {
     id: 'empty_pod',
-    code: '04',
+    code: '05',
     title: '静风隙中的二号球舱',
     tag: '深层目视确认',
     body: '李君驾驶的二号球形玻璃泡飞行器，静悬于无底云峡的静风隙间。壳体完好无损，暗琥珀仪表仍在低频闪烁，舱门密封锁未被破坏。舱内空无一人。',
@@ -76,7 +85,7 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   radio_echo: {
     id: 'radio_echo',
-    code: '05',
+    code: '06',
     title: '失真长波回响',
     tag: '超高压层杂音',
     body: '强电磁干扰底噪里反复浮现的断续呼叫，声纹与李君高度吻合，却夹杂着尚未到达的深度报数。关闭接收增益后，舱壁玻璃共振里似乎仍残留着那段节拍。',
@@ -85,7 +94,16 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   abyss_source: {
     id: 'abyss_source',
-    code: '06',
+    code: '07',
+    title: '不可归类的深渊源头',
+    tag: '坐标失效',
+    body: '常规气压曲线在此处悄然断裂。深度、方向与重力参照不再服从人类仪表的刻度。它既不回应，也不驱逐——只是先于所有语言存在于此。',
+    wavePath:
+      'M 2 14 L 30 14 L 34 14 Q 60 14 70 14 T 92 14 T 114 14 L 182 14',
+  },
+  abyss_origin: {
+    id: 'abyss_origin',
+    code: '07',
     title: '不可归类的深渊源头',
     tag: '坐标失效',
     body: '常规气压曲线在此处悄然断裂。深度、方向与重力参照不再服从人类仪表的刻度。它既不回应，也不驱逐——只是先于所有语言存在于此。',
@@ -532,10 +550,13 @@ const LOGBOOK_CSS = `
   position: relative;
   flex: 1;
   overflow-y: auto;
-  padding-right: 2px;
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
+  padding-right: 3px;
+  padding-bottom: 6px;
   z-index: 2;
   scrollbar-width: thin;
-  scrollbar-color: rgba(82, 72, 58, 0.34) transparent;
+  scrollbar-color: rgba(82, 72, 58, 0.36) transparent;
 }
 .nf-page-content::-webkit-scrollbar {
   width: 3px;
@@ -704,7 +725,7 @@ const LOGBOOK_CSS = `
 }
 .nf-live-val {
   font-family: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
+  font-size: 10.6px;
   font-weight: 700;
   color: #1c1915;
   white-space: nowrap;
@@ -1252,10 +1273,12 @@ export class PersonalLogbook {
   unlockEntry(id: string): void {
     const cleanId = id.trim();
     if (!cleanId || this.unlockedSet.has(cleanId)) return;
-    // Prevent duplicate display if both legacy beacon_lin and beacon_lijun aliases are unlocked.
+    // Prevent duplicate display for equivalent alias IDs.
     if (
       (cleanId === 'beacon_lin' && this.unlockedSet.has('beacon_lijun')) ||
-      (cleanId === 'beacon_lijun' && this.unlockedSet.has('beacon_lin'))
+      (cleanId === 'beacon_lijun' && this.unlockedSet.has('beacon_lin')) ||
+      (cleanId === 'abyss_origin' && this.unlockedSet.has('abyss_source')) ||
+      (cleanId === 'abyss_source' && this.unlockedSet.has('abyss_origin'))
     ) {
       this.unlockedSet.add(cleanId);
       return;
@@ -1323,39 +1346,76 @@ export class PersonalLogbook {
     // 2. Zero per-frame DOM work while closed or outside Spread 3 (Jovian Notes)
     if (!this.open || this.activeTab !== 'jovian') return;
 
+    const distort = telemetry.instrumentDistortion ?? 0;
+    const syncIntervalMs = distort > 0.55 ? 70 : 95;
     const nowMs = performance.now();
-    if (nowMs - this.lastUiSyncMs < 95) return;
+    if (nowMs - this.lastUiSyncMs < syncIntervalMs) return;
     this.lastUiSyncMs = nowMs;
-
-    const y = altitudeToDiagramY(telemetry.altKm);
-    this.depthMarkerEl.setAttribute('transform', `translate(0 ${y.toFixed(1)})`);
 
     const isCalm = p.inCalmAnomalyPocket;
     const isWarn = p.warningLevel > 0.04;
-    const pencilColor = isCalm ? '#1f5e3e' : isWarn ? '#8e241b' : '#2f2922';
+    const baseY = altitudeToDiagramY(telemetry.altKm);
+    let markerY = baseY;
+    if (isCalm && distort > 0.72) {
+      markerY = clamp(baseY + Math.sin(telemetry.time * 3.9) * 5.5, 20, 340);
+    } else if (distort > 0.55) {
+      markerY = clamp(baseY + Math.sin(telemetry.time * 27.3) * 8.5 * distort, 20, 340);
+    }
+    this.depthMarkerEl.setAttribute('transform', `translate(0 ${markerY.toFixed(1)})`);
+
+    const pencilColor = isCalm ? '#1f5e3e' : isWarn || distort > 0.55 ? '#8e241b' : '#2f2922';
     this.depthLineEl.setAttribute('stroke', pencilColor);
     this.depthRingEl.setAttribute('stroke', pencilColor);
     this.depthDotEl.setAttribute('fill', pencilColor);
 
-    this.altValEl.textContent = formatAltitude(telemetry.altKm);
-    this.presValEl.textContent = formatPressure(p.pressureBar);
-
     if (isCalm) {
-      this.shieldValEl.textContent = '反常静压';
+      this.altValEl.textContent = distort > 0.72 ? 'ERR // 失锁' : `${formatAltitude(telemetry.altKm)} ?`;
+      this.altValEl.className = distort > 0.72 ? 'nf-live-val is-warn' : 'nf-live-val is-calm';
+      this.presValEl.textContent = `${p.pressureBar.toFixed(1)} bar (异常静压)`;
+      this.presValEl.className = 'nf-live-val is-calm';
+      this.shieldValEl.textContent = '--- %';
       this.shieldValEl.className = 'nf-live-val is-calm';
-      this.shieldBarEl.style.width = `${Math.round(clamp(p.shieldLoad * 100, 4, 100))}%`;
+      this.shieldBarEl.style.width = '4%';
       this.shieldBarEl.style.backgroundColor = '#1f5e3e';
-    } else {
-      const loadPct = Math.round(p.shieldLoad * 100);
-      this.shieldValEl.textContent = `${loadPct}%`;
-      this.shieldValEl.className = isWarn ? 'nf-live-val is-warn' : 'nf-live-val';
-      this.shieldBarEl.style.width = `${Math.round(clamp((p.shieldLoad / 1.45) * 100, 0, 100))}%`;
-      this.shieldBarEl.style.backgroundColor = isWarn
-        ? '#8e241b'
-        : p.shieldLoad > 0.72
-          ? '#7c4c24'
-          : '#245a3d';
+      return;
     }
+
+    if (distort > 0.55) {
+      const glitchWave =
+        Math.sin(telemetry.time * 11.3) * 0.5 +
+        Math.sin(telemetry.time * 23.7 + 1.9) * 0.35 +
+        Math.cos(telemetry.time * 37.1) * 0.25;
+      const dropOut = distort > 0.82 || glitchWave > 0.65 - (distort - 0.55) * 1.45;
+      if (dropOut) {
+        this.altValEl.textContent = glitchWave > 0.2 ? 'ERR // ---' : 'ERR // 失锁';
+        this.altValEl.className = 'nf-live-val is-warn';
+        this.presValEl.textContent = '--- bar';
+        this.presValEl.className = 'nf-live-val is-warn';
+        this.shieldValEl.textContent = '--- %';
+        this.shieldValEl.className = 'nf-live-val is-warn';
+        this.shieldBarEl.style.width = '0%';
+        return;
+      }
+      this.altValEl.textContent = `${formatAltitude(telemetry.altKm)} ?`;
+      this.altValEl.className = 'nf-live-val is-warn';
+      this.presValEl.textContent = formatPressure(p.pressureBar);
+      this.presValEl.className = 'nf-live-val';
+    } else {
+      this.altValEl.textContent = formatAltitude(telemetry.altKm);
+      this.altValEl.className = 'nf-live-val';
+      this.presValEl.textContent = formatPressure(p.pressureBar);
+      this.presValEl.className = 'nf-live-val';
+    }
+
+    const loadPct = Math.round(p.shieldLoad * 100);
+    this.shieldValEl.textContent = `${loadPct}%`;
+    this.shieldValEl.className = isWarn ? 'nf-live-val is-warn' : 'nf-live-val';
+    this.shieldBarEl.style.width = `${Math.round(clamp((p.shieldLoad / 1.45) * 100, 0, 100))}%`;
+    this.shieldBarEl.style.backgroundColor = isWarn
+      ? '#8e241b'
+      : p.shieldLoad > 0.72
+        ? '#7c4c24'
+        : '#245a3d';
   }
 
   dispose(): void {
@@ -1429,16 +1489,21 @@ export class PersonalLogbook {
 
   private renderExtraSignals(): void {
     const extraIds = this.unlockedOrder.filter((id) => id !== 'sig_01');
+    let maxCodeNum = 1;
     const unlockedHtml = extraIds
       .map((id, idx) => {
         const entry = KNOWN_INTERCEPTS[id] ?? {
           id,
-          code: String(idx + 2).padStart(2, '0'),
+          code: String(Math.max(idx + 2, maxCodeNum + 1)).padStart(2, '0'),
           title: `未归类截获信号 · ${id}`,
           tag: '新记录',
           body: '被动接收阵列捕获到一段无法匹配已知自然频谱的孤立调制脉冲，原始波形已并入航行缓存。',
           wavePath: 'M 2 14 L 46 14 L 50 7 L 54 20 L 58 14 L 124 14 L 128 9 L 132 18 L 136 14 L 182 14',
         };
+        const parsed = Number.parseInt(entry.code, 10);
+        if (Number.isFinite(parsed) && parsed > maxCodeNum) {
+          maxCodeNum = parsed;
+        }
         return `
           <div class="nf-slot-card">
             <div class="nf-nb-meta">
@@ -1455,9 +1520,18 @@ export class PersonalLogbook {
       })
       .join('');
 
-    const totalBlankSlots = Math.max(1, 3 - extraIds.length);
+    const hasOrigin =
+      this.unlockedSet.has('abyss_source') || this.unlockedSet.has('abyss_origin');
+    const totalBlankSlots = hasOrigin
+      ? 0
+      : extraIds.length === 0
+        ? 3
+        : extraIds.length < 3
+          ? 3 - extraIds.length
+          : 1;
+    const baseSlotNum = Math.max(extraIds.length + 2, maxCodeNum + 1);
     const blankSlotsHtml = Array.from({ length: totalBlankSlots }, (_, i) => {
-      const slotNum = String(extraIds.length + i + 2).padStart(2, '0');
+      const slotNum = String(baseSlotNum + i).padStart(2, '0');
       return `
         <div class="nf-slot-card is-blank">
           <div class="nf-nb-meta">

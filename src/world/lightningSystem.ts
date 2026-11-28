@@ -44,6 +44,7 @@ export class LightningSystem {
   private rngState = 133791;
   private nextEventId = 1;
   private pendingAudioEvents: LightningAudioEvent[] = [];
+  private suppressed = false;
 
   readonly posRadiusData = new Float32Array(MAX_VOLUMETRIC_FLASHES * 4);
   readonly colorPowerData = new Float32Array(MAX_VOLUMETRIC_FLASHES * 4);
@@ -92,9 +93,74 @@ export class LightningSystem {
     this.rngState = (Math.floor(s * 9973) ^ 0x5bd1e995) | 1;
   }
 
+  setSuppressed(suppressed: boolean): void {
+    this.suppressed = suppressed;
+    if (suppressed) {
+      for (let i = 0; i < MAX_VOLUMETRIC_FLASHES; i++) {
+        this.flashes[i].active = false;
+        this.flashes[i].intensity = 0;
+        this.posRadiusData[i * 4 + 3] = 0;
+        this.colorPowerData[i * 4 + 3] = 0;
+      }
+      this.activeSegmentCount = 0;
+      this.totalEnergy = 0;
+      this.nearFlashStrength = 0;
+    }
+  }
+
   triggerShowcaseFlash(camPos: Vec3, camForward: Vec3): void {
-    if (getSphericalAltKm(camPos) > 220.0) return; // Orbital view uses global night-side storm cells!
+    const alt = getSphericalAltKm(camPos);
+    if (this.suppressed || alt > 220.0 || alt < -220.0) return; // Atmospheric storm lightning exists only inside cloud layers!
     this.spawnFlash(camPos, camForward, true);
+  }
+
+  // Trigger a dramatic volumetric backlighting flash at an explicit world coordinate
+  // (e.g. behind the Layer 2/3 Atmospheric Leviathan silhouette or Mega-Cyclone Cigar Monolith).
+  triggerTargetedFlash(targetPos: Vec3, camPos: Vec3, camForward: Vec3, powerBoost = 4.3): void {
+    const alt = getSphericalAltKm(camPos);
+    if (this.suppressed || alt > 220.0 || alt < -220.0) return;
+    let slot = this.flashes.find((f) => !f.active);
+    if (!slot) {
+      slot = this.flashes.reduce((a, b) => (a.age / a.duration > b.age / b.duration ? a : b));
+    }
+
+    const pos: Vec3 = [targetPos[0], targetPos[1], targetPos[2]];
+    const hLen = this.randRange(20.0, 34.0);
+    const endPos: Vec3 = [
+      pos[0] + this.randRange(-12.0, 12.0),
+      pos[1] - hLen * 0.72,
+      pos[2] + this.randRange(-12.0, 12.0),
+    ];
+
+    slot.active = true;
+    slot.pos = pos;
+    slot.endPos = endPos;
+    slot.color = alt < 20.0 ? [0.24, 0.76, 1.0] : [0.44, 0.72, 1.0];
+    slot.radius = 58.0;
+    slot.peakPower = powerBoost;
+    slot.age = 0;
+    slot.duration = 0.92;
+    slot.strokes = [0.0, 0.14, 0.31];
+    slot.strokeWeights = [1.0, 0.85, 0.62];
+    slot.intensity = 0;
+    slot.hasBolt = true;
+    slot.boltSegments = this.generateBoltGeometry(pos, endPos, false);
+
+    const horizFwd = normalize3([camForward[0], 0, camForward[2]]);
+    const horizRight = normalize3(cross3(horizFwd, [0, 1, 0]));
+    const dx = pos[0] - camPos[0];
+    const dz = pos[2] - camPos[2];
+    const fwdDot = dx * horizFwd[0] + dz * horizFwd[2];
+    const rightDot = dx * horizRight[0] + dz * horizRight[2];
+    const azimuthRad = Math.atan2(rightDot, fwdDot);
+    const dist3D = len3(sub3(pos, camPos));
+    this.pendingAudioEvents.push({
+      id: this.nextEventId++,
+      distKm: dist3D,
+      azimuthRad,
+      intensity: Math.min(1, powerBoost / 4.4),
+      isDeep: alt < -15.0,
+    });
   }
 
   private pickFlashColor(altKm: number, isDeepBelow: boolean): Vec3 {
@@ -314,8 +380,9 @@ export class LightningSystem {
     this.prevTotalEnergy = this.totalEnergy;
     const alt = getSphericalAltKm(camPos);
 
-    // Only run local 3D volumetric storm lightning below 230 km (above that, orbital sphere renders global storms!)
-    if (alt < 230.0) {
+    // Only run local 3D volumetric storm lightning inside atmospheric cloud layers (-220 .. +230 km)
+    // and never inside an Anomalous Calm Pocket!
+    if (!this.suppressed && alt < 230.0 && alt > -220.0) {
       this.nextSpawnTimer -= dt;
       if (this.nextSpawnTimer <= 0) {
         this.spawnFlash(camPos, camForward, false);
@@ -343,7 +410,7 @@ export class LightningSystem {
       }
 
       f.age += dt;
-      if (f.age >= f.duration || alt > 260.0) {
+      if (f.age >= f.duration || this.suppressed || alt > 260.0 || alt < -240.0) {
         f.active = false;
         f.intensity = 0;
         this.posRadiusData[i * 4 + 3] = 0;

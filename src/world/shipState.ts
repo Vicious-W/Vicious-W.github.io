@@ -32,6 +32,36 @@ export interface LightningAudioEvent {
   isDeep: boolean;     // True for lower-layer infrasonic superbolts
 }
 
+export type WorldEntityKind =
+  | 'uap_orb'       // Zero-echo luminous sphere pacing outside glass dome -> vertical plunge
+  | 'beacon_lijun'  // Li Jun's frosted cylindrical Pod-02 relay fragment with dim amber strobe
+  | 'leviathan'     // Colossal deep-atmosphere silhouette revealed sharply in lightning flashes
+  | 'cigar'         // Immense featureless dark-obsidian cigar monolith hovering motionless in Mega-Cyclone
+  | 'triangle'      // Razor-sharp matte-black equilateral UAP craft with 3 subdued underside nodes
+  | 'empty_pod'     // Li Jun's intact identical spherical glass Pod-02 (empty pilot seat, dim amber glow)
+  | 'abyss_origin'; // Monumental unnamable deep-abyssal non-Euclidean monolith + gravitational lensing
+
+export type ExplorationEventId =
+  | 'orb'
+  | 'beacon'
+  | 'leviathan'
+  | 'cigar'
+  | 'triangle'
+  | 'pod'
+  | 'blackout'
+  | 'origin';
+
+export interface WorldEntityRenderItem {
+  kind: WorldEntityKind;
+  pos: Vec3;          // World position in km (float64; converted camera-relative on CPU for EntityPass)
+  forward: Vec3;      // Unit forward orientation axis in world space
+  up: Vec3;           // Unit up orientation axis in world space
+  radiusKm: number;   // Primary physical/bounding scale radius in km
+  alpha: number;      // 0..1 smooth visibility envelope
+  phase: number;      // Continuous animation/rotation/pulse phase
+  accent: number;     // Kind-specific modulation (strobe, lightning backlit boost, lensing strength)
+}
+
 export interface ShipTelemetry {
   time: number;
   dt: number;
@@ -86,4 +116,19 @@ export interface ShipTelemetry {
 
   // Per-frame transient lightning triggers consumed by M3 SoundEngine
   newLightningEvents: LightningAudioEvent[];
+
+  // M4 + M5 Exploration, Non-Human Anomalies & Intrusion of the Real telemetry
+  explorationStage: number;           // 0: Signal #1, 1: Signal #2 (Pod-02), 2: Signal #3 (Origin), 3: Free Abyss
+  instrumentDistortion: number;       // 0..1 UAP/Abyssal proximity avionics & radar corruption
+  blackoutIntensity: number;          // 0..1 direct lightning blackout darkness & avionics loss
+  blackoutFlash: number;              // 0..1 momentary blinding hull-strike flash
+  gravityAnomalyStrength: number;     // 0..1 local optical/gravity distortion near Abyssal Origin
+  leviathanPulse: number;             // 0..1 deep infrasonic presence pulse during leviathan reveal
+  leviathanDirWorld: Vec3;            // Unit world vector toward active atmospheric leviathan (3D audio)
+  radioEchoActive: number;            // 0..1 eerie distorted long-wave radio call burst
+  beaconScanProgress: number;         // 0..1 passive short-range signal capture lock progress (zero text)
+  beaconChirpPulse: number;           // 0..1 short-range human transponder ping (Li Jun relay / Pod-02)
+  beaconDirWorld: Vec3;               // Unit world vector toward active human beacon (3D audio)
+  humanBeaconPos: Vec3 | null;        // Nearby/discovered human hardware world pos (non-human UAPs stay zero-echo!)
+  worldEntities: WorldEntityRenderItem[]; // Active 3D world entities rendered by EntityPass (max 8)
 }

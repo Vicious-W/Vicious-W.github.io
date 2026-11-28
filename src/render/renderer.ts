@@ -28,6 +28,7 @@ import { BoltPass } from './boltPass';
 import { CloudPass } from './cloudPass';
 import { CockpitPass, CockpitRenderParams } from './cockpitPass';
 import { CompositePass } from './compositePass';
+import { EntityPass } from './entityPass';
 import { GlassWeatherPass } from './glassWeatherPass';
 import { HoloGlobePass } from './holoGlobePass';
 import { MistPass } from './mistPass';
@@ -46,6 +47,7 @@ export class NightFlightRenderer {
   private cloudPass: CloudPass;
   private boltPass: BoltPass;
   private mistPass: MistPass;
+  private entityPass: EntityPass;
   private glassWeatherPass: GlassWeatherPass;
   private cockpitPass: CockpitPass;
   private holoGlobePass: HoloGlobePass;
@@ -78,6 +80,7 @@ export class NightFlightRenderer {
     this.cloudPass = new CloudPass(gl);
     this.boltPass = new BoltPass(gl);
     this.mistPass = new MistPass(gl);
+    this.entityPass = new EntityPass(gl);
     this.glassWeatherPass = new GlassWeatherPass(gl);
     this.cockpitPass = new CockpitPass(gl);
     this.holoGlobePass = new HoloGlobePass(gl);
@@ -303,8 +306,25 @@ export class NightFlightRenderer {
       frame: this.frameCount,
       nearFlash: lightning.nearFlashStrength,
       renderHdrOverlay: () => {
-        // Exact order per Pipeline Contract #6:
-        // Glass weather on outer/inner dome -> Opaque pedestal & glass Fresnel -> Floating 3D HoloGlobe!
+        // 1. World-space 3D anomalies & entities in Linear HDR (cloud-depth occluded, lightning backlit,
+        //    Einstein gravitational lensing, pre-bloom) strictly BEFORE glass dome & cockpit hardware!
+        this.entityPass.render({
+          camPos: cam.eye,
+          right: cam.right,
+          up: cam.up,
+          forward: cam.forward,
+          tanHalfFov: TAN_HALF_FOV,
+          aspect,
+          time: flight.elapsed,
+          cloudDepthTex: this.cloudRawRT!.textures[1],
+          cloudTex: writeRT.textures[0],
+          skyTex: this.skyRT!.textures[0],
+          lightning,
+          entities: telemetry.worldEntities,
+          blackoutIntensity: telemetry.blackoutIntensity,
+        });
+        gl.bindVertexArray(this.emptyVao);
+        // 2. Glass weather on outer/inner dome -> Opaque pedestal & glass Fresnel -> Floating 3D HoloGlobe!
         this.glassWeatherPass.render(cockpitParams);
         this.cockpitPass.render(cockpitParams);
         this.holoGlobePass.render(cockpitParams);
@@ -328,6 +348,7 @@ export class NightFlightRenderer {
     this.cloudPass.dispose();
     this.boltPass.dispose();
     this.mistPass.dispose();
+    this.entityPass.dispose();
     this.glassWeatherPass.dispose();
     this.cockpitPass.dispose();
     this.holoGlobePass.dispose();

@@ -4,7 +4,7 @@
 // Planet center sits at (0, -70000, 0). Atmospheric interior spans +108 km down to -130 km (238 km depth).
 
 import { Vec3 } from '../core/math';
-import { JovianLayerId } from './shipState';
+import { ExplorationEventId, JovianLayerId } from './shipState';
 
 export interface LayerPreset {
   name: string;
@@ -66,20 +66,26 @@ export function getPlanetRelInfo(p: Vec3): {
   };
 }
 
-// Diverse landmark Jovian storm systems inside the dive region (km).
+// Diverse landmark Jovian storm systems & M4/M5 narrative anchors inside the dive region (km).
 export const LANDMARKS = {
   // Colossal 210km-wide ammonia/rust supercell massif & winding canyon ahead of entry
   supercellCenter: [0.0, 66.0, -95.0] as Vec3,
   // Fast tight secondary ammonia whirlwind spinning swiftly off the port canyon flank!
   fastVortexCenter: [-52.0, 48.0, -135.0] as Vec3,
-  // First mysterious signal source deep inside Layer 1 storm canyon
+  // M4 Signal #1: Li Jun's frosted Pod-02 relay canister tumbling inside Layer 1 storm canyon
   signal1Pos: [18.0, 52.0, -165.0] as Vec3,
   // Colossal 115km-wide slow-rotating rusty-indigo Jovian Mega-Cyclone bridging Layer 1 -> Layer 2!
   vortexCenter: [76.0, 4.0, -295.0] as Vec3,
+  // M5 Colossal Matte-Obsidian Cigar Monolith hovering dead motionless inside the Mega-Cyclone eye
+  cigarMonolithPos: [74.0, 6.0, -292.0] as Vec3,
   // Counter-rotating distant dark-violet twin storm wall across the western chasm horizon
   twinStormCenter: [-105.0, -4.0, -270.0] as Vec3,
-  // Deep Layer 3 abyssal signal anchor
-  signal2Pos: [-45.0, -56.0, -420.0] as Vec3,
+  // M5 Signal #2: Li Jun's intact empty spherical Pod-02 hovering silently in a Layer 2/3 calm wind-gap
+  emptyPodPos: [-14.0, -18.0, -298.0] as Vec3,
+  // Alias for Signal #2 anchor
+  signal2Pos: [-14.0, -18.0, -298.0] as Vec3,
+  // M5 Signal #3: Ultimate Deep Abyssal Origin inside an impossible Anomalous Calm Pocket (-43,500 km, Metallic H)
+  abyssOriginPos: [-45.0, -43500.0, -440.0] as Vec3,
 };
 
 export const PRESETS: Record<string, LayerPreset> = {
@@ -183,6 +189,103 @@ export function resolvePreset(name: string): LayerPreset | undefined {
   if (key === 'orbit') return PRESETS.deep;
   if (key === 'approach') return PRESETS.entry;
   if (key === 'void') return PRESETS.chasm;
+  return undefined;
+}
+
+// M4 + M5 Direct QA & Showcase Presets (?event=orb|beacon|leviathan|cigar|triangle|pod|blackout|origin)
+export const EVENT_PRESETS: Record<ExplorationEventId, LayerPreset> = {
+  // M4: Zero-Echo Luminous Sphere pacing ~38m outside forward-right glass dome in Layer 1 supercell -> vertical plunge
+  orb: {
+    name: 'event_orb',
+    label: 'M4 · Zero-Echo Luminous Sphere',
+    pos: [10.0, 64.0, -120.0],
+    yaw: -0.08,
+    pitch: -0.02,
+    throttle: 0.42,
+    autoNav: true,
+  },
+  // M4: Signal #1 — Li Jun's frosted Pod-02 relay canister hovering ~50m directly ahead in storm canyon
+  beacon: {
+    name: 'event_beacon',
+    label: 'M4 · Signal #1 (Li Jun Relay)',
+    pos: [18.0, 52.008, -164.948],
+    yaw: 0.0,
+    pitch: -0.10,
+    throttle: 0.0,
+    autoNav: false,
+  },
+  // M5: Colossal Atmospheric Leviathan silhouette drifting ~32 km ahead across Layer 2/3 chasm fog
+  leviathan: {
+    name: 'event_leviathan',
+    label: 'M5 · Atmospheric Leviathan',
+    pos: [0.0, 4.0, -210.0],
+    yaw: -0.16,
+    pitch: -0.08,
+    throttle: 0.08,
+    autoNav: false,
+  },
+  // M5: Immense 2.4 km Matte-Obsidian Cigar Monolith motionless in Layer 2 Mega-Cyclone eye
+  cigar: {
+    name: 'event_cigar',
+    label: 'M5 · Cyclone Cigar Monolith',
+    pos: [71.0, 6.3, -288.6],
+    yaw: 0.72,
+    pitch: -0.05,
+    throttle: 0.0,
+    autoNav: false,
+  },
+  // M5: Silent Matte-Black Equilateral Triangle UAP gliding effortlessly past Layer 2/3 clouds
+  triangle: {
+    name: 'event_triangle',
+    label: 'M5 · Matte-Black UAP Triangle',
+    pos: [-28.0, -10.0, -252.0],
+    yaw: 0.14,
+    pitch: -0.02,
+    throttle: 0.05,
+    autoNav: false,
+  },
+  // M5: Signal #2 — Li Jun's intact empty identical Pod-02 hovering ~15m ahead in serene wind gap
+  pod: {
+    name: 'event_pod',
+    label: 'M5 · Signal #2 (Empty Pod-02)',
+    pos: [-14.0, -17.997, -297.985],
+    yaw: 0.0,
+    pitch: -0.12,
+    throttle: 0.0,
+    autoNav: false,
+  },
+  // M5: Direct Lightning Strike -> Gravity Core Blackout -> 2.53g Uncompensated Free-Fall -> Core Reboot
+  blackout: {
+    name: 'event_blackout',
+    label: 'M5 · Lightning Core Blackout',
+    pos: [-22.0, -52.0, -345.0],
+    yaw: 0.10,
+    pitch: -0.06,
+    throttle: 0.36,
+    autoNav: true,
+  },
+  // M5: Signal #3 — Ultimate Deep Abyssal Origin + Silent UAP Escort Formation inside -43,500 km Calm Pocket!
+  origin: {
+    name: 'event_origin',
+    label: 'M5 · Abyssal Signal Origin',
+    pos: [-45.0, -43499.65, -436.6],
+    yaw: 0.0,
+    pitch: -0.06,
+    throttle: 0.0,
+    autoNav: false,
+  },
+};
+
+export function resolveEventPreset(name: string): { id: ExplorationEventId; preset: LayerPreset } | undefined {
+  const key = name.toLowerCase();
+  if (key in EVENT_PRESETS) {
+    const id = key as ExplorationEventId;
+    return { id, preset: EVENT_PRESETS[id] };
+  }
+  if (key === 'uap') return { id: 'orb', preset: EVENT_PRESETS.orb };
+  if (key === 'relay') return { id: 'beacon', preset: EVENT_PRESETS.beacon };
+  if (key === 'emptypod' || key === 'pod02') return { id: 'pod', preset: EVENT_PRESETS.pod };
+  if (key === 'source' || key === 'abyss_origin') return { id: 'origin', preset: EVENT_PRESETS.origin };
   return undefined;
 }
 

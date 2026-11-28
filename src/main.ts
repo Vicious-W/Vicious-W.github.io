@@ -2,14 +2,21 @@
 // Interactive Draggable Physical Throttle Lever, URL deep-linking, and ?debug=1 telemetry.
 
 import { SoundEngine } from './audio/soundEngine';
-import { Vec3, clamp, damp, len3, smoothstep, sub3 } from './core/math';
+import { Vec3, clamp, damp, len3, normalize3, smoothstep, sub3 } from './core/math';
 import { NightFlightRenderer } from './render/renderer';
 import { PersonalLogbook } from './ui/logbook';
-import { PRESETS, getJovianLayerId, getLayerName, resolvePreset } from './world/atmosphereConfig';
+import {
+  PRESETS,
+  getJovianLayerId,
+  getLayerName,
+  resolveEventPreset,
+  resolvePreset,
+} from './world/atmosphereConfig';
+import { ExplorationDirector } from './world/explorationDirector';
 import { FlightController } from './world/flightController';
 import { LightningSystem } from './world/lightningSystem';
 import { PressureSystem } from './world/pressureSystem';
-import { ShipTelemetry } from './world/shipState';
+import { ExplorationEventId, ShipTelemetry } from './world/shipState';
 
 declare global {
   interface Window {
@@ -37,9 +44,20 @@ declare global {
       logbookOpen: boolean;
       mapZoomed: boolean;
       mapZoomScale: number;
+      stage: number;
+      distortion: number;
+      blackout: number;
+      gravityCorePower: number;
+      inCalmPocket: boolean;
+      beaconScan: number;
+      radioEcho: number;
+      entityCount: number;
+      entityKinds: string[];
       resolution: string;
       cloudResolution: string;
       jumpPreset: (name: string) => void;
+      jumpEvent: (eventId: ExplorationEventId) => void;
+      triggerBlackout: () => void;
       triggerFlash: () => void;
       setLook: (yawDeg: number, pitchDeg: number) => void;
       rotateCraft: (yawDeg: number, pitchDeg: number, rollDeg?: number) => void;
@@ -50,17 +68,6 @@ declare global {
       setMapZoomScale: (s: number) => void;
     };
   }
-}
-
-// Compute the haunting 4.2-second triple-harmonic mystery signal pulse envelope [0..1]
-// matching Personal Logbook Intercept Entry #01.
-function evalMysterySignalPulse(time: number): number {
-  const period = 4.2;
-  const p = time % period;
-  const b1 = Math.exp(-Math.pow((p - 0.18) / 0.085, 2));
-  const b2 = Math.exp(-Math.pow((p - 0.44) / 0.075, 2)) * 0.72;
-  const b3 = Math.exp(-Math.pow((p - 0.68) / 0.070, 2)) * 0.48;
-  return Math.max(b1, b2, b3);
 }
 
 function formatPressure(bar: number): string {
@@ -98,6 +105,7 @@ function bootstrap(): void {
   const flight = new FlightController(canvas);
   const lightning = new LightningSystem();
   const pressureSystem = new PressureSystem();
+  const director = new ExplorationDirector();
   const soundEngine = new SoundEngine();
   const logbook = new PersonalLogbook();
 
@@ -108,14 +116,18 @@ function bootstrap(): void {
   let hullImploded = false;
   flight.setInputSuppressed(() => logbook.isOpen() || hullImploded);
 
-  // Apply URL deep-link preset or time jump BEFORE initializing smart radar scale
+  // Apply URL deep-link event/preset or time jump BEFORE initializing smart radar scale
+  const eventParam = params.get('event')?.toLowerCase();
   const layerParam = params.get('layer')?.toLowerCase();
   const timeParam = params.get('t');
   const yParam = params.get('y');
   const yawParam = params.get('yaw');
   const pitchParam = params.get('pitch');
 
-  if (timeParam !== null && !Number.isNaN(Number(timeParam))) {
+  const resolvedEvent = eventParam ? resolveEventPreset(eventParam) : undefined;
+  if (resolvedEvent) {
+    flight.applyPreset(resolvedEvent.preset);
+  } else if (timeParam !== null && !Number.isNaN(Number(timeParam))) {
     flight.jumpToTime(Number(timeParam));
   } else if (layerParam && resolvePreset(layerParam)) {
     flight.applyPreset(resolvePreset(layerParam)!);
@@ -132,6 +144,11 @@ function bootstrap(): void {
   }
   if (pitchParam !== null && !Number.isNaN(Number(pitchParam))) {
     flight.lookPitch = (Number(pitchParam) * Math.PI) / 180;
+  }
+
+  if (resolvedEvent) {
+    const camInit = flight.getCameraBasis();
+    director.stageEvent(resolvedEvent.id, camInit.eye, camInit.forward, camInit.right, camInit.up);
   }
 
   // Interactive Click-to-Zoom 3D Radar + Draggable Physical Throttle state
@@ -319,12 +336,27 @@ function bootstrap(): void {
   const rebootToPreset = (presetName: string) => {
     const p = resolvePreset(presetName) ?? PRESETS.deep;
     pressureSystem.reset();
+    director.reset();
     hullImploded = false;
     setMapZoomed(false);
     flight.applyPreset(p);
     resetTrail(flight.pos);
     renderer.invalidateHistory();
     const cam = flight.getCameraBasis();
+    lightning.triggerShowcaseFlash(cam.eye, cam.forward);
+  };
+
+  const jumpToEvent = (eventId: ExplorationEventId) => {
+    const ev = resolveEventPreset(eventId);
+    if (!ev) return;
+    pressureSystem.reset();
+    hullImploded = false;
+    setMapZoomed(false);
+    flight.applyPreset(ev.preset);
+    resetTrail(flight.pos);
+    renderer.invalidateHistory();
+    const cam = flight.getCameraBasis();
+    director.stageEvent(ev.id, cam.eye, cam.forward, cam.right, cam.up);
     lightning.triggerShowcaseFlash(cam.eye, cam.forward);
   };
 
@@ -355,9 +387,20 @@ function bootstrap(): void {
     logbookOpen: logbook.isOpen(),
     mapZoomed,
     mapZoomScale,
+    stage: 0,
+    distortion: 0,
+    blackout: 0,
+    gravityCorePower: 1,
+    inCalmPocket: false,
+    beaconScan: 0,
+    radioEcho: 0,
+    entityCount: 0,
+    entityKinds: [] as string[],
     resolution: `${renderer.width}x${renderer.height}`,
     cloudResolution: `${renderer.cloudWidth}x${renderer.cloudHeight}`,
     jumpPreset: (name: string) => rebootToPreset(name),
+    jumpEvent: (eventId: ExplorationEventId) => jumpToEvent(eventId),
+    triggerBlackout: () => director.triggerBlackout(),
     triggerFlash: () => {
       const cam = flight.getCameraBasis();
       lightning.triggerShowcaseFlash(cam.eye, cam.forward);
@@ -393,6 +436,7 @@ function bootstrap(): void {
   let fpsFrames = 0;
   let fpsAccum = 0;
   let smoothedMs = 16.6;
+  let prevCorePower = 1.0;
 
   function tick(now: number): void {
     const rawDt = (now - lastTime) * 0.001;
@@ -409,9 +453,8 @@ function bootstrap(): void {
       fpsAccum = 0;
     }
 
-    const gravityCorePower = hullImploded ? 0.0 : 1.0;
     if (!hullImploded) {
-      flight.update(dt, lightning.nearFlashStrength, gravityCorePower);
+      flight.update(dt, lightning.nearFlashStrength, prevCorePower);
     }
 
     // Close zoomed radar automatically if logbook opens or hull implodes
@@ -425,9 +468,37 @@ function bootstrap(): void {
     mapZoomScale = damp(mapZoomScale, mapZoomed ? mapZoomScaleTarget : 1.0, 8.5, dt);
 
     const cam = flight.getCameraBasis();
+
+    // Update M4 + M5 360° Natural Director & Encounter State Machine
+    const exp = director.update(
+      dt,
+      flight.elapsed,
+      cam.eye,
+      flight.vel,
+      cam.forward,
+      cam.right,
+      cam.up,
+      flight.altKm,
+      lightning.nearFlashStrength,
+      lightning.totalEnergy
+    );
+
+    if (exp.requestBacklightFlashPos) {
+      lightning.triggerTargetedFlash(exp.requestBacklightFlashPos, cam.eye, cam.forward);
+    }
+    lightning.setSuppressed(exp.inCalmAnomalyPocket);
+    flight.setActiveSignalTarget(exp.signalTargetPos);
+    pressureSystem.setAnomalousCalmPocket(exp.inCalmAnomalyPocket);
+    for (let i = 0; i < exp.newlyUnlockedLogIds.length; i++) {
+      logbook.unlockEntry(exp.newlyUnlockedLogIds[i]);
+    }
+
     lightning.update(dt, cam.eye, cam.forward);
     const pressure = pressureSystem.update(dt, flight.altKm);
     hullImploded = pressure.imploded;
+
+    const effectiveCorePower = hullImploded ? 0.0 : exp.gravityCorePower;
+    prevCorePower = effectiveCorePower;
 
     const lastTrail = trailPoints[trailPoints.length - 1];
     const minStepKm = Math.max(2.5, Math.abs(flight.altKm) * 0.035);
@@ -457,10 +528,10 @@ function bootstrap(): void {
       1
     );
 
-    const signalTargetPos = flight.getSignalTarget();
-    const signalDirWorld = flight.getSignalDirection();
+    const signalTargetPos = exp.signalTargetPos;
+    const signalDirWorld = normalize3(sub3(signalTargetPos, flight.pos));
     const signalDistanceKm = len3(sub3(signalTargetPos, flight.pos));
-    const signalPulse = evalMysterySignalPulse(flight.elapsed);
+    const signalPulse = exp.signalPulse;
 
     const telemetry: ShipTelemetry = {
       time: flight.elapsed,
@@ -486,7 +557,7 @@ function bootstrap(): void {
       braking: flight.braking,
       autoNav: flight.autoNav,
       localCloudDensity: flight.localCloudDensity,
-      turbulence: flight.turbulence,
+      turbulence: exp.inCalmAnomalyPocket ? flight.turbulence * 0.08 : flight.turbulence,
       beaconIntensity: flight.beaconIntensity,
 
       nearFlashStrength: lightning.nearFlashStrength,
@@ -500,7 +571,7 @@ function bootstrap(): void {
       signalDistanceKm,
       signalPulse,
 
-      gravityCorePower: pressure.imploded ? 0.0 : 1.0,
+      gravityCorePower: effectiveCorePower,
       layerId: getJovianLayerId(flight.altKm),
       pressure,
 
@@ -513,6 +584,20 @@ function bootstrap(): void {
       logbookOpen: logbook.isOpen(),
       bookPageTurnSeq: logbook.getPageTurnSeq(),
       newLightningEvents: lightning.drainAudioEvents(),
+
+      explorationStage: exp.stage,
+      instrumentDistortion: exp.instrumentDistortion,
+      blackoutIntensity: exp.blackoutIntensity,
+      blackoutFlash: exp.blackoutFlash,
+      gravityAnomalyStrength: exp.gravityAnomalyStrength,
+      leviathanPulse: exp.leviathanPulse,
+      leviathanDirWorld: exp.leviathanDirWorld,
+      radioEchoActive: exp.radioEchoActive,
+      beaconScanProgress: exp.beaconScanProgress,
+      beaconChirpPulse: exp.beaconChirpPulse,
+      beaconDirWorld: exp.beaconDirWorld,
+      humanBeaconPos: exp.humanBeaconPos,
+      worldEntities: exp.worldEntities,
     };
     latestTelemetry = telemetry;
 
@@ -549,6 +634,15 @@ function bootstrap(): void {
     state.logbookOpen = logbook.isOpen();
     state.mapZoomed = mapZoomed;
     state.mapZoomScale = Number(mapZoomScale.toFixed(1));
+    state.stage = exp.stage;
+    state.distortion = Number(exp.instrumentDistortion.toFixed(2));
+    state.blackout = Number(exp.blackoutIntensity.toFixed(2));
+    state.gravityCorePower = Number(effectiveCorePower.toFixed(2));
+    state.inCalmPocket = exp.inCalmAnomalyPocket;
+    state.beaconScan = Number(exp.beaconScanProgress.toFixed(2));
+    state.radioEcho = Number(exp.radioEchoActive.toFixed(2));
+    state.entityCount = exp.worldEntities.length;
+    state.entityKinds = exp.worldEntities.map((e) => e.kind);
     state.resolution = `${renderer.width}x${renderer.height}`;
     state.cloudResolution = `${renderer.cloudWidth}x${renderer.cloudHeight}`;
 
@@ -558,13 +652,14 @@ function bootstrap(): void {
           ? `${state.speedKmS.toFixed(1)} km/s`
           : `${(state.speedKmS * 1000).toFixed(0)} m/s`;
       const mapStr = mapZoomed ? `ZOOM ${mapZoomScale.toFixed(1)}x` : 'COMPACT';
+      const entStr = state.entityKinds.length > 0 ? state.entityKinds.join(',') : 'NONE';
       debugHud.textContent =
         `FPS: ${state.fps} (${state.frameMs} ms)\n` +
         `RES: ${state.resolution}  CLOUD: ${state.cloudResolution}\n` +
-        `ALT: ${state.altKm.toFixed(1)} km  [${state.layer}]\n` +
+        `ALT: ${state.altKm.toFixed(1)} km  [${state.layer}]  STAGE: ${state.stage}\n` +
         `NAV: ${state.autoNav ? 'AUTO (G)' : state.levelingHorizon ? 'LEVEL (F)' : state.braking ? 'BRAKE (X)' : '6DOF (G)'}  ROLL: ${state.horizonRollDeg.toFixed(0)}°  SPD: ${spdStr}  THR: ${Math.round(flight.throttle * 100)}%  MAP: ${mapStr}\n` +
-        `PRES: ${formatPressure(pressure.pressureBar)}  SHIELD: ${Math.round(pressure.shieldLoad * 100)}%  INT: ${Math.round(pressure.integrity * 100)}%\n` +
-        `RAIN: ${telemetry.rainIntensity.toFixed(2)}  STELMO: ${telemetry.stElmoIntensity.toFixed(2)}  AUDIO: ${soundEngine.isUnlocked() ? (soundEngine.isMuted() ? 'MUTE' : 'ON') : 'IDLE'}`;
+        `PRES: ${formatPressure(pressure.pressureBar)}${state.inCalmPocket ? ' [CALM]' : ''}  SHIELD: ${Math.round(pressure.shieldLoad * 100)}%  INT: ${Math.round(pressure.integrity * 100)}%  CORE: ${Math.round(effectiveCorePower * 100)}%\n` +
+        `DISTORT: ${state.distortion.toFixed(2)}  SCAN: ${Math.round(state.beaconScan * 100)}%  ENT: [${entStr}]  AUDIO: ${soundEngine.isUnlocked() ? (soundEngine.isMuted() ? 'MUTE' : 'ON') : 'IDLE'}`;
     }
 
     requestAnimationFrame(tick);
