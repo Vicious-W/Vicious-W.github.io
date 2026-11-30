@@ -291,15 +291,29 @@ void main() {
     float vis, fog;
     evalCloudOcclusion(tHit, cloudDepth, cloudTrans, 7.5, 95.0, vis, fog);
 
-    // Physical pearlescent limb contrast (dark atmospheric Fresnel rim definition; never blows out like a sun!)
-    float coreGrad = pow(ndv, 0.58);
-    float rimCatch = pow(1.0 - ndv, 3.6);
-    vec3 pearlCore = mix(vec3(0.34, 0.56, 0.86), vec3(0.66, 0.85, 1.0), coreGrad);
-    vec3 limbDark = vec3(0.11, 0.19, 0.32);
-    vec3 surfCol = mix(limbDark, pearlCore, smoothstep(0.02, 0.44, ndv));
-    // Controlled HDR peak (~1.35 max) so sphere silhouette remains razor-crisp against storm lightning
-    vec3 col = surfCol * (0.76 + 0.58 * coreGrad) * (0.90 + 0.12 * accent);
-    col += vec3(0.48, 0.72, 0.96) * rimCatch * 0.28;
+    // Tangible 3D pearlescent spherical luminance gradient (never a flat 2D pure-white disc!)
+    vec3 V = -rd;
+    float dome = pow(ndv, 0.72);
+    float fres = pow(1.0 - ndv, 3.2);
+
+    // Subtle exterior storm reflection & directional lightning catch on smooth matte-photonic shell
+    vec3 lDiff, lSpec, lRim;
+    evalLightningAtPoint(pRel, N, V, 68.0, 0.36, lDiff, lSpec, lRim);
+    vec3 reflDir = reflect(rd, N);
+    vec3 stormRefl = mix(vec3(0.015, 0.028, 0.056), vec3(0.068, 0.115, 0.205), clamp(reflDir.y * 0.5 + 0.5, 0.0, 1.0));
+    float formShade = 0.84 + 0.16 * clamp(dot(N, normalize(vec3(-0.32, 0.74, 0.58))) * 0.5 + 0.5, 0.0, 1.0);
+
+    // Cooler silver-blue luminous center transitioning smoothly to darker translucent steel-blue atmospheric rim
+    vec3 centerSilver = vec3(0.68, 0.82, 0.98);
+    vec3 midSteel = vec3(0.24, 0.44, 0.72);
+    vec3 rimSteel = vec3(0.075, 0.145, 0.275);
+    vec3 surfCol = mix(rimSteel, midSteel, smoothstep(0.04, 0.48, dome));
+    surfCol = mix(surfCol, centerSilver, smoothstep(0.42, 0.98, dome));
+
+    // Controlled HDR (~1.22 peak core, ~0.14 steel rim) preserves tactile 3D curvature through ACES tonemapping
+    vec3 col = surfCol * (0.42 + 0.84 * dome) * formShade * (0.90 + 0.12 * accent);
+    col += stormRefl * (0.35 + 1.15 * fres) + lSpec * 0.42 + lRim * 0.18;
+    col += vec3(0.32, 0.56, 0.86) * pow(1.0 - ndv, 4.4) * 0.24;
 
     float limbAA = smoothstep(0.0, 0.09, ndv);
     outA = clamp(alpha * limbAA * vis, 0.0, 1.0);
@@ -543,17 +557,20 @@ float mapLeviathan(vec3 q, float phase, out float filamentMask) {
                    + cos(q.y * 5.2 + q.z * 6.5 + phase * 0.26) * 0.024;
   float xSheet = abs(q.x - shearDrift * smoothstep(0.12, -0.88, q.y));
 
-  // Irregular spacing & uneven trailing lengths across 10 vertical shadow strands
-  float zWarp = q.z + 0.045 * sin(q.y * 3.2 - phase * 0.32);
+  // Irregular spacing & uneven trailing lengths tapering smoothly into finely pointed wispy tips
+  float zWarp = q.z + 0.052 * sin(q.y * 3.1 - phase * 0.32) + 0.024 * cos(q.y * 6.4 + phase * 0.21);
   float strandWave = sin(zWarp * 15.8) * 0.55 + sin(zWarp * 25.4 + 1.3) * 0.45;
-  float strandMask = smoothstep(-0.12, 0.62, strandWave);
-  float unevenBottom = -0.34 - 0.56 * (0.5 + 0.5 * sin(q.z * 8.4 + 0.7) * cos(q.z * 14.2));
-  float strandThick = mix(0.082, 0.016, smoothstep(0.12, unevenBottom, q.y)) * (0.28 + 0.72 * strandMask);
+  float strandMask = smoothstep(-0.18, 0.68, strandWave);
+  float unevenBottom = -0.32 - 0.58 * (0.5 + 0.5 * sin(q.z * 8.4 + 0.7) * cos(q.z * 14.2));
+  // Continuous vertical tip taper -> smoothly narrows to wispy pointed tips (zero blunt paper-cutout ends!)
+  float tipFrac = clamp((q.y - unevenBottom) / max(0.14 - unevenBottom, 0.24), 0.0, 1.0);
+  float tipProfile = pow(tipFrac, 1.45);
+  float strandThick = mix(0.002, 0.078, tipProfile) * (0.20 + 0.80 * strandMask);
 
-  float zSpan = abs(q.z) - mix(0.88, 0.64, smoothstep(0.12, -0.90, q.y));
+  float zSpan = abs(q.z) - mix(0.56, 0.88, tipFrac);
   float ySpan = max(q.y - (0.14 + asymArch * 0.5), -(q.y - unevenBottom));
-  // Carve clear vertical gaps between slender tattered filaments
-  float gapCarve = (0.38 - strandMask) * 0.11 * smoothstep(0.05, -0.25, q.y);
+  // Progressively narrow filaments into delicate mist-dissolved strands toward the bottom
+  float gapCarve = (0.42 - strandMask * tipFrac) * 0.115 * smoothstep(0.08, -0.22, q.y);
   float dFilaments = max(max(xSheet - strandThick, zSpan), ySpan) + max(0.0, gapCarve);
 
   float h = clamp(0.5 + 0.5 * (dFilaments - dWing) / 0.11, 0.0, 1.0);
@@ -660,9 +677,12 @@ void main() {
   vec3 darkChasmHaze = vec3(0.0035, 0.0072, 0.0155) + edgeCol * accent * 0.018;
   col = mix(col, darkChasmHaze, fog * 0.34);
 
-  // Soft tattered lower filament fade into the deep chasm fog
-  float filFade = mix(1.0, smoothstep(-0.90, -0.26, qHit.y) * 0.84 + 0.16, hitFil);
-  float outA = clamp(alpha * vis * filFade * smoothstep(0.0, 0.08, ndv + 0.025), 0.0, 1.0);
+  // Soft wispy lower-veil dissolve into chasm fog + feathered edge + lightning-driven presence!
+  // In calm darkness it stays a ghostly half-dissolved shadow (0.24) that sharpens & looms solid ONLY on lightning flash!
+  float filFade = mix(1.0, smoothstep(-0.92, -0.18, qHit.y), hitFil);
+  float edgeFeather = smoothstep(0.0, 0.28, ndv);
+  float flashReveal = 0.24 + 0.76 * clamp(accent, 0.0, 1.0);
+  float outA = clamp(alpha * vis * filFade * edgeFeather * flashReveal, 0.0, 1.0);
 
   // Silhouette blocks the backlit cloud halo directly behind it (negative-contrast dread!)
   vec3 finalRgb = col * outA + backHalo * (1.0 - outA);

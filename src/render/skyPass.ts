@@ -426,27 +426,8 @@ void main() {
       col = col * (1.0 - ringEval.a * 0.65 * upperAtmClear) + ringEval.rgb * upperAtmClear;
     }
 
-    // 2b. Razor-thin outer Rayleigh/haze atmospheric limb halo (stays dark starry night at entry!)
-    if (hitAtmo.y > 0.0) {
-      float t0 = max(0.0, hitAtmo.x);
-      float t1 = (tPlanet > 0.0) ? min(tPlanet, hitAtmo.y) : hitAtmo.y;
-      if (t1 > t0) {
-        vec3 closestP = oc + rd * clamp(-dot(oc, rd), t0, t1);
-        float minR = length(closestP);
-        float hNorm = clamp((minR - CLOUD_TOP_R) / (ATMO_OUTER_R - CLOUD_TOP_R), 0.0, 1.0);
-        float grazing = smoothstep(0.55, 0.0, max(0.0, dot(normalize(oc), rd)));
-        float pathFactor = clamp((t1 - t0) / 14000.0, 0.0, 1.0);
-        float haloExp = exp(-hNorm * 6.8) * pathFactor * mix(grazing, 1.0, smoothstep(400.0, 2400.0, camAlt));
-
-        vec3 limbN = normalize(oc + rd * (0.5 * (t0 + t1)));
-        float sunSide = smoothstep(-0.28, 0.35, dot(limbN, SUN_DIR));
-        vec3 limbCol = mix(vec3(0.018, 0.032, 0.058), vec3(0.24, 0.38, 0.62), sunSide);
-        limbCol += vec3(0.014, 0.030, 0.065) * clamp(uGlobalFlash * 0.05, 0.0, 0.40);
-        col += limbCol * haloExp * 1.18 * upperAtmClear;
-      }
-    }
-
-    // 2c. Solid 70,000 km orbital Jupiter sphere (crossfades smoothly into 3D volumetric interior below 175 km!)
+    // 2b. Solid 70,000 km orbital Jupiter sphere FIRST (before foreground Rayleigh limb haze so the
+    //     foreground haze wraps seamlessly across the horizon with ZERO knife-edge cutoff at 150->95 km!)
     if (tPlanet > 0.0) {
       vec3 hitP = oc + rd * tPlanet;
       vec3 surfN = normalize(hitP);
@@ -454,6 +435,37 @@ void main() {
       float orbitalShellVis = smoothstep(95.0, 175.0, camAlt);
       vec3 interiorDark = vec3(0.0035, 0.006, 0.012);
       col = mix(interiorDark, planetCol, orbitalShellVis);
+    }
+
+    // 2c. Seamless Rayleigh/haze stratospheric limb scattering (drawn OVER both sky AND planetary horizon!)
+    if (hitAtmo.y > 0.0) {
+      float t0 = max(0.0, hitAtmo.x);
+      float t1 = (tPlanet > 0.0) ? min(tPlanet, hitAtmo.y) : hitAtmo.y;
+      if (t1 > t0) {
+        vec3 closestP = oc + rd * clamp(-dot(oc, rd), t0, t1);
+        float minR = length(closestP);
+        float hNorm = clamp((minR - CLOUD_TOP_R) / (ATMO_OUTER_R - CLOUD_TOP_R), 0.0, 1.0);
+        vec3 ocDir = normalize(oc);
+        float radialCos = dot(ocDir, rd);
+        float grazing = smoothstep(0.58, -0.02, radialCos);
+        // Smoothly damp hard chord-length jump across the R+90 tangent when skimming low (< 380 km)
+        float lowEntry = smoothstep(380.0, 110.0, camAlt);
+        float rawPath = clamp((t1 - t0) / 14000.0, 0.0, 1.0);
+        // Below 380 km, fade limb glow smoothly across the horizon band rather than snapping at tPlanet
+        float horizBand = exp(-pow((radialCos + 0.035) / 0.145, 2.0));
+        float smoothPath = mix(rawPath, max(rawPath * 0.55, horizBand * 0.42), lowEntry);
+        float haloExp = exp(-hNorm * 6.8) * smoothPath * mix(grazing, 1.0, smoothstep(400.0, 2400.0, camAlt));
+
+        vec3 limbN = normalize(oc + rd * (0.5 * (t0 + t1)));
+        float sunSide = smoothstep(-0.28, 0.35, dot(limbN, SUN_DIR));
+        vec3 limbCol = mix(vec3(0.016, 0.029, 0.054), vec3(0.24, 0.38, 0.62), sunSide);
+        limbCol += vec3(0.014, 0.030, 0.065) * clamp(uGlobalFlash * 0.05, 0.0, 0.40);
+        // On planet-hitting grazing rays, gently attenuate haze toward nadir so lower clouds stay deep dark
+        float planetFade = (tPlanet > 0.0)
+          ? smoothstep(-0.42, -0.02, radialCos)
+          : 1.0;
+        col += limbCol * haloExp * 1.12 * planetFade * upperAtmClear;
+      }
     }
 
     // 2d. Front ring arc passing IN FRONT of the colossal dark planet!

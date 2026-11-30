@@ -244,6 +244,19 @@ export class ExplorationDirector {
     this.pendingStrikeFlash = true;
   }
 
+  // Synchronizes exploration stage cleanly after preset jumps or post-implosion safety reboots
+  // so the mystery signal always leads deeper ahead rather than pointing back upward.
+  syncStageToAltitude(altKm: number): void {
+    if (altKm < -35.0) {
+      this.stage = Math.max(this.stage, 2);
+      this.beaconCaptured = true;
+      this.podCaptured = true;
+    } else if (altKm < 26.0) {
+      this.stage = Math.max(this.stage, 1);
+      this.beaconCaptured = true;
+    }
+  }
+
   stageEvent(
     eventId: ExplorationEventId,
     camPos: Vec3,
@@ -429,6 +442,18 @@ export class ExplorationDirector {
     let requestBacklightFlashPos: Vec3 | null = null;
     let targetDistortion = 0.0;
     let targetGravityAnomaly = 0.0;
+
+    // Graceful forward progression if the pilot manually free-dives deep without visiting earlier relays
+    if (this.activeShowcase === null) {
+      if (altKm < -180.0 && this.stage < 2) {
+        this.stage = 2;
+        this.beaconCaptured = true;
+        this.podCaptured = true;
+      } else if (altKm < -28.0 && this.stage < 1) {
+        this.stage = 1;
+        this.beaconCaptured = true;
+      }
+    }
 
     // -------------------------------------------------------------------------
     // 1. Direct Lightning-Strike Blackout Scheduling & Update
@@ -884,14 +909,15 @@ export class ExplorationDirector {
         const hFwd = horizontalUnit(fwd);
         const hRight = normalize3(cross3(hFwd, [0, 1, 0]));
         this.triPos = [
-          camPos[0] + hFwd[0] * 2.2 - hRight[0] * 0.9,
-          camPos[1] + 0.35,
-          camPos[2] + hFwd[2] * 2.2 - hRight[2] * 0.9,
+          camPos[0] + hFwd[0] * 1.45 - hRight[0] * 0.55,
+          camPos[1] - 0.08,
+          camPos[2] + hFwd[2] * 1.45 - hRight[2] * 0.55,
         ];
         this.triAnchorPos = [...this.triPos];
         this.triDir = [...hRight];
         this.triTargetDir = [...hRight];
-        this.triUp = normalize3([0.0, 0.975, -0.22]);
+        // Subtle ventral tilt toward viewer (~20 deg) so razor stealth wedge & 3 pale nodes read clearly in chasm
+        this.triUp = normalize3(add3([0.0, 0.94, 0.0], scale3(hFwd, 0.34)));
         this.triPivotTimer = 0;
         this.triPivotStep = 0;
       }
@@ -928,18 +954,20 @@ export class ExplorationDirector {
           this.triTargetDir = normalize3(scale3(off, -1));
         }
       } else {
-        // In natural play, if far behind (> 14 km), silently reposition ahead in Layer 2/3 corridor
+        // In natural play, if far behind (> 14 km), silently reposition ahead inside the bright Layer 2/3 chasm band
         const distTriNat = len3(sub3(this.triPos, camPos));
         if (distTriNat > 16.0) {
           const hFwd = horizontalUnit(fwd);
           const hRight = normalize3(cross3(hFwd, [0, 1, 0]));
+          const sideSign = Math.sin(safeTime * 1.3) >= 0 ? -1 : 1;
           this.triPos = [
-            camPos[0] + hFwd[0] * 3.4 - hRight[0] * 1.4,
-            camPos[1] + 0.42,
-            camPos[2] + hFwd[2] * 3.4 - hRight[2] * 1.4,
+            camPos[0] + hFwd[0] * 1.45 + hRight[0] * (sideSign * 0.55),
+            camPos[1] - 0.08,
+            camPos[2] + hFwd[2] * 1.45 + hRight[2] * (sideSign * 0.55),
           ];
-          this.triTargetDir = [...hRight];
-          this.triDir = [...hRight];
+          this.triTargetDir = scale3(hRight, -sideSign);
+          this.triDir = [...this.triTargetDir];
+          this.triUp = normalize3(add3([0.0, 0.94, 0.0], scale3(hFwd, 0.34)));
         }
       }
 

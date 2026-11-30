@@ -22,6 +22,7 @@ import {
   dampAngle,
   dot3,
   len3,
+  lerp,
   normalize3,
   quatFromAxisAngle,
   quatFromBasis,
@@ -45,27 +46,61 @@ import {
   getSphericalAltKm,
 } from './atmosphereConfig';
 
-// Seamless Auto-Nav trajectory from 230,600 km deep space -> Signal #1 (Li Jun Relay) ->
-// Layer 2 Chasm & Mega-Cyclone -> Signal #2 (Empty Pod-02) -> Layer 3 Water-Storm ->
-// Supercritical & Metallic Hydrogen -> Signal #3 (Ultimate Abyssal Origin Calm Pocket).
-const AUTO_ROUTE: Vec3[] = [
-  [0.0, 215000.0, 96000.0],   // 0: 230,600 km deep space (full 70,000 km Jupiter + rings in starry void)
-  [0.0, 58000.0, 26500.0],    // 1: Rapidly growing colossal banded sphere
-  [0.0, 14500.0, 6800.0],     // 2: Planet swallows sky, Great Crimson Storm & Pearl Ovals loom
-  [0.0, 2800.0, 1380.0],      // 3: Curved horizon stretches edge-to-edge
-  [0.0, 520.0, 310.0],        // 4: Skimming outer atmospheric halo
-  [0.0, 148.0, 115.0],        // 5: Piercing glowing limb into volumetric storm ocean
-  [4.0, 86.0, -30.0],         // 6: Entering Layer 1 upper cirrus & supercell anvil top
-  [12.0, 60.0, -115.0],       // 7: Deep inside 60 km Layer 1 ammonia-rust supercell canyon (Orb encounter)
-  [18.0, 52.0, -165.0],       // 8: Signal #1 — Li Jun's frosted Pod-02 relay canister
-  [10.0, 14.0, -215.0],       // 9: Breaking into 64 km Layer 2 inter-deck chasm (Leviathan sector)
-  [36.0, 5.0, -268.0],        // 10: Sweeping past 115 km Mega-Cyclone & Cigar Monolith
-  [-14.0, -18.0, -298.0],     // 11: Signal #2 — Li Jun's intact empty Pod-02 in serene wind gap
-  [-24.0, -54.0, -355.0],     // 12: Layer 3 deep water-storm (Galileo limit & Blackout climax)
-  [-38.0, -3200.0, -415.0],   // 13: Supercritical fluid hydrogen ocean descent
-  [-44.0, -22000.0, -434.0],  // 14: Liquid metallic hydrogen dynamo transition
-  [-45.0, -43496.5, -436.6],  // 15: Signal #3 — Ultimate Abyssal Origin vantage inside Calm Pocket
+interface AutoWaypoint {
+  pos: Vec3;
+  lookAt?: Vec3;           // Optional explicit world point to frame during approach & observation hold
+  captureDistKm?: number;  // Custom arrival radius (precision close-range for Signal #1/#2/Origin!)
+  holdSeconds?: number;    // Brief dramatic observation hover before advancing to next deep layer
+}
+
+// Seamless Auto-Nav trajectory from 230,600 km deep space -> Signal #1 (Li Jun Relay close-up!) ->
+// Layer 2 Chasm & Mega-Cyclone Cigar Monolith pass -> Signal #2 (Empty Pod-02 18m hover!) ->
+// Layer 3 Water-Storm (Blackout climax) -> Supercritical & Metallic Hydrogen ->
+// Signal #3 (Ultimate Abyssal Origin framed dead-center inside the -43,500 km Calm Pocket!).
+const AUTO_WAYPOINTS: AutoWaypoint[] = [
+  { pos: [0.0, 215000.0, 96000.0] },                                                 // 0: 230,600 km deep space
+  { pos: [0.0, 58000.0, 26500.0] },                                                  // 1: Rapidly growing giant
+  { pos: [0.0, 14500.0, 6800.0] },                                                   // 2: Planet swallows sky
+  { pos: [0.0, 2800.0, 1380.0] },                                                    // 3: Curved horizon skim
+  { pos: [0.0, 520.0, 310.0] },                                                      // 4: Outer exosphere halo
+  { pos: [0.0, 148.0, 115.0], captureDistKm: 24.0 },                                 // 5: Piercing glowing limb
+  { pos: [4.0, 86.0, -30.0], captureDistKm: 18.0 },                                  // 6: Layer 1 anvil top
+  { pos: [12.0, 62.0, -110.0], captureDistKm: 14.0 },                                // 7: Layer 1 supercell canyon (Orb encounter)
+  {
+    pos: [18.0, 52.008, -164.945],                                                   // 8: Signal #1 — 55m vantage facing Li Jun's Relay!
+    lookAt: LANDMARKS.signal1Pos,
+    captureDistKm: 0.08,
+    holdSeconds: 4.5,
+  },
+  { pos: [10.0, 12.0, -210.0], captureDistKm: 14.0 },                                // 9: Layer 2 Inter-Deck Chasm (Leviathan / Triangle)
+  {
+    pos: [65.5, 6.4, -283.5],                                                        // 10: 11.8 km Mega-Cyclone eye pass facing Cigar Monolith!
+    lookAt: LANDMARKS.cigarMonolithPos,
+    captureDistKm: 4.5,
+    holdSeconds: 2.0,
+  },
+  {
+    pos: [-14.0, -17.997, -297.982],                                                 // 11: Signal #2 — 18m silent hover facing Empty Pod-02!
+    lookAt: LANDMARKS.emptyPodPos,
+    captureDistKm: 0.03,
+    holdSeconds: 5.2,
+  },
+  { pos: [-24.0, -54.0, -355.0], captureDistKm: 14.0 },                              // 12: Layer 3 deep water-storm (Blackout climax)
+  { pos: [-38.0, -3200.0, -415.0] },                                                 // 13: Supercritical fluid H2 ocean
+  { pos: [-44.0, -22000.0, -434.0] },                                                // 14: Metallic H transition -> Pressure Warning Zone
+  {
+    pos: [-45.0, -43496.0, -412.0],                                                  // 15: Calm Pocket entry staging facing Origin
+    lookAt: LANDMARKS.abyssOriginPos,
+    captureDistKm: 5.0,
+  },
+  {
+    pos: [-45.0, -43499.65, -436.6],                                                 // 16: Signal #3 — 3.4 km final vantage facing Abyssal Origin!
+    lookAt: LANDMARKS.abyssOriginPos,
+    captureDistKm: 0.35,
+  },
 ];
+
+const AUTO_ROUTE: Vec3[] = AUTO_WAYPOINTS.map((w) => w.pos);
 
 export interface PointerInterceptor {
   /** Called on pointerdown; return true to capture this pointer gesture (e.g. throttle drag or zoomed radar orbit). */
@@ -115,6 +150,7 @@ export class FlightController {
 
   autoNav = true;
   routeIndex = 1;
+  private waypointHoldTimer = 0;
   elapsed = 0;
   private activeSignalTarget: Vec3 | null = null;
 
@@ -215,6 +251,7 @@ export class FlightController {
     this.syncBasisFromQuat();
 
     this.routeIndex = this.findNextRouteIndex(this.pos);
+    this.waypointHoldTimer = 0;
     const spd = this.throttleToSpeed(this.throttle, this.altKm);
     if (this.autoNav && this.routeIndex < AUTO_ROUTE.length) {
       const dir = normalize3(sub3(AUTO_ROUTE[this.routeIndex], this.pos));
@@ -288,34 +325,96 @@ export class FlightController {
 
   private findNextRouteIndex(p: Vec3): number {
     const curAlt = getSphericalAltKm(p);
-    for (let i = 1; i < AUTO_ROUTE.length; i++) {
-      const wpAlt = getSphericalAltKm(AUTO_ROUTE[i]);
-      if (wpAlt < curAlt - 12.0) {
+    // Avoid skipping nearby landmarks in the same altitude band (e.g. Mega-Cyclone Cigar or Signal #1/#2)
+    for (let i = 1; i < AUTO_WAYPOINTS.length; i++) {
+      const wp = AUTO_WAYPOINTS[i];
+      const wpAlt = getSphericalAltKm(wp.pos);
+      const d = len3(sub3(wp.pos, p));
+      if (wpAlt < curAlt - 1.5 || (Math.abs(wpAlt - curAlt) <= 12.0 && d > 1.0 && d < 95.0)) {
         return i;
       }
     }
-    return AUTO_ROUTE.length - 1;
+    return AUTO_WAYPOINTS.length - 1;
   }
 
-  // Altitude-adaptive gravity drive reference speed (km/s)
+  // Smooth proximity precision-docking slowdown near fine 3D landmarks (Relay, Empty Pod-02, Cigar, Origin)
+  // so both Auto-Nav and manual 6-DOF flight glide smoothly right up to 15-55m inspection range!
+  private getLandmarkProximitySpeedCap(): number {
+    const dRelay = len3(sub3(LANDMARKS.signal1Pos, this.pos));
+    const dPod = len3(sub3(LANDMARKS.emptyPodPos, this.pos));
+    const dOrigin = len3(sub3(LANDMARKS.abyssOriginPos, this.pos));
+    let cap = Infinity;
+    if (dRelay < 9.0) {
+      // 9 km -> ~2.6 km/s, 1 km -> ~340 m/s, 55 m -> ~26 m/s
+      cap = Math.min(cap, 0.016 + Math.pow(dRelay, 0.92) * 0.34);
+    }
+    if (dPod < 9.0) {
+      // 9 km -> ~2.6 km/s, 1 km -> ~320 m/s, 18 m -> ~15 m/s
+      cap = Math.min(cap, 0.011 + Math.pow(dPod, 0.94) * 0.32);
+    }
+    if (dOrigin < 65.0) {
+      // Smooth dramatic glide up to the 2 km Abyssal Origin monoliths
+      cap = Math.min(cap, 0.22 + dOrigin * 0.18);
+    }
+    return cap;
+  }
+
+  // Soft gravity-field repulsion shell preventing the player from clipping inside solid 3D landmarks.
+  private enforceLandmarkStandOff(): void {
+    const guards: Array<{ center: Vec3; minR: number }> = [
+      { center: LANDMARKS.signal1Pos, minR: 0.024 },
+      { center: LANDMARKS.emptyPodPos, minR: 0.007 },
+      { center: LANDMARKS.cigarMonolithPos, minR: 1.65 },
+      { center: LANDMARKS.abyssOriginPos, minR: 1.60 },
+    ];
+    for (let i = 0; i < guards.length; i++) {
+      const g = guards[i];
+      const dx = this.pos[0] - g.center[0];
+      const dy = this.pos[1] - g.center[1];
+      const dz = this.pos[2] - g.center[2];
+      const d = Math.hypot(dx, dy, dz);
+      if (d < g.minR && d > 1e-6) {
+        const push = g.minR / d;
+        this.pos[0] = g.center[0] + dx * push;
+        this.pos[1] = g.center[1] + dy * push;
+        this.pos[2] = g.center[2] + dz * push;
+        const nx = dx / d;
+        const ny = dy / d;
+        const nz = dz / d;
+        const vn = this.vel[0] * nx + this.vel[1] * ny + this.vel[2] * nz;
+        if (vn < 0) {
+          this.vel[0] -= nx * vn;
+          this.vel[1] -= ny * vn;
+          this.vel[2] -= nz * vn;
+        }
+      }
+    }
+  }
+
+  // Altitude-adaptive gravity drive reference speed (km/s), tuned for a cohesive ~6-minute full-journey cruise
+  // across the 70,000 km gas giant with automatic precision slowdown near fine landmarks!
   private throttleToSpeed(t: number, altKm: number): number {
-    const aboveAtmo = Math.max(0, altKm - 105.0);
-    const belowCloud = Math.max(0, -140.0 - altKm);
-    const orbitalCruise = aboveAtmo * 0.135;
-    const deepSlip = belowCloud * 0.095;
-    const atmoMax = 0.92;
-    const maxForward = atmoMax + orbitalCruise + deepSlip;
+    const aboveAtmo = Math.max(0, altKm - 102.0);
+    const belowCloud = Math.max(0, -135.0 - altKm);
+    const orbitalCruise = aboveAtmo * 0.185;
+    const deepEntryBoost = smoothstep(-132.0, -240.0, altKm) * 5.8;
+    const deepSlip = belowCloud * 0.16 + deepEntryBoost;
+    const atmoMax = 2.65;
+    const proxCap = this.getLandmarkProximitySpeedCap();
+    const maxForward = Math.min(atmoMax + orbitalCruise + deepSlip, proxCap);
     if (t >= 0) {
       return t * maxForward;
     }
-    return t * (0.4 + (orbitalCruise + deepSlip) * 0.5);
+    return t * Math.min(0.85 + (orbitalCruise + deepSlip) * 0.45, proxCap);
   }
 
   // Weighty, controllable altitude-adaptive Newtonian acceleration (km/s^2)
   private getThrustAccelKmS2(altKm: number): number {
-    const aboveAtmo = Math.max(0, altKm - 105.0);
-    const belowCloud = Math.max(0, -140.0 - altKm);
-    return 0.44 + aboveAtmo * 0.062 + belowCloud * 0.064;
+    const aboveAtmo = Math.max(0, altKm - 102.0);
+    const belowCloud = Math.max(0, -135.0 - altKm);
+    const rawAccel = 0.88 + aboveAtmo * 0.082 + belowCloud * 0.085;
+    const proxCap = this.getLandmarkProximitySpeedCap();
+    return Number.isFinite(proxCap) ? Math.min(rawAccel, Math.max(0.025, proxCap * 0.85)) : rawAccel;
   }
 
   private bindEvents(): void {
@@ -511,52 +610,79 @@ export class FlightController {
     this.levelingHorizon = false;
     this.braking = this.throttle <= 0.01 && this.speedKmS > 0.005;
 
-    let target: Vec3;
-    if (this.routeIndex < AUTO_ROUTE.length) {
-      target = AUTO_ROUTE[this.routeIndex];
-      const d = Math.hypot(
-        target[0] - this.pos[0],
-        target[1] - this.pos[1],
-        target[2] - this.pos[2]
-      );
-      const captureDist = this.altKm > 300 ? Math.max(45.0, this.altKm * 0.16) : 14.0;
-      if (d < captureDist && this.routeIndex < AUTO_ROUTE.length - 1) {
+    let wp = AUTO_WAYPOINTS[Math.min(this.routeIndex, AUTO_WAYPOINTS.length - 1)];
+    let target = wp.pos;
+    let d = len3(sub3(target, this.pos));
+    const isFinalOriginWp = this.routeIndex >= AUTO_WAYPOINTS.length - 1;
+
+    const defaultCapture = this.altKm > 300 ? Math.max(45.0, this.altKm * 0.16) : 14.0;
+    const captureDist = wp.captureDistKm ?? defaultCapture;
+
+    let holdingObservation = false;
+    if (!isFinalOriginWp && d < captureDist) {
+      const holdDur = wp.holdSeconds ?? 0;
+      if (holdDur > 0 && this.waypointHoldTimer < holdDur) {
+        holdingObservation = true;
+        this.waypointHoldTimer += dt;
+      } else {
+        this.waypointHoldTimer = 0;
         this.routeIndex++;
-        target = AUTO_ROUTE[this.routeIndex];
+        wp = AUTO_WAYPOINTS[Math.min(this.routeIndex, AUTO_WAYPOINTS.length - 1)];
+        target = wp.pos;
+        d = len3(sub3(target, this.pos));
       }
-    } else {
-      target = [
-        this.pos[0] + Math.sin(this.elapsed * 0.02) * 45.0,
-        Math.max(-115.0, this.pos[1] - 4.0),
-        this.pos[2] - 80.0,
-      ];
     }
 
     const toTarget = sub3(target, this.pos);
-    const dir = normalize3(toTarget);
+    const dir = d > 1e-5 ? scale3(toTarget, 1.0 / d) : [...this.craftForward];
 
-    const entryBlend = smoothstep(2400.0, 130.0, this.altKm);
-    const horizDir = normalize3([dir[0], dir[1] * (1.0 - 0.65 * entryBlend), dir[2]]);
-    const targetQuat = quatLookAt(horizDir, [0, 1, 0]);
-    const slerpAlpha = 1 - Math.exp(-1.4 * dt);
+    // Frame landmarks cleanly during close approach & observation holds (Relay, Cigar, Empty Pod-02, Abyssal Origin)!
+    let aimDir: Vec3;
+    const lookThreshold = wp.holdSeconds ? 16.0 : 90.0;
+    if (wp.lookAt && (holdingObservation || isFinalOriginWp || d < lookThreshold)) {
+      const toLook = sub3(wp.lookAt, this.pos);
+      const lookDir = normalize3(toLook);
+      const blend = holdingObservation || isFinalOriginWp ? 1.0 : smoothstep(lookThreshold, lookThreshold * 0.18, d);
+      aimDir = normalize3([
+        lerp(dir[0], lookDir[0], blend),
+        lerp(dir[1], lookDir[1], blend),
+        lerp(dir[2], lookDir[2], blend),
+      ]);
+    } else {
+      const entryBlend = smoothstep(2400.0, 130.0, this.altKm);
+      aimDir = normalize3([dir[0], dir[1] * (1.0 - 0.65 * entryBlend), dir[2]]);
+    }
+
+    const targetQuat = quatLookAt(aimDir, [0, 1, 0]);
+    const slerpRate = holdingObservation || isFinalOriginWp ? 2.4 : 1.5;
+    const slerpAlpha = 1 - Math.exp(-slerpRate * dt);
     this.craftQuat = quatSlerp(this.craftQuat, targetQuat, slerpAlpha);
     this.syncBasisFromQuat();
 
     const spd = this.throttleToSpeed(this.throttle, this.altKm);
-    // Gently slow to a quiet observation hover as Auto-Nav arrives at the Ultimate Abyssal Origin
-    const isFinalOriginWp = this.routeIndex === AUTO_ROUTE.length - 1;
-    const distToTarget = len3(toTarget);
-    const arriveScale = isFinalOriginWp ? smoothstep(0.6, 18.0, distToTarget) : 1.0;
+    // Smooth arrival braking for landmark observation holds AND the final Abyssal Origin vantage.
+    // Note: getLandmarkProximitySpeedCap() already scales speed smoothly from 9 km down to precision docking range,
+    // so only brake sharply in the final ~3.5 * captureDist to avoid double-braking 400m early!
+    let arriveScale = 1.0;
+    if (holdingObservation) {
+      arriveScale = 0.0;
+    } else if (isFinalOriginWp) {
+      arriveScale = smoothstep(0.25, 10.0, d);
+    } else if (wp.holdSeconds && wp.holdSeconds > 0) {
+      arriveScale = Math.max(0.22, smoothstep(captureDist * 0.45, Math.max(captureDist * 3.8, 0.28), d));
+    }
     const effSpd = spd * arriveScale;
     const desiredVel: Vec3 = [dir[0] * effSpd, dir[1] * effSpd, dir[2] * effSpd];
 
-    this.vel[0] = damp(this.vel[0], desiredVel[0], 2.0, dt);
-    this.vel[1] = damp(this.vel[1], desiredVel[1], 2.0, dt);
-    this.vel[2] = damp(this.vel[2], desiredVel[2], 2.0, dt);
+    const velDamp = holdingObservation ? 4.2 : 2.2;
+    this.vel[0] = damp(this.vel[0], desiredVel[0], velDamp, dt);
+    this.vel[1] = damp(this.vel[1], desiredVel[1], velDamp, dt);
+    this.vel[2] = damp(this.vel[2], desiredVel[2], velDamp, dt);
 
     this.pos[0] += this.vel[0] * dt;
     this.pos[1] += this.vel[1] * dt;
     this.pos[2] += this.vel[2] * dt;
+    this.enforceLandmarkStandOff();
     this.altKm = getSphericalAltKm(this.pos);
   }
 
@@ -744,10 +870,11 @@ export class FlightController {
       this.vel[2] *= clampMul;
     }
 
-    // 6. Integrate inertial position relative to Jupiter
+    // 6. Integrate inertial position relative to Jupiter + gentle landmark repulsion buffer
     this.pos[0] += this.vel[0] * dt;
     this.pos[1] = clamp(this.pos[1] + this.vel[1] * dt, -59000.0, 340000.0);
     this.pos[2] += this.vel[2] * dt;
+    this.enforceLandmarkStandOff();
     this.altKm = getSphericalAltKm(this.pos);
 
     // 7. Sync cockpit mechanical throttle lever cleanly unless currently mouse-dragged

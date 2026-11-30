@@ -149,6 +149,8 @@ function bootstrap(): void {
   if (resolvedEvent) {
     const camInit = flight.getCameraBasis();
     director.stageEvent(resolvedEvent.id, camInit.eye, camInit.forward, camInit.right, camInit.up);
+  } else {
+    director.syncStageToAltitude(flight.altKm);
   }
 
   // Interactive Click-to-Zoom 3D Radar + Draggable Physical Throttle state
@@ -340,6 +342,7 @@ function bootstrap(): void {
     hullImploded = false;
     setMapZoomed(false);
     flight.applyPreset(p);
+    director.syncStageToAltitude(flight.altKm);
     resetTrail(flight.pos);
     renderer.invalidateHistory();
     const cam = flight.getCameraBasis();
