@@ -170,7 +170,7 @@ function bootstrap(): void {
 
   if (resolvedEvent) {
     const camInit = flight.getCameraBasis();
-    director.stageEvent(resolvedEvent.id, camInit.eye, camInit.forward, camInit.right, camInit.up);
+    director.stageEvent(resolvedEvent.id, camInit.eye, camInit.forward);
   } else {
     director.syncStageToAltitude(flight.altKm);
   }
@@ -381,7 +381,7 @@ function bootstrap(): void {
     resetTrail(flight.pos);
     renderer.invalidateHistory();
     const cam = flight.getCameraBasis();
-    director.stageEvent(ev.id, cam.eye, cam.forward, cam.right, cam.up);
+    director.stageEvent(ev.id, cam.eye, cam.forward);
     lightning.triggerShowcaseFlash(cam.eye, cam.forward);
   };
 
@@ -535,13 +535,11 @@ function bootstrap(): void {
     // Update M4 + M5 360° Natural Director & Encounter State Machine
     const exp = director.update(
       dt,
-      flight.elapsed,
       cam.eye,
       flight.vel,
       cam.forward,
-      cam.right,
-      cam.up,
       flight.altKm,
+      flight.localCloudDensity,
       lightning.nearFlashStrength,
       lightning.totalEnergy
     );
@@ -550,6 +548,7 @@ function bootstrap(): void {
       lightning.triggerTargetedFlash(exp.requestBacklightFlashPos, cam.eye, cam.forward);
     }
     lightning.setSuppressed(exp.inCalmAnomalyPocket);
+    lightning.setQuiet(exp.stormBreath);
     flight.setActiveSignalTarget(exp.signalTargetPos);
     pressureSystem.setAnomalousCalmPocket(exp.inCalmAnomalyPocket);
     for (let i = 0; i < exp.newlyUnlockedLogIds.length; i++) {
@@ -572,21 +571,11 @@ function bootstrap(): void {
       }
     }
 
-    const inCloudLayer =
-      smoothstep(104.0, 74.0, flight.altKm) * smoothstep(-220.0, -40.0, flight.altKm);
-    const rawRain = clamp(
-      inCloudLayer *
-        (0.28 + flight.localCloudDensity * 0.78) *
-        (0.55 + clamp(flight.speedKmS * 1.4, 0, 0.7)),
-      0,
-      1
-    );
+    // Rain and ice are where the clouds are drawn; charge gathers on the glass in the thick of them.
+    const cloudy = clamp(flight.localCloudDensity * 1.25 + flight.localVeil * 0.55, 0, 1);
+    const rawRain = clamp(cloudy * (0.55 + 0.45 * smoothstep(0.05, 0.9, flight.speedKmS)), 0, 1);
     const rawStElmo = clamp(
-      inCloudLayer *
-        (0.18 +
-          flight.localCloudDensity * 0.45 +
-          flight.turbulence * 0.42 +
-          lightning.nearFlashStrength * 0.45),
+      flight.localCloudDensity * 0.62 + flight.localVeil * 0.18 + flight.localCloudDensity * lightning.nearFlashStrength * 0.6,
       0,
       1
     );
@@ -661,6 +650,8 @@ function bootstrap(): void {
       beaconDirWorld: exp.beaconDirWorld,
       humanBeaconPos: exp.humanBeaconPos,
       worldEntities: exp.worldEntities,
+      being: exp.being,
+      guest: exp.guest,
     };
     latestTelemetry = telemetry;
     report(telemetry);
@@ -707,7 +698,7 @@ function bootstrap(): void {
     state.beaconScan = Number(telemetry.beaconScanProgress.toFixed(2));
     state.radioEcho = Number(telemetry.radioEchoActive.toFixed(2));
     state.entityCount = telemetry.worldEntities.length;
-    state.entityKinds = telemetry.worldEntities.map((e) => e.kind);
+    state.entityKinds = [...telemetry.worldEntities.map((e) => e.kind), ...(telemetry.being ? ['leviathan'] : [])];
     state.resolution = `${renderer.width}x${renderer.height}`;
     state.cloudResolution = `${renderer.cloudWidth}x${renderer.cloudHeight}`;
   }

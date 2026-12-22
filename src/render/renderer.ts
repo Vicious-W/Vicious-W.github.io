@@ -216,6 +216,7 @@ export class NightFlightRenderer {
       tanHalfFov: TAN_HALF_FOV,
       aspect,
       time: flight.elapsed,
+      being: this.hideEntities ? null : telemetry.being,
     });
 
     // 4. Full-res Additive Exterior FX: 3D Branching Lightning Bolts + Near-Field Vapor/Ice Advection
@@ -238,12 +239,12 @@ export class NightFlightRenderer {
       viewProj,
       camPos: cam.eye,
       camVel: flight.vel,
-      right: cam.right,
-      up: cam.up,
       forward: cam.forward,
+      pixel: (2 * TAN_HALF_FOV) / this.height,
       time: flight.elapsed,
-      localDensity: flight.localCloudDensity,
-      beaconIntensity: flight.beaconIntensity,
+      density: telemetry.rainIntensity,
+      beacon: flight.beaconIntensity * telemetry.gravityCorePower,
+      lamp: { dir: cam.forward, level: 0 },
       lightning,
     });
 

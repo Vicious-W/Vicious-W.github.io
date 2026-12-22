@@ -1,132 +1,92 @@
-// Near-field 3D micro-mist & ice-crystal vapor advection pass.
-// Strictly silent/invisible in clear outer space (localDensity == 0);
-// smoothly emerges as organic wispy vapor clouds & delicate micro-droplet wisps when penetrating storms!
+// What rushes past close by: ice and rain, seen the way an eye sees them at a kilometre a second, as
+// short bright scratches that open out from where the craft is heading. They have no light of their
+// own: they show when lightning, the craft's red beacon or its lamp catches them.
 
 import { UniformCache, createProgram } from '../core/gl';
 import { Mat4, Vec3 } from '../core/math';
 import { LightningSystem, MAX_VOLUMETRIC_FLASHES } from '../world/lightningSystem';
 
-const MIST_COUNT = 2200;
+const COUNT = 1100;
 
-const MIST_VERT = `#version 300 es
+const VERT = `#version 300 es
 precision highp float;
 
-layout(location = 0) in vec2 aCorner;
+layout(location = 0) in vec2 aCorner;   // x along the scratch 0..1, y across it -1..1
 layout(location = 1) in vec4 aSeed;
 
 uniform mat4 uViewProj;
 uniform vec3 uCamPos;
-uniform vec3 uCamVel;
-uniform vec3 uCamRight;
-uniform vec3 uCamUp;
-uniform vec3 uCamForward;
-uniform float uTime;
-uniform float uLocalDensity;
-uniform float uBeaconIntensity;
+uniform vec3 uAway;            // the way the ice goes past while the eye takes it in (km)
+uniform vec3 uPhase;           // where the craft is in the repeating box, exact
+uniform vec3 uForward;
+uniform float uDensity;
+uniform float uPixel;          // the angle one pixel covers
+uniform vec3 uAmbient;
+uniform float uBeacon;
+uniform vec4 uLamp;            // xyz the lamp's direction, w its strength
+uniform vec4 uFlashPos[${MAX_VOLUMETRIC_FLASHES}];
+uniform vec4 uFlashCol[${MAX_VOLUMETRIC_FLASHES}];
 
-uniform vec4 uFlashPosRad[${MAX_VOLUMETRIC_FLASHES}];
-uniform vec4 uFlashColPow[${MAX_VOLUMETRIC_FLASHES}];
+out float vAcross;
+out float vAlong;
+out vec3 vLight;
 
-out vec2 vUv;
-out vec3 vColor;
-out float vAlpha;
-out float vKind;
-
-const vec3 BOX_SIZE = vec3(0.26, 0.15, 0.26); // 260m x 150m x 260m toroidal volume
+const float BOX = 0.130;       // km
 
 void main() {
-  // Zero particles in clear vacuum (Layer 0 outer rim) — eliminates outer-space speed streaks!
-  if (uLocalDensity < 0.025) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    vAlpha = 0.0;
-    return;
-  }
+  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  vAcross = aCorner.y;
+  vAlong = aCorner.x;
+  vLight = vec3(0.0);
+  if (aSeed.w > uDensity) return;
 
-  vec3 windDrift = vec3(
-    uTime * 0.032 + sin(uTime * 0.55 + aSeed.y * 19.0) * 0.008,
-    cos(uTime * 0.42 + aSeed.x * 17.0) * 0.005,
-    uTime * 0.012
-  );
+  vec3 at = (fract(aSeed.xyz - uPhase) - 0.5) * BOX;
+  float d = length(at);
+  float shown = smoothstep(0.004, 0.012, d) * smoothstep(BOX * 0.5, BOX * 0.30, d);
+  if (shown <= 0.0) return;
 
-  vec3 worldWrap = fract(aSeed.xyz - (uCamPos - windDrift) / BOX_SIZE) - 0.5;
-  vec3 relPos = worldWrap * BOX_SIZE;
-  vec3 worldPos = uCamPos + relPos;
+  vec3 a = at - uAway * 0.5, b = at + uAway * 0.5;
+  vec3 p = mix(a, b, aCorner.x);
+  vec3 side = cross(uAway, -p);
+  float sl = length(side);
+  if (sl < 1e-9 || dot(p, uForward) < 0.002) return;
+  side /= sl;
+  float size = 0.0000022 * (0.6 + 1.2 * fract(aSeed.w * 91.7));        // two to four millimetres
+  float wide = max(size, length(p) * uPixel * 0.62);
+  gl_Position = uViewProj * vec4(uCamPos + p + side * (aCorner.y * wide), 1.0);
 
-  float dist = length(relPos);
-  float nearFade = smoothstep(0.008, 0.026, dist);
-  float farFade = smoothstep(0.125, 0.050, dist);
-  float boxMask = nearFade * farFade;
+  // One grain's light, spread over the length it runs in that instant.
+  float len = length(uAway - normalize(p) * dot(uAway, normalize(p)));
+  float spread = (size / wide) * min(1.0, size * 26.0 / max(len, 1e-7)) * 520.0;
 
-  // 72% soft billowing cloud vapor puffs, 28% delicate fine ammonia-ice micro-droplets
-  float isDroplet = step(0.72, aSeed.w);
-  vKind = isDroplet;
-
-  vec3 relVel = -uCamVel + vec3(0.02, -0.006, 0.008);
-  float spd = length(relVel);
-  vec3 velDir = (spd > 0.005) ? (relVel / spd) : uCamForward;
-
-  vec3 toCam = normalize(-relPos + vec3(1e-5));
-  vec3 streakAxis = velDir - toCam * dot(velDir, toCam);
-  float streakLen = length(streakAxis);
-  vec3 axisU = (streakLen > 0.05) ? (streakAxis / streakLen) : uCamRight;
-  vec3 axisV = normalize(cross(toCam, axisU) + vec3(1e-5));
-
-  // Gentle organic flow elongation (soft swirling vapor & fine storm ice mist, zero warp lines!)
-  float baseRadius = mix(0.014 + fract(aSeed.w * 13.7) * 0.022, 0.00042 + fract(aSeed.w * 29.1) * 0.00048, isDroplet);
-  float stretch = mix(1.0 + clamp(spd * 1.4, 0.0, 1.2) * streakLen, 1.0 + clamp(spd * 2.8, 0.0, 2.3) * streakLen, isDroplet);
-
-  vec3 offset = axisU * (aCorner.x * baseRadius * stretch) + axisV * (aCorner.y * baseRadius);
-  gl_Position = uViewProj * vec4(worldPos + offset, 1.0);
-
-  // Subtle dark cool-slate ambient vapor
-  vec3 light = mix(vec3(0.016, 0.022, 0.036), vec3(0.045, 0.062, 0.095), isDroplet);
-
-  // Real-time volumetric lightning flashes lighting rushing cloud vapor & ice droplets
+  vec3 light = uAmbient;
   for (int i = 0; i < ${MAX_VOLUMETRIC_FLASHES}; i++) {
-    float pwr = uFlashColPow[i].w;
-    float rad = uFlashPosRad[i].w;
-    if (pwr <= 0.02 || rad <= 0.01) continue;
-    vec3 toL = uFlashPosRad[i].xyz - worldPos;
-    float d2 = dot(toL, toL);
-    float atten = 1.0 / (1.0 + d2 / (rad * rad * 0.45));
-    light += uFlashColPow[i].rgb * (pwr * atten * mix(0.09, 0.28, isDroplet));
+    if (uFlashCol[i].w <= 0.01) continue;
+    vec3 to = uFlashPos[i].xyz - uCamPos;
+    float r = uFlashPos[i].w;
+    float mu = dot(normalize(to), normalize(p));
+    light += uFlashCol[i].rgb * uFlashCol[i].w * (0.25 + 1.5 * pow(max(mu, 0.0), 4.0)) / (1.0 + dot(to, to) / (r * r * 0.10));
   }
-
-  // Craft crimson anti-collision strobe illuminating close storm vapor!
-  if (uBeaconIntensity > 0.01) {
-    float bAtten = 1.0 / (1.0 + (dist * dist) / 0.0022);
-    light += vec3(1.8, 0.07, 0.04) * (uBeaconIntensity * bAtten * mix(0.28, 0.55, isDroplet));
+  float near = d / 0.011;
+  light += vec3(1.0, 0.045, 0.025) * uBeacon * 1.7 / (1.0 + near * near);
+  if (uLamp.w > 0.0) {
+    vec3 n = p / max(length(p), 1e-6);
+    float c = dot(n, uLamp.xyz);
+    light += vec3(1.0, 0.97, 0.90) * uLamp.w * smoothstep(0.966, 0.992, c) * 7.0 / (1.0 + 90.0 * d * 10.0);
   }
-
-  vUv = aCorner;
-  vColor = light;
-  float densFactor = smoothstep(0.025, 0.65, uLocalDensity);
-  vAlpha = boxMask * densFactor * mix(0.085, 0.28, isDroplet);
+  vLight = light * shown * spread;
 }
 `;
 
-const MIST_FRAG = `#version 300 es
+const FRAG = `#version 300 es
 precision highp float;
-
-in vec2 vUv;
-in vec3 vColor;
-in float vAlpha;
-in float vKind;
-
+in float vAcross;
+in float vAlong;
+in vec3 vLight;
 out vec4 fragColor;
-
 void main() {
-  if (vAlpha <= 0.001) discard;
-  float r2 = dot(vUv, vUv);
-  if (r2 > 1.0) discard;
-
-  float mistShape = exp(-r2 * 4.2) * (1.0 - r2);
-  float dropletShape = exp(-vUv.y * vUv.y * 14.0) * exp(-vUv.x * vUv.x * 3.8);
-  float shape = mix(mistShape, dropletShape, vKind);
-
-  float a = shape * vAlpha;
-  if (a < 0.0008) discard;
-  fragColor = vec4(vColor * a, a);
+  float a = exp(-vAcross * vAcross * 3.2) * smoothstep(0.0, 0.25, vAlong) * smoothstep(1.0, 0.75, vAlong);
+  fragColor = vec4(vLight * a, 1.0);
 }
 `;
 
@@ -134,91 +94,83 @@ export class MistPass {
   private program: WebGLProgram;
   private u: UniformCache;
   private vao: WebGLVertexArrayObject;
-  private quadBuf: WebGLBuffer;
-  private seedBuf: WebGLBuffer;
+  private quad: WebGLBuffer;
+  private seeds: WebGLBuffer;
 
   constructor(private gl: WebGL2RenderingContext) {
-    this.program = createProgram(gl, MIST_VERT, MIST_FRAG, 'mistPass');
+    this.program = createProgram(gl, VERT, FRAG, 'mist');
     this.u = new UniformCache(gl, this.program);
-
-    const vao = gl.createVertexArray();
-    if (!vao) throw new Error('Failed to create mist VAO');
-    this.vao = vao;
-    gl.bindVertexArray(vao);
-
-    const quad = new Float32Array([
-      -1, -1, 1, -1, 1, 1,
-      -1, -1, 1, 1, -1, 1,
-    ]);
-    this.quadBuf = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, quad, gl.STATIC_DRAW);
+    this.vao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.vao);
+    this.quad = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 1, -1, 1, 1, 0, -1, 1, 1, 0, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-
-    const seeds = new Float32Array(MIST_COUNT * 4);
+    const seeds = new Float32Array(COUNT * 4);
     let s = 48271;
-    const next = () => {
+    for (let i = 0; i < seeds.length; i++) {
       s = (s * 16807) % 2147483647;
-      return (s - 1) / 2147483646;
-    };
-    for (let i = 0; i < MIST_COUNT; i++) {
-      seeds[i * 4 + 0] = next();
-      seeds[i * 4 + 1] = next();
-      seeds[i * 4 + 2] = next();
-      seeds[i * 4 + 3] = next();
+      seeds[i] = (s - 1) / 2147483646;
     }
-    this.seedBuf = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.seedBuf);
+    this.seeds = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.seeds);
     gl.bufferData(gl.ARRAY_BUFFER, seeds, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
     gl.vertexAttribDivisor(1, 1);
-
     gl.bindVertexArray(null);
   }
 
-  render(params: {
+  render(p: {
     viewProj: Mat4;
     camPos: Vec3;
     camVel: Vec3;
-    right: Vec3;
-    up: Vec3;
     forward: Vec3;
+    pixel: number;
     time: number;
-    localDensity: number;
-    beaconIntensity: number;
+    /** 0..1: how thick the ice or rain is. */
+    density: number;
+    beacon: number;
+    lamp: { dir: Vec3; level: number };
     lightning: LightningSystem;
   }): void {
-    if (params.localDensity < 0.025) return;
+    if (p.density < 0.02) return;
     const gl = this.gl;
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
-
-    gl.uniformMatrix4fv(this.u.loc('uViewProj'), false, params.viewProj);
-    gl.uniform3fv(this.u.loc('uCamPos'), params.camPos);
-    gl.uniform3fv(this.u.loc('uCamVel'), params.camVel);
-    gl.uniform3fv(this.u.loc('uCamRight'), params.right);
-    gl.uniform3fv(this.u.loc('uCamUp'), params.up);
-    gl.uniform3fv(this.u.loc('uCamForward'), params.forward);
-    gl.uniform1f(this.u.loc('uTime'), params.time);
-    gl.uniform1f(this.u.loc('uLocalDensity'), params.localDensity);
-    gl.uniform1f(this.u.loc('uBeaconIntensity'), params.beaconIntensity);
-    gl.uniform4fv(this.u.loc('uFlashPosRad'), params.lightning.posRadiusData);
-    gl.uniform4fv(this.u.loc('uFlashColPow'), params.lightning.colorPowerData);
-
+    const box = 0.13;
+    // What falls has a speed of its own; an eye takes in about a sixtieth of a second.
+    const fall: Vec3 = [0.006, -0.012, 0.004];
+    const shutter = 1 / 70;
+    const away: Vec3 = [(fall[0] - p.camVel[0]) * shutter, (fall[1] - p.camVel[1]) * shutter, (fall[2] - p.camVel[2]) * shutter];
+    // Long scratches would only be a blur across the whole glass.
+    const len = Math.hypot(...away);
+    const keep = Math.min(1, 0.016 / Math.max(len, 1e-9));
+    const wrap = (v: number) => ((v / box) % 1 + 1) % 1;
+    gl.uniformMatrix4fv(this.u.loc('uViewProj'), false, p.viewProj);
+    gl.uniform3fv(this.u.loc('uCamPos'), p.camPos);
+    gl.uniform3f(this.u.loc('uAway'), away[0] * keep, away[1] * keep, away[2] * keep);
+    gl.uniform3f(this.u.loc('uPhase'), wrap(p.camPos[0] - fall[0] * p.time), wrap(p.camPos[1] - fall[1] * p.time), wrap(p.camPos[2] - fall[2] * p.time));
+    gl.uniform3fv(this.u.loc('uForward'), p.forward);
+    gl.uniform1f(this.u.loc('uDensity'), Math.min(1, p.density));
+    gl.uniform1f(this.u.loc('uPixel'), p.pixel);
+    gl.uniform3f(this.u.loc('uAmbient'), 0.030, 0.038, 0.052);
+    gl.uniform1f(this.u.loc('uBeacon'), p.beacon);
+    gl.uniform4f(this.u.loc('uLamp'), p.lamp.dir[0], p.lamp.dir[1], p.lamp.dir[2], p.lamp.level);
+    gl.uniform4fv(this.u.loc('uFlashPos'), p.lightning.posRadiusData);
+    gl.uniform4fv(this.u.loc('uFlashCol'), p.lightning.colorPowerData);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, MIST_COUNT);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, COUNT);
     gl.disable(gl.BLEND);
-
     gl.bindVertexArray(null);
   }
 
   dispose(): void {
     const gl = this.gl;
-    gl.deleteBuffer(this.quadBuf);
-    gl.deleteBuffer(this.seedBuf);
+    gl.deleteBuffer(this.quad);
+    gl.deleteBuffer(this.seeds);
     gl.deleteVertexArray(this.vao);
     gl.deleteProgram(this.program);
   }

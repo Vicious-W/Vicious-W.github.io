@@ -31,6 +31,7 @@ uniform float uTurbulence;
 uniform float uRainIntensity;
 uniform float uStElmoIntensity;
 uniform float uBeaconIntensity;
+uniform float uFog;            // 0..1, how thick the cloud around the craft is
 uniform float uNearFlash;
 uniform float uTotalFlash;
 uniform vec3 uFlashColor;
@@ -687,10 +688,18 @@ void main() {
     gravShimmer = gCol * (cPos * cPos * cPos * gRim2 * 0.26 + gRim2 * 0.024) * clamp(uGravityAnomalyStrength, 0.0, 1.0);
   }
 
+  // The red beacons, over and under the glass, light the cloud right around them: a soft breath of red.
+  vec3 ember = vec3(0.0);
+  if (uFog > 0.01) {
+    float up = max(rd.y, 0.0), down = max(-rd.y, 0.0);
+    ember = vec3(1.0, 0.050, 0.030) * uBeaconIntensity * uFog * cabinLiveFactor()
+          * (0.0060 + 0.040 * up * up * up + 0.050 * down * down);
+  }
+
   // Premultiplied alpha composite: dark delamination occludes clouds, glints & dielectric corona add cleanly!
   vec3 outRgb = rain.rgb * (1.0 - cracks.a) +
                 (stElmo + strikeFlash + gravShimmer) * (1.0 - cracks.a * 0.40) +
-                cracks.rgb;
+                cracks.rgb + ember;
   float outAlpha = clamp(cracks.a + rain.a * (1.0 - cracks.a), 0.0, 0.92);
 
   fragColor = vec4(clamp(outRgb, vec3(0.0), vec3(12.0)), outAlpha);
@@ -742,6 +751,7 @@ export class GlassWeatherPass {
     gl.uniform1f(this.u.loc('uRainIntensity'), clamp(tel.rainIntensity, 0.0, 1.0));
     gl.uniform1f(this.u.loc('uStElmoIntensity'), clamp(tel.stElmoIntensity, 0.0, 1.0));
     gl.uniform1f(this.u.loc('uBeaconIntensity'), tel.beaconIntensity);
+    gl.uniform1f(this.u.loc('uFog'), clamp(tel.localCloudDensity, 0.0, 1.0));
     gl.uniform1f(this.u.loc('uNearFlash'), tel.nearFlashStrength);
     gl.uniform1f(this.u.loc('uTotalFlash'), tel.totalFlashEnergy);
     gl.uniform3fv(this.u.loc('uFlashColor'), tel.flashColor);

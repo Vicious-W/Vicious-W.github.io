@@ -171,13 +171,20 @@ export class LightningSystem {
     this.strike(camPos, camForward, true);
   }
 
-  /** A strike at a place someone chose, e.g. behind something that should show against it. World km. */
+  /**
+   * A strike at a place someone chose, behind something that should show against it (world km). It
+   * flickers on for longer than most: one has to have time to see, and not enough to be sure.
+   */
   triggerTargetedFlash(target: Vec3, camPos: Vec3, camForward: Vec3, power = 4.3): void {
     const alt = getSphericalAltKm(camPos);
     if (this.suppressed || alt > 220 || alt < -170) return;
     const at = worldToLocal(target);
     const end: Vec3 = [at[0] + this.between(-7, 7), at[1] - this.between(9, 16), at[2] + this.between(-7, 7)];
-    this.light(at, end, power, 58, false, camPos, camForward);
+    const f = this.light(at, end, power, 58, false, camPos, camForward);
+    f.strokes = [0, 0.09, 0.24, 0.31, 0.62, 0.71, 1.02];
+    f.strokeWeights = [0.75, 1, 0.6, 0.85, 0.9, 0.5, 0.65];
+    f.ember = 0.22;
+    f.duration = 1.75;
   }
 
   private hue(altKm: number): Vec3 {
@@ -239,7 +246,7 @@ export class LightningSystem {
     this.light(from, to, ahead ? 3.8 : this.between(1.9, 4.6), ahead ? 46 : this.between(30, 62), visible, camPos, camForward);
   }
 
-  private light(from: Vec3, to: Vec3, power: number, radius: number, visible: boolean, camPos: Vec3, camForward: Vec3): void {
+  private light(from: Vec3, to: Vec3, power: number, radius: number, visible: boolean, camPos: Vec3, camForward: Vec3): LightningFlash {
     let slot = this.flashes.find((f) => !f.active);
     if (!slot) slot = this.flashes.reduce((a, b) => (a.age / a.duration > b.age / b.duration ? a : b));
 
@@ -280,6 +287,7 @@ export class LightningSystem {
       intensity: Math.min(1, power / 4.4),
       isDeep: from[1] < -28 || alt < -20,
     });
+    return slot;
   }
 
   /** A forked channel between two places, by breaking a line again and again. */

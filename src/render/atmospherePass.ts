@@ -197,6 +197,53 @@ ${FIELD_SAMPLE_GLSL}
 ${CLOUD_DETAIL_GLSL}
 ${RING_LIGHT_GLSL}
 
+// ---- something alive ---------------------------------------------------------------------------------
+// A body like an arch, a hundred and thirty kilometres from end to end, and under it the threads it
+// trails. It has no light: it is only what the light does not come through. It lies in an upright plane.
+uniform vec4 uBeing;           // xyz its middle (x, altitude, z), w how much of it is here, 0..1
+uniform vec4 uBeingAxis;       // xz along its body, y its size, w its own time
+
+vec3 beingHash(float n, float k) {
+  uvec3 v = uvec3(uint(int(n) + 4096), uint(int(k) + 17), 911u) * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return vec3(v >> 8u) / 16777215.0;
+}
+
+// How much it hides at a place on its plane (km along, km up), seen with an eye "blur" km wide.
+float being(vec2 p, float blur) {
+  p /= uBeingAxis.y;
+  blur = max(blur / uBeingAxis.y, 0.02);
+  float T = uBeingAxis.w;
+  float u = p.x;
+  float e = 1.0 - (u * u) / (66.0 * 66.0);
+  if (e <= 0.0 || p.y > 26.0 || p.y < -58.0) return 0.0;
+  float spine = 15.0 * e - 8.0 + 2.4 * sin(u * 0.074 - T * 0.23) + 1.0 * sin(u * 0.19 + T * 0.17 + 1.3);
+  float girth = (0.25 + 3.2 * pow(e, 1.6)) * (1.0 + 0.10 * (0.5 + 0.5 * sin(u * 0.31 + 2.0)) * cos(u * 1.18 + 1.4 * sin(u * 0.11)) + 0.12 * sin(u * 0.27 - T * 0.09));
+  float v = p.y - spine;
+  float a = smoothstep(blur, -blur * 0.5, abs(v) - girth * (v > 0.0 ? 0.62 : 1.0));
+  float below = -v - girth * 0.55;
+  if (below > 0.0) {
+    // A skin that thins out downwards, and the threads.
+    a = max(a, 0.55 * exp(-below / (1.2 + 3.0 * e)) * smoothstep(0.0, 0.25, e));
+    for (int k = 0; k < 2; k++) {
+      float cell = k == 0 ? 1.45 : 5.2;
+      float sway = 0.0020 * below * below * sin(T * 0.11 + u * 0.045 + float(k) * 2.0)
+                 + 0.34 * smoothstep(0.0, 9.0, below) * sin(below * 0.21 - T * 0.42 + u * 0.31);
+      float x = (u + sway) / cell;
+      vec3 h = beingHash(floor(x), float(k));
+      float len = mix(4.0, k == 0 ? 25.0 : 47.0, h.x * h.x) * (0.18 + 0.82 * e);
+      if (below > len) continue;
+      float w = mix(0.07, k == 0 ? 0.19 : 0.42, h.y) * (1.0 - 0.85 * below / len);
+      float dx = (fract(x) - 0.5 - (h.z - 0.5) * 0.5) * cell;
+      float s = max(w, blur * 0.7);
+      a = 1.0 - (1.0 - a) * (1.0 - 0.96 * (w / s) * exp(-dx * dx / (s * s)));
+    }
+  }
+  return a;
+}
+
 const float TOP = 108.0;
 const float REACH = ${n1(FIELD_REACH)};
 const vec3 SKY_LIGHT = vec3(0.078, 0.090, 0.116);
@@ -237,6 +284,15 @@ vec3 flashLight(vec3 q, vec3 rd, out vec3 towards) {
     // Straight through, scattered a few times, scattered many times.
     float got = s2 * s2 * (0.45 + 0.55 * hg(mu, 0.55)) + 0.42 * s2 * (0.7 + 0.3 * hg(mu, 0.25)) + 0.16 * s;
     got *= power * window * window / (1.0 + d2 / (reach * reach * 0.10));
+    if (uBeing.w > 0.0) {
+      // Its shadow, and the light that comes through between the threads.
+      vec3 n = vec3(-uBeingAxis.z, 0.0, uBeingAxis.x);
+      float along = dot(uBeing.xyz - q, n) / (abs(dot(to, n)) < 1e-3 ? 1e-3 : dot(to, n));
+      if (along > 0.0 && along < 1.0) {
+        vec3 c = q + to * along - uBeing.xyz;
+        got *= 1.0 - uBeing.w * being(vec2(dot(c.xz, uBeingAxis.xz), c.y), 0.45 + 0.5 * along);
+      }
+    }
     sum += uFlashCol[k].rgb * got;
     if (got > most) { most = got; towards = to / sqrt(d2 + 1e-4); }
   }
@@ -277,6 +333,24 @@ void main() {
   float end = REACH / max(sideways, 0.25);
   if (t > end) return;
 
+  // Where the ray meets the plane of the body, and how much of it is hidden behind.
+  float beingAt = 1e9, beingHides = 0.0;
+  if (uBeing.w > 0.0) {
+    vec3 n = vec3(-uBeingAxis.z, 0.0, uBeingAxis.x);
+    float face = dot(rd, n);
+    if (abs(face) > 0.02) {
+      vec3 eye = toLocal(uCamPos);
+      float at = dot(uBeing.xyz - eye, n) / face;
+      if (at > 0.0 && at < REACH) {
+        vec3 c = eye + rd * at - uBeing.xyz;
+        beingAt = at;
+        beingHides = uBeing.w * being(vec2(dot(c.xz, uBeingAxis.xz), c.y), at * uTanHalfFov * 2.0 / uRes.y * 0.75);
+      }
+    }
+  }
+  // The steady light shows it barely; it is lightning that gives it away.
+  float seen = 1.0, seenFlash = 1.0;
+
   vec3 light = vec3(0.0);
   float through = 1.0;
   float depthSum = 0.0, depthWeight = 0.0;
@@ -291,6 +365,7 @@ void main() {
 
   for (int i = 0; i < 84; i++) {
     if (t > end || through < 0.015) break;
+    if (t > beingAt) { seen = 1.0 - 0.26 * beingHides; seenFlash = 1.0 - beingHides; }
     vec3 q = toLocal(uCamPos + rd * t);
     if (q.y > TOP + 1.0 && rd.y > 0.0) break;
     if (q.y < ${n1(FIELD.bottom)}) break;
@@ -346,9 +421,9 @@ void main() {
         g1 = uFlashOn == 1 ? 0.5 + (f.x - fieldAt(q + towards * 5.0).x) / 8.0 : 0.5;
       }
       // Haze scatters less of a lamp's light back, more of what lies behind it.
-      air = sky * 0.55 + deep * 0.9 + vec3(0.0030, 0.0040, 0.0060) + flash * 0.55 + beyond * 0.5;
+      air = sky * 0.55 + deep * 0.9 + vec3(0.0030, 0.0040, 0.0060) + beyond * 0.5;
     }
-    vec3 lit = air;
+    vec3 lit = air * seen + flash * (0.55 * seenFlash);
     if (cloud) {
       float fineness = d - f.x;
       float r0 = clamp(g0 + fineness * 0.045, 0.0, 1.0);
@@ -356,9 +431,8 @@ void main() {
       float within = exp(-d * 0.16);
       lit = sky * (0.30 + 0.95 * r0) * (0.45 + 0.55 * within)
           + deep * (1.35 - 0.85 * r0) * (0.5 + 0.5 * within)
-          + vec3(0.0042, 0.0056, 0.0082) * (0.4 + 0.6 * open)
-          + flash * (0.50 + 0.80 * r1) + beyond * (0.35 + 0.65 * within);
-      lit *= albedo;
+          + vec3(0.0042, 0.0056, 0.0082) * (0.4 + 0.6 * open) + beyond * (0.35 + 0.65 * within);
+      lit = (lit * seen + flash * ((0.50 + 0.80 * r1) * seenFlash)) * albedo;
     }
 
     float keep = exp(-sigma * ds);
@@ -371,6 +445,7 @@ void main() {
     t += ds;
   }
 
+  if (beingAt < end) through *= 1.0 - 0.26 * beingHides;
   outCloud = vec4(light, through);
   if (depthWeight > 0.002) outDepth = vec4(depthSum / depthWeight);
   outCloud = mix(vec4(0.0, 0.0, 0.0, 1.0), outCloud, uFade);
@@ -498,6 +573,20 @@ export interface AtmosphereParams {
   forward: Vec3;
   tanHalfFov: number;
   aspect: number;
+  time: number;
+  /** The living thing in the hollow, if it is about. */
+  being: Being | null;
+}
+
+/** Something vast and alive, drawn as what hides the light (world/explorationDirector.ts moves it). */
+export interface Being {
+  /** Its middle: (x, altitude, z), km. */
+  at: Vec3;
+  /** The way its body lies, a unit vector on the ground plane (x, z). */
+  along: [number, number];
+  /** 1: a hundred and thirty kilometres from end to end. */
+  size: number;
+  presence: number;
   time: number;
 }
 
@@ -762,6 +851,9 @@ export class AtmospherePass {
     gl.uniform4fv(m.loc('uFlashPos'), lightning.localPosData);
     gl.uniform4fv(m.loc('uFlashEnd'), lightning.localEndData);
     gl.uniform4fv(m.loc('uFlashCol'), lightning.colorPowerData);
+    const b = p.being;
+    gl.uniform4f(m.loc('uBeing'), b?.at[0] ?? 0, b?.at[1] ?? 0, b?.at[2] ?? 0, b?.presence ?? 0);
+    gl.uniform4f(m.loc('uBeingAxis'), b?.along[0] ?? 1, b?.size ?? 1, b?.along[1] ?? 0, b?.time ?? 0);
     gl.uniform4fv(m.loc('uFarPos'), lightning.farPosData);
     gl.uniform4fv(m.loc('uFarCol'), lightning.farColorData);
     gl.drawArrays(gl.TRIANGLES, 0, 3);

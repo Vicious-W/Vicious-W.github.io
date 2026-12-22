@@ -131,4 +131,8 @@ export interface ShipTelemetry {
   beaconDirWorld: Vec3;               // Unit world vector toward active human beacon (3D audio)
   humanBeaconPos: Vec3 | null;        // Nearby/discovered human hardware world pos (non-human UAPs stay zero-echo!)
   worldEntities: WorldEntityRenderItem[]; // Active 3D world entities rendered by EntityPass (max 8)
+  /** The living thing in the hollow: drawn by the clouds' own march, as what hides the light. */
+  being: { at: Vec3; along: [number, number]; size: number; presence: number; time: number } | null;
+  /** Light from something close outside, falling into the cabin. */
+  guest: { dir: Vec3; strength: number };
 }
