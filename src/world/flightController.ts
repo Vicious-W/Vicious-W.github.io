@@ -66,34 +66,34 @@ const AUTO_WAYPOINTS: AutoWaypoint[] = [
   { pos: [4.0, 86.0, -30.0], captureDistKm: 18.0 },                                  // 6: Layer 1 anvil top
   { pos: [12.0, 62.0, -110.0], captureDistKm: 14.0 },                                // 7: Layer 1 supercell canyon (Orb encounter)
   {
-    pos: [18.0, 52.008, -164.945],                                                   // 8: Signal #1 — 55m vantage facing Li Jun's Relay!
+    pos: [18.0, 52.005, -164.966],                                                   // 8: beside Li Jun's relay, 34 m off
     lookAt: LANDMARKS.signal1Pos,
-    captureDistKm: 0.08,
-    holdSeconds: 4.5,
+    captureDistKm: 0.05,
+    holdSeconds: 9,
   },
   { pos: [10.0, 12.0, -210.0], captureDistKm: 14.0 },                                // 9: Layer 2 Inter-Deck Chasm (Leviathan / Triangle)
   {
-    pos: [65.5, 6.4, -283.5],                                                        // 10: 11.8 km Mega-Cyclone eye pass facing Cigar Monolith!
+    pos: [65.0, 7.2, -282.5],                                                        // 10: inside the cyclone's eye, 13 km from what hangs in it
     lookAt: LANDMARKS.cigarMonolithPos,
-    captureDistKm: 4.5,
-    holdSeconds: 2.0,
+    captureDistKm: 1.5,
+    holdSeconds: 16,
   },
   {
-    pos: [-14.0, -17.997, -297.982],                                                 // 11: Signal #2 — 18m silent hover facing Empty Pod-02!
+    pos: [-14.0, -17.9991, -297.9935],                                               // 11: six and a half metres from the empty pod
     lookAt: LANDMARKS.emptyPodPos,
-    captureDistKm: 0.03,
-    holdSeconds: 5.2,
+    captureDistKm: 0.02,
+    holdSeconds: 12,
   },
   { pos: [-24.0, -54.0, -355.0], captureDistKm: 14.0 },                              // 12: Layer 3 deep water-storm (Blackout climax)
   { pos: [-38.0, -3200.0, -415.0] },                                                 // 13: Supercritical fluid H2 ocean
   { pos: [-44.0, -22000.0, -434.0] },                                                // 14: Metallic H transition -> Pressure Warning Zone
   {
-    pos: [-45.0, -43496.0, -412.0],                                                  // 15: Calm Pocket entry staging facing Origin
+    pos: [-44.0, -43440.0, -250.0],                                                  // 15: into the calm, the source ahead
     lookAt: LANDMARKS.abyssOriginPos,
-    captureDistKm: 5.0,
+    captureDistKm: 60.0,
   },
   {
-    pos: [-45.0, -43499.65, -436.6],                                                 // 16: Signal #3 — 3.4 km final vantage facing Abyssal Origin!
+    pos: [-45.0, -43498.2, -411.0],                                                  // 16: 29 km from the source. No further by itself.
     lookAt: LANDMARKS.abyssOriginPos,
     captureDistKm: 0.35,
   },
@@ -150,6 +150,8 @@ export class FlightController {
   autoNav = true;
   routeIndex = 1;
   private waypointHoldTimer = 0;
+  /** Seconds since a standing start; the drive takes hold slowly. */
+  private sinceRest = 1e6;
   elapsed = 0;
   private activeSignalTarget: Vec3 | null = null;
 
@@ -266,7 +268,23 @@ export class FlightController {
         this.craftForward[2] * spd,
       ];
     }
+    this.sinceRest = 1e6;
+    if (preset.name === 'deep') {
+      this.sinceRest = 0;
+      this.vel = scale3(this.craftForward, 0.25);
+    }
     this.speedKmS = len3(this.vel);
+  }
+
+  /** Comes out somewhere else with the same way on, everything turned alike. */
+  carry(to: { pos: Vec3; turn: (v: Vec3) => Vec3 }): void {
+    this.pos = [...to.pos];
+    this.vel = to.turn(this.vel);
+    this.craftQuat = quatFromBasis(to.turn(this.craftRight), to.turn(this.craftUp), to.turn(this.craftForward));
+    this.syncBasisFromQuat();
+    this.altKm = getSphericalAltKm(this.pos);
+    this.routeIndex = this.findNextRouteIndex(this.pos);
+    this.waypointHoldTimer = 0;
   }
 
   jumpToTime(tSeconds: number): void {
@@ -360,20 +378,17 @@ export class FlightController {
       // 9 km -> ~2.6 km/s, 1 km -> ~320 m/s, 18 m -> ~15 m/s
       cap = Math.min(cap, 0.011 + Math.pow(dPod, 0.94) * 0.32);
     }
-    if (dOrigin < 65.0) {
-      // Smooth dramatic glide up to the 2 km Abyssal Origin monoliths
-      cap = Math.min(cap, 0.22 + dOrigin * 0.18);
-    }
+    // Towards the source everything slows down: hard at first, then more and more gently.
+    if (dOrigin < 14000.0) cap = Math.min(cap, 0.35 + Math.min(dOrigin, 760) * 0.13 + Math.max(dOrigin - 760, 0) * 0.34);
     return cap;
   }
 
   // Soft gravity-field repulsion shell preventing the player from clipping inside solid 3D landmarks.
   private enforceLandmarkStandOff(): void {
     const guards: Array<{ center: Vec3; minR: number }> = [
-      { center: LANDMARKS.signal1Pos, minR: 0.024 },
-      { center: LANDMARKS.emptyPodPos, minR: 0.007 },
-      { center: LANDMARKS.cigarMonolithPos, minR: 1.65 },
-      { center: LANDMARKS.abyssOriginPos, minR: 1.60 },
+      { center: LANDMARKS.signal1Pos, minR: 0.017 },
+      { center: LANDMARKS.emptyPodPos, minR: 0.0042 },
+      { center: LANDMARKS.cigarMonolithPos, minR: 4.4 },
     ];
     for (let i = 0; i < guards.length; i++) {
       const g = guards[i];
@@ -680,7 +695,8 @@ export class FlightController {
     } else if (wp.holdSeconds && wp.holdSeconds > 0) {
       arriveScale = Math.max(0.22, smoothstep(captureDist * 0.45, Math.max(captureDist * 3.8, 0.28), d));
     }
-    const effSpd = spd * arriveScale;
+    this.sinceRest += dt;
+    const effSpd = Math.min(spd * arriveScale, 0.3 * Math.exp(Math.max(0, this.sinceRest - 3.5) * 1.35));
     const desiredVel: Vec3 = [dir[0] * effSpd, dir[1] * effSpd, dir[2] * effSpd];
 
     const velDamp = holdingObservation ? 4.2 : 2.2;

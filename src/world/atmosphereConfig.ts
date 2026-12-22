@@ -208,7 +208,7 @@ export const EVENT_PRESETS: Record<ExplorationEventId, LayerPreset> = {
   beacon: {
     name: 'event_beacon',
     label: 'M4 · Signal #1 (Li Jun Relay)',
-    pos: [18.0, 52.008, -164.948],
+    pos: [18.0, 52.005, -164.966],
     yaw: 0.0,
     pitch: -0.10,
     throttle: 0.0,
@@ -228,9 +228,9 @@ export const EVENT_PRESETS: Record<ExplorationEventId, LayerPreset> = {
   cigar: {
     name: 'event_cigar',
     label: 'M5 · Cyclone Cigar Monolith',
-    pos: [71.0, 6.3, -288.6],
-    yaw: 0.72,
-    pitch: -0.05,
+    pos: [65.0, 7.2, -282.5],
+    yaw: 0.76,
+    pitch: 0.02,
     throttle: 0.0,
     autoNav: false,
   },
@@ -248,7 +248,7 @@ export const EVENT_PRESETS: Record<ExplorationEventId, LayerPreset> = {
   pod: {
     name: 'event_pod',
     label: 'M5 · Signal #2 (Empty Pod-02)',
-    pos: [-14.0, -17.997, -297.985],
+    pos: [-14.0, -17.9991, -297.9935],
     yaw: 0.0,
     pitch: -0.12,
     throttle: 0.0,
@@ -268,9 +268,9 @@ export const EVENT_PRESETS: Record<ExplorationEventId, LayerPreset> = {
   origin: {
     name: 'event_origin',
     label: 'M5 · Abyssal Signal Origin',
-    pos: [-45.0, -43499.65, -436.6],
+    pos: [-45.0, -43498.2, -411.0],
     yaw: 0.0,
-    pitch: -0.06,
+    pitch: -0.03,
     throttle: 0.0,
     autoNav: false,
   },

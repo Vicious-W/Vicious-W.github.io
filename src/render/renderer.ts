@@ -1,5 +1,6 @@
 // One frame, pass by pass:
-//  1. sky, stars, rings, the planet from outside, the deep interior          -> skyRT (full)
+//  0. the fluid below the clouds (half), what the source shows (a side a frame)
+//  1. sky, stars, rings, the planet from outside                             -> skyRT (full)
 //  2. the clouds (atmospherePass.ts)                                         -> full resolution
 //  3. lightning channels and what drifts past close by                       -> fxRT (full, additive)
 //  4. composite in linear light, then what is out there, the glass, the cabin, the map
@@ -18,15 +19,20 @@ import {
   mat4Perspective,
 } from '../core/math';
 import { getPlanetRelInfo } from '../world/atmosphereConfig';
+import { mouthNear, otherMouth } from '../world/gate';
+import { Corona } from '../world/corona';
 import { FlightController } from '../world/flightController';
 import { LightningSystem } from '../world/lightningSystem';
 import { ShipTelemetry } from '../world/shipState';
 import { VolumeTextures, createVolumeTextures } from '../world/volumeTextures';
+import { AbyssPass } from './abyssPass';
 import { BoltPass } from './boltPass';
 import { AtmospherePass, Probe } from './atmospherePass';
 import { CockpitPass, CockpitRenderParams } from './cockpitPass';
+import { CoronaPass } from './coronaPass';
 import { CompositePass } from './compositePass';
 import { EntityPass } from './entityPass';
+import { GateSky } from './gateSky';
 import { GlassWeatherPass } from './glassWeatherPass';
 import { HoloGlobePass } from './holoGlobePass';
 import { MistPass } from './mistPass';
@@ -42,11 +48,14 @@ export class NightFlightRenderer {
   private volumes: VolumeTextures;
 
   private skyPass: SkyPass;
+  private abyssPass: AbyssPass;
+  private gateSky: GateSky;
   private atmosphere: AtmospherePass;
   private boltPass: BoltPass;
   private mistPass: MistPass;
   private entityPass: EntityPass;
   private glassWeatherPass: GlassWeatherPass;
+  private coronaPass: CoronaPass;
   private cockpitPass: CockpitPass;
   private holoGlobePass: HoloGlobePass;
   private compositePass: CompositePass;
@@ -74,11 +83,14 @@ export class NightFlightRenderer {
 
     this.volumes = createVolumeTextures(gl);
     this.skyPass = new SkyPass(gl);
+    this.abyssPass = new AbyssPass(gl);
+    this.gateSky = new GateSky(gl);
     this.atmosphere = new AtmospherePass(gl);
     this.boltPass = new BoltPass(gl);
     this.mistPass = new MistPass(gl);
     this.entityPass = new EntityPass(gl);
     this.glassWeatherPass = new GlassWeatherPass(gl);
+    this.coronaPass = new CoronaPass(gl);
     this.cockpitPass = new CockpitPass(gl);
     this.holoGlobePass = new HoloGlobePass(gl);
     this.compositePass = new CompositePass(gl);
@@ -88,6 +100,7 @@ export class NightFlightRenderer {
 
   invalidateHistory(): void {
     this.atmosphere.invalidate();
+    this.abyssPass.invalidate();
   }
 
   /** Asks what the clouds are like at some places; the answers come a frame or two later. */
@@ -159,12 +172,13 @@ export class NightFlightRenderer {
     this.skyRT = createRenderTarget(gl, w, h, [rgba16f]);
     this.fxRT = createRenderTarget(gl, w, h, [rgba16f]);
     this.atmosphere.resize(w, h);
+    this.abyssPass.resize(w, h);
     this.cloudWidth = this.atmosphere.width;
     this.cloudHeight = this.atmosphere.height;
     this.compositePass.resize(w, h);
   }
 
-  renderFrame(flight: FlightController, lightning: LightningSystem, telemetry: ShipTelemetry): void {
+  renderFrame(flight: FlightController, lightning: LightningSystem, corona: Corona, telemetry: ShipTelemetry): void {
     this.resize();
     if (!this.skyRT || !this.fxRT) {
       return;
@@ -182,12 +196,33 @@ export class NightFlightRenderer {
 
     const pRel = getPlanetRelInfo(cam.eye);
 
-    // 1. Full-res Sky, Stars, Outpost Planet, Real-Jupiter 70,000 km Sphere, Rings & Deep Interior
+    // 0. The sky at the source's other end, while the source can be seen; and the fluid below the clouds.
     gl.bindVertexArray(this.emptyVao);
+    const farEnd = otherMouth(mouthNear(cam.eye));
+    const source = telemetry.worldEntities.find((e) => e.kind === 'abyss_origin');
+    if (source) this.gateSky.paint(farEnd, this.skyPass, this.abyssPass, this.volumes, flight.elapsed);
+    const deep = AbyssPass.reaches(cam.eye);
+    if (deep) {
+      this.abyssPass.render({
+        shapeTex: this.volumes.shapeTex3D,
+        blueNoiseTex: this.volumes.blueNoiseTex2D,
+        camPos: cam.eye,
+        right: cam.right,
+        up: cam.up,
+        forward: cam.forward,
+        tanHalfFov: TAN_HALF_FOV,
+        aspect,
+        speedKmS: flight.speedKmS,
+        flash: lightning.totalEnergy,
+      }, telemetry.dt);
+    }
+
+    // 1. Everything beyond the clouds.
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.skyRT.fbo);
     gl.viewport(0, 0, this.width, this.height);
     this.skyPass.render({
       shapeTex3D: this.volumes.shapeTex3D,
+      innerTex: deep ? this.abyssPass.texture : null,
       camRelCenter: pRel.oc,
       cCloudTop: pRel.cCloudTop,
       camAltKm: pRel.altKm,
@@ -285,17 +320,22 @@ export class NightFlightRenderer {
           tanHalfFov: TAN_HALF_FOV,
           aspect,
           time: flight.elapsed,
-          cloudDepthTex: this.atmosphere.depth,
+          fogHere: telemetry.localCloudDensity,
+          fieldTex: this.atmosphere.fieldTexture,
+          lightTex: this.atmosphere.lightTexture,
+          shapeTex: this.volumes.shapeTex3D,
           cloudTex: this.atmosphere.colour,
-          skyTex: this.skyRT!.textures[0],
           lightning,
           entities: telemetry.worldEntities,
-          blackoutIntensity: telemetry.blackoutIntensity,
+          backTex: this.skyRT!.textures[0],
+          gate: { sky: this.gateSky.texture, ready: this.gateSky.ready(farEnd), mouth: otherMouth(farEnd) },
+          lamp: { dir: cam.forward, level: 0 },
         });
         gl.bindVertexArray(this.emptyVao);
         if (this.hideCabin) return;
         // 2. Glass weather on outer/inner dome -> Opaque pedestal & glass Fresnel -> Floating 3D HoloGlobe!
         this.glassWeatherPass.render(cockpitParams);
+        this.coronaPass.render(corona, localCam.right, localCam.up, localCam.forward, TAN_HALF_FOV, aspect, this.height);
         this.cockpitPass.render(cockpitParams);
         this.holoGlobePass.render(cockpitParams);
       },
@@ -309,11 +349,14 @@ export class NightFlightRenderer {
     destroyRenderTarget(gl, this.skyRT);
     destroyRenderTarget(gl, this.fxRT);
     this.skyPass.dispose();
+    this.abyssPass.dispose();
+    this.gateSky.dispose();
     this.atmosphere.dispose();
     this.boltPass.dispose();
     this.mistPass.dispose();
     this.entityPass.dispose();
     this.glassWeatherPass.dispose();
+    this.coronaPass.dispose();
     this.cockpitPass.dispose();
     this.holoGlobePass.dispose();
     this.compositePass.dispose();

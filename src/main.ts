@@ -3,6 +3,7 @@
 
 import { SoundEngine } from './audio/soundEngine';
 import { Vec3, add3, clamp, damp, len3, normalize3, scale3, smoothstep, sub3 } from './core/math';
+import { GLASS_SPHERE_CENTER, GLASS_SPHERE_RADIUS } from './render/cockpitPass';
 import { NightFlightRenderer } from './render/renderer';
 import { PersonalLogbook } from './ui/logbook';
 import {
@@ -12,8 +13,10 @@ import {
   resolveEventPreset,
   resolvePreset,
 } from './world/atmosphereConfig';
+import { Corona } from './world/corona';
 import { ExplorationDirector } from './world/explorationDirector';
 import { FlightController } from './world/flightController';
+import { passage } from './world/gate';
 import { LightningSystem } from './world/lightningSystem';
 import { PressureSystem } from './world/pressureSystem';
 import { ExplorationEventId, ShipTelemetry } from './world/shipState';
@@ -113,8 +116,10 @@ function bootstrap(): void {
   renderer.hideEntities = params.get('entities') === '0';
   const flight = new FlightController(canvas);
   const lightning = new LightningSystem();
+  const corona = new Corona(GLASS_SPHERE_CENTER, GLASS_SPHERE_RADIUS);
   const pressureSystem = new PressureSystem();
   const director = new ExplorationDirector();
+  director.setTurns(Number(params.get('turns') ?? 0) || 0); // For checking: how often one has come through.
   const soundEngine = new SoundEngine();
   const logbook = new PersonalLogbook();
 
@@ -518,6 +523,13 @@ function bootstrap(): void {
 
     if (!hullImploded) {
       flight.update(dt, lightning.nearFlashStrength, prevCorePower);
+      const way = passage(flight.pos);
+      if (way) {
+        flight.carry(way);
+        director.passed(way.into);
+        resetTrail(flight.pos);
+        renderer.invalidateHistory();
+      }
     }
 
     // Close zoomed radar automatically if logbook opens or hull implodes
@@ -580,6 +592,9 @@ function bootstrap(): void {
       1
     );
 
+    const charge = forceStElmo ? 0.92 : rawStElmo;
+    corona.update(dt, hullImploded ? 0 : charge, lightning.nearFlashStrength, flight.getLocalHeadBasis().forward);
+
     const signalTargetPos = exp.signalTargetPos;
     const signalDirWorld = normalize3(sub3(signalTargetPos, flight.pos));
     const signalDistanceKm = len3(sub3(signalTargetPos, flight.pos));
@@ -615,7 +630,9 @@ function bootstrap(): void {
       nearFlashStrength: lightning.nearFlashStrength,
       totalFlashEnergy: lightning.totalEnergy,
       flashColor: lightning.dominantFlashColor,
-      stElmoIntensity: forceStElmo ? 0.92 : rawStElmo,
+      flashDir: lightning.flashDir,
+      stElmoIntensity: charge,
+      corona: { light: corona.light, events: corona.drainEvents() },
       rainIntensity: forceRain ? 0.95 : rawRain,
 
       signalDirWorld,
@@ -706,7 +723,7 @@ function bootstrap(): void {
   function present(telemetry: ShipTelemetry): void {
     const { pressure } = telemetry;
     const cam = flight.getCameraBasis();
-    renderer.renderFrame(flight, lightning, telemetry);
+    renderer.renderFrame(flight, lightning, corona, telemetry);
     const ahead = flight.vel;
     renderer.probeClouds(
       [

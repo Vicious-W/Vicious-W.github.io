@@ -3,13 +3,23 @@
 // Nothing here is on a timetable. Each encounter waits for the right place and a stretch of quiet, comes
 // one at a time, and is over before it is understood; flying on by oneself, they come back now and then,
 // never the same way. The signal leads: Li Jun's relay -> the empty pod -> the source.
+//
+// Through the source one comes out where the voyage began, with the signal calling again from below. What
+// has changed by then is little: a lamp goes ahead that was not there, and Li Jun's pod is no longer alone.
 
 import { Vec3, add3, clamp, cross3, damp, len3, lerp, normalize3, scale3, smoothstep, sub3 } from '../core/math';
-import { LANDMARKS } from './atmosphereConfig';
+import { LANDMARKS, PLANET_CENTER, PLANET_RADIUS_KM } from './atmosphereConfig';
+import { GATE_RADIUS_KM, Mouth, mouthNear, mouthPos } from './gate';
 import { localToWorld, worldToLocal } from './lightningSystem';
 import { ExplorationEventId, WorldEntityRenderItem } from './shipState';
 
 export const MAX_ACTIVE_WORLD_ENTITIES = 8;
+/** Where the pods of those who came later hang, from Li Jun's (km), and which way they face. */
+const LATER_PODS: { at: Vec3; ahead: Vec3 }[] = [
+  { at: [0.0165, 0.0021, -0.0140], ahead: normalize3([-0.25, -0.02, -0.97]) },
+  { at: [-0.0290, -0.0052, -0.0310], ahead: normalize3([0.24, 0.03, -0.97]) },
+  { at: [0.0070, 0.0125, -0.0590], ahead: normalize3([-0.69, -0.04, -0.72]) },
+];
 
 /** Something vast and alive in the hollow: only what the light does not come through. */
 export interface LivingThing {
@@ -134,8 +144,30 @@ export class ExplorationDirector {
   private distortion = 0;
   private anomaly = 0;
 
+  /** How many times the craft has come up through the source. */
+  private turns = 0;
+
   reset(): void {
+    const turns = this.turns;
     Object.assign(this, new ExplorationDirector());
+    this.turns = turns;
+  }
+
+  setTurns(n: number): void {
+    this.turns = Math.max(0, Math.floor(n));
+  }
+
+  /** The craft has gone through the source and come out at an end of it. */
+  passed(into: Mouth): void {
+    this.setTurns(this.turns + (into === 'above' ? 1 : -1));
+    const logs = this.logs;
+    this.reset();
+    this.logs = logs;
+    if (into === 'above') this.log('same_sky');
+    else {
+      this.stage = 3;
+      this.relayRead = this.podRead = true;
+    }
   }
 
   private rand(): number {
@@ -178,7 +210,7 @@ export class ExplorationDirector {
     this.reset();
     this.showcase = id;
     const f = flat(forward);
-    if (id === 'orb') this.orb = { state: 'beside', age: 0, pos: [...camPos], vel: [0, 0, 0], seat: [0.05, 0.016, 0.005], heading: f, alpha: 1, stay: 60 };
+    if (id === 'orb') this.orb = { state: 'beside', age: 0, pos: [...camPos], vel: [0, 0, 0], seat: [0.022, 0.0125, 0.0025], heading: f, alpha: 1, stay: 60 };
     if (id === 'beacon') this.scan = 0.16;
     if (id === 'leviathan') {
       this.stage = 1;
@@ -228,7 +260,7 @@ export class ExplorationDirector {
         const f = flat(len3(vel) > 0.05 ? vel : forward);
         const side = this.rand() < 0.75 ? 1 : -1;
         const start = add3(cam, add3(scale3(f, 5.5), add3(scale3(turned(f, Math.PI / 2), 1.6 * side), [0, 0.5, 0])));
-        this.orb = { state: 'coming', age: 0, pos: start, vel: [...vel], seat: [this.between(0.042, 0.058), side * this.between(0.013, 0.021), this.between(0.002, 0.009)], heading: f, alpha: 0, stay: this.between(13, 18) };
+        this.orb = { state: 'coming', age: 0, pos: start, vel: [...vel], seat: [this.between(0.019, 0.025), side * this.between(0.011, 0.015), this.between(0.001, 0.004)], heading: f, alpha: 0, stay: this.between(13, 18) };
       }
     }
     const o = this.orb;
@@ -339,7 +371,7 @@ export class ExplorationDirector {
       const f = flat(forward);
       const side = this.rand() < 0.5 ? -1 : 1;
       const right = turned(f, Math.PI / 2);
-      const pos = add3(cam, add3(scale3(f, 5.2), add3(scale3(right, -4.6 * side), [0, 0.95, 0])));
+      const pos = add3(cam, add3(scale3(f, 5.6), add3(scale3(right, -4.4 * side), [0, 2.7, 0])));
       const dir = normalize3(add3(scale3(right, side), scale3(f, 0.16)));
       this.tri = { age: 0, pos: add3(pos, scale3(vel, 0.0)), dir, next: normalize3(add3(scale3(f, 0.98), [0, 0.34, 0])), turnAt: this.between(11, 14), gone: 0 };
     }
@@ -467,15 +499,20 @@ export class ExplorationDirector {
       }
     }
     if (dPod < 98 && altKm > -180 && altKm < 75) {
-      const roll = 0.036 * Math.sin(time * 0.42);
-      const f = normalize3([0.52 + 0.02 * Math.sin(time * 0.25), 0.024 * Math.cos(time * 0.31), 0.854]);
-      const r = normalize3(cross3(f, [0, 1, 0]));
-      const u = cross3(r, f);
-      const pulse = 0.52 + 0.34 * (0.5 + 0.5 * Math.sin(time * 1.85)) + 0.14 * doubleBlink(time, 3.6, 0.26, 0.085);
-      add({
-        kind: 'empty_pod', pos: [...LANDMARKS.emptyPodPos], forward: f, up: normalize3(add3(scale3(u, Math.cos(roll)), scale3(r, Math.sin(roll)))),
-        radiusKm: 0.0022, alpha: smoothstep(98, 68, dPod), phase: time, accent: clamp(pulse, 0, 1),
-      });
+      const pod = (at: Vec3, ahead: Vec3, clock: number, own: boolean) => {
+        const roll = 0.036 * Math.sin(clock * 0.42);
+        const f = normalize3([ahead[0] + 0.02 * Math.sin(clock * 0.25), ahead[1] + 0.024 * Math.cos(clock * 0.31), ahead[2]]);
+        const r = normalize3(cross3(f, [0, 1, 0]));
+        const u = cross3(r, f);
+        const pulse = 0.60 + 0.26 * Math.sin(clock * 0.9) * Math.sin(clock * 0.37) + 0.14 * doubleBlink(clock, 3.6, 0.26, 0.085);
+        add({
+          kind: 'empty_pod', pos: at, forward: f, up: normalize3(add3(scale3(u, Math.cos(roll)), scale3(r, Math.sin(roll)))),
+          radiusKm: 0.00156, alpha: smoothstep(98, 68, dPod), phase: clock, accent: clamp(pulse, 0, 1), own,
+        });
+      };
+      // It looks the way it was going, down the chasm: one comes up behind it.
+      pod([...LANDMARKS.emptyPodPos], [0.60, -0.03, -0.80], time, false);
+      if (dPod < 30) LATER_PODS.slice(0, this.turns).forEach((p, i) => pod(add3(LANDMARKS.emptyPodPos, p.at), p.ahead, time * 0.93 + 7 * (i + 1), true));
       if (dPod < 60 && dPod < dRelay) {
         chirp = doubleBlink(time + 0.4, 2.6, 0.2, 0.045) * (0.32 + 0.68 * smoothstep(60, 4, dPod));
         chirpDir = normalize3(sub3(LANDMARKS.emptyPodPos, camPos));
@@ -488,6 +525,7 @@ export class ExplorationDirector {
           this.podRead = true;
           this.scanHold = 1.35;
           this.log('empty_pod');
+          if (this.turns > 0) this.log('own_pod');
           if (this.stage < 2) this.stage = 2;
         }
       }
@@ -561,19 +599,35 @@ export class ExplorationDirector {
     if (calm) {
       anomaly = clamp(0.22 * smoothstep(750, 120, dOrigin) + 0.78 * smoothstep(95, 4.5, dOrigin), 0, 1);
       distort = Math.max(distort, lerp(0.45, 0.82, smoothstep(180, 5, dOrigin)));
-      if (dOrigin < 30) {
+      if (dOrigin < 46) {
         this.log('abyss_source');
         this.stage = 3;
       }
     }
-    if (dOrigin < 240) {
+    const mouth = mouthPos(mouthNear(camPos));
+    const dMouth = len3(sub3(mouth, camPos));
+    if (dMouth < 9000) {
+      add({
+        kind: 'abyss_origin', pos: [...mouth], forward: [0, 0, 1], up: [0, 1, 0], radiusKm: GATE_RADIUS_KM,
+        alpha: calm ? smoothstep(740, 560, dOrigin) : smoothstep(9000, 5000, dMouth) * (altKm > 0 ? 1 : 0), phase: time, accent: doubleBlink(time, 2.2, 0.18, 0.042),
+      });
+    }
+    if (this.turns > 0 && altKm > 240) {
+      // Someone is always a little further down. It goes when one goes, and waits when one waits.
+      const up = normalize3(sub3(camPos, PLANET_CENTER));
+      const far = altKm / 230600;
+      const side = normalize3(add3(up, [-0.127 * far ** 0.8, 0.012 * far ** 0.8, 0]));
+      const pos = add3(PLANET_CENTER, scale3(side, PLANET_RADIUS_KM + 96 + (altKm - 96) * 0.42));
+      add({ kind: 'lantern', pos, forward: [0, 0, 1], up: [0, 1, 0], radiusKm: 0.01, alpha: smoothstep(240, 900, altKm), phase: time, accent: doubleBlink(time, 2.2, 0.18, 0.042) });
+    }
+    if (dOrigin < 740) {
       const o = LANDMARKS.abyssOriginPos;
-      add({ kind: 'abyss_origin', pos: [...o], forward: [0, 0, 1], up: [0, 1, 0], radiusKm: 1.05, alpha: smoothstep(240, 90, dOrigin), phase: time, accent: clamp(0.32 + 0.68 * pulse, 0, 1) });
-      if (dOrigin < 68) {
-        const escort = smoothstep(68, 26, dOrigin);
-        add({ kind: 'triangle', pos: [o[0] - 2.4, o[1] + 1.45, o[2] - 1.8], forward: normalize3([0.38, 0.0, 0.91]), up: [0, 1, 0], radiusKm: 0.30, alpha: escort, phase: time, accent: 0 });
-        add({ kind: 'uap_orb', pos: [o[0] + 2.2, o[1] - 0.58, o[2] + 0.85], forward: [0, 0, 1], up: [0, 1, 0], radiusKm: 0.030, alpha: escort, phase: time, accent: 0.6 });
-        add({ kind: 'uap_orb', pos: [o[0] + 3.6, o[1] + 2.15, o[2] - 3.8], forward: [0, 0, 1], up: [0, 1, 0], radiusKm: 0.036, alpha: escort * 0.8, phase: time + 1.4, accent: 0.5 });
+      // Others have come to it too. They do not move.
+      if (dOrigin < 210) {
+        const escort = smoothstep(210, 80, dOrigin);
+        add({ kind: 'triangle', pos: [o[0] - 21, o[1] + 12, o[2] - 6], forward: normalize3([0.38, 0, 0.91]), up: [0, 1, 0], radiusKm: 0.55, alpha: escort, phase: time, accent: 0 });
+        add({ kind: 'uap_orb', pos: [o[0] + 16.5, o[1] - 4.5, o[2] + 7], forward: [0, 0, 1], up: [0, 1, 0], radiusKm: 0.045, alpha: escort, phase: time, accent: 0.6 });
+        add({ kind: 'uap_orb', pos: [o[0] + 27, o[1] + 15, o[2] - 24], forward: [0, 0, 1], up: [0, 1, 0], radiusKm: 0.05, alpha: escort * 0.8, phase: time + 1.4, accent: 0.5 });
       }
     }
 
@@ -606,7 +660,7 @@ export class ExplorationDirector {
       humanBeaconPos,
       worldEntities: items.slice(0, MAX_ACTIVE_WORLD_ENTITIES).map((i) => i.item),
       being: this.being && this.being.step >= 0 ? { at: this.being.at, along: this.being.along, size: this.being.size, presence: this.being.presence, time: this.being.time } : null,
-      guest: o ? { dir: normalize3(sub3(o.pos, camPos)), strength: o.alpha * clamp(0.0022 / Math.max(guestDist * guestDist, 1e-5), 0, 1.2) } : { dir: [0, 0, -1], strength: 0 },
+      guest: o ? { dir: normalize3(sub3(o.pos, camPos)), strength: o.alpha * clamp(0.0007 / Math.max(guestDist * guestDist, 1e-5), 0, 1.2) } : { dir: [0, 0, -1], strength: 0 },
       // Before it shows itself, the storm holds its breath.
       stormBreath: this.being ? 0.12 : 1,
       newlyUnlockedLogIds,

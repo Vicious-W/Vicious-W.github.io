@@ -1,53 +1,32 @@
-// Hard-sci-fi / Lacanian "Intrusion of the Real" 3D World Entity Renderer for Night Flight (《夜航》).
-// Renders active M4 + M5 world entities into Linear HDR hdrRT BEFORE GlassWeatherPass ->
-// CockpitPass -> HoloGlobePass using back-to-front premultiplied alpha (gl.ONE, gl.ONE_MINUS_SRC_ALPHA).
+// What is out there: Li Jun's two leavings, and what no one left. Each is a small shape met by a ray, in
+// linear light, before the glass and the cabin are drawn over it.
 //
-// Ultra-Fast GPU Architecture (<0.2 ms @ 2560x1600 on Laptop RTX 3060):
-// - Zero-cost instant return when entities.length === 0
-// - 7 separate tiny specialized WebGL2 fragment programs (one per entity kind -> tiny register footprint!)
-// - Exact float64 CPU camera-relative subtraction for both entities AND 3D volumetric lightning flashes
-// - Back-to-front CPU sorting by distKm + exact tangent-cone screen-space gl.SCISSOR_TEST culling
-//   (eliminates >92% of empty fragment invocations and skips offscreen/behind-camera entities completely!)
-// - True volumetric cloud-depth occlusion & chasm aerial perspective via uCloudDepthTex + uCloudTex
+// They stand in the same air as the clouds: how much of them comes through it, and how much of its glow
+// lies in front, is measured in the clouds' own volume. What shines on them, or what a dark hull gives
+// back, is looked up there too.
 
 import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
-import { Vec3, clamp, dot3 } from '../core/math';
+import { Vec3, clamp, dot3, normalize3 } from '../core/math';
 import { getSphericalAltKm } from '../world/atmosphereConfig';
+import { FIELD, FIELD_SAMPLE_GLSL } from '../world/cloudField';
+import { Mouth, turnThrough } from '../world/gate';
 import { LightningSystem, MAX_VOLUMETRIC_FLASHES } from '../world/lightningSystem';
 import { WorldEntityKind, WorldEntityRenderItem } from '../world/shipState';
+import { RING_LIGHT_GLSL } from './atmospherePass';
+import { CABIN_FORM_GLSL, GLASS_SPHERE_RADIUS, SHAPES_GLSL } from './cockpitPass';
 
-const MAX_ENTITIES = 8;
+const KINDS: WorldEntityKind[] = ['uap_orb', 'beacon_lijun', 'cigar', 'triangle', 'empty_pod', 'abyss_origin', 'lantern'];
 
-const KIND_ORDER: WorldEntityKind[] = [
-  'uap_orb',
-  'beacon_lijun',
-  'leviathan',
-  'cigar',
-  'triangle',
-  'empty_pod',
-  'abyss_origin',
-];
-
-const KIND_TO_IDX: Record<WorldEntityKind, number> = {
-  uap_orb: 0,
-  beacon_lijun: 1,
-  leviathan: 2,
-  cigar: 3,
-  triangle: 4,
-  empty_pod: 5,
-  abyss_origin: 6,
+/** The sphere each is drawn in, in units of its radius (the scissor box comes from it). */
+const REACH: Record<string, number> = {
+  uap_orb: 9.0,
+  beacon_lijun: 1.06,
+  cigar: 1.02,
+  triangle: 1.6,
+  empty_pod: 1.02,
+  abyss_origin: 4.7,
+  lantern: 1.0,
 };
-
-// Tight bounding-sphere multiplier per entity kind (matched strictly between CPU scissor & GPU early-out!)
-const KIND_BOUND_MUL: number[] = [
-  1.56, // 0: uap_orb (crisp sphere + tight heatless corona)
-  1.06, // 1: beacon_lijun
-  1.24, // 2: leviathan (sweeping dark shadow silhouette + subtle backlit mist)
-  1.06, // 3: cigar
-  1.05, // 4: triangle
-  0.86, // 5: empty_pod (outer glass shell radius 0.82 + margin)
-  2.22, // 6: abyss_origin (rings + relativistic Einstein lensing halo)
-];
 
 export interface EntityRenderParams {
   camPos: Vec3;
@@ -57,291 +36,199 @@ export interface EntityRenderParams {
   tanHalfFov: number;
   aspect: number;
   time: number;
-  cloudDepthTex: WebGLTexture;
+  /** 0..1: how thick the cloud right here is. */
+  fogHere: number;
+  fieldTex: WebGLTexture;
+  lightTex: WebGLTexture;
+  shapeTex: WebGLTexture;
   cloudTex: WebGLTexture;
-  skyTex: WebGLTexture;
   lightning: LightningSystem;
   entities: WorldEntityRenderItem[];
-  blackoutIntensity: number;
+  /** What stands behind everything: the picture of the sky. */
+  backTex: WebGLTexture;
+  /** The sky at the source's other end, whether it is painted, and which end is on this side. */
+  gate: { sky: WebGLTexture; ready: boolean; mouth: Mouth };
+  /** The craft's lamp: its direction in the world, and its strength. */
+  lamp: { dir: Vec3; level: number };
 }
 
-// ---------------------------------------------------------------------------
-// Shared Compact GLSL ES 3.00 Header (Single-Entity Uniforms + Helpers)
-// ---------------------------------------------------------------------------
-const COMMON_HEADER = `#version 300 es
+const HEAD = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler3D;
 
 in vec2 vUv;
 out vec4 fragColor;
 
-uniform sampler2D uCloudDepthTex;
-uniform sampler2D uCloudTex;
-uniform sampler2D uSkyTex;
+uniform sampler3D uLight;
+uniform sampler3D uShapeTex;
+uniform sampler2D uClouds;     // the finished clouds: light, and what gets through all of them
+uniform vec3 uCamPos;
+uniform vec3 uCamRight, uCamUp, uCamForward;
+uniform float uTanHalfFov, uAspect, uPixel;
+uniform float uTime, uAlt, uFogHere;
+uniform vec4 uAt;              // from the camera (km), radius
+uniform vec4 uAhead;           // the thing's own forward, how much of it is here
+uniform vec4 uOver;            // its own up, its clock
+uniform float uAccent;
+uniform vec4 uLamp;            // xyz where the craft's lamp points, w its strength
+uniform vec4 uFlashPos[${MAX_VOLUMETRIC_FLASHES}];   // from the camera, reach
+uniform vec4 uFlashCol[${MAX_VOLUMETRIC_FLASHES}];
 
-uniform vec3 uCamRight;
-uniform vec3 uCamUp;
-uniform vec3 uCamForward;
-uniform float uTanHalfFov;
-uniform float uAspect;
-uniform float uTime;
-uniform float uCamAltKm;
-uniform float uBlackoutIntensity;
+${FIELD_SAMPLE_GLSL}
+${RING_LIGHT_GLSL}
+${SHAPES_GLSL}
 
-uniform vec4 uEntRelPosRad;  // xyz = float64 (entityPos - camPos) km, w = radiusKm
-uniform vec4 uEntFwdAlpha;   // xyz = unit forward axis, w = alpha [0..1]
-uniform vec4 uEntUpPhase;    // xyz = unit up axis, w = phase
-uniform vec4 uEntAccentDist; // x = accent [0..1], y = distKm, z = boundMul, w = unused
-
-uniform vec4 uFlashRelPosRad[${MAX_VOLUMETRIC_FLASHES}];
-uniform vec4 uFlashColPow[${MAX_VOLUMETRIC_FLASHES}];
-
-vec3 getRayDir() {
+vec3 rayDir() {
   vec2 ndc = vUv * 2.0 - 1.0;
-  return normalize(
-    uCamForward +
-    uCamRight * (ndc.x * uAspect * uTanHalfFov) +
-    uCamUp * (ndc.y * uTanHalfFov)
-  );
+  return normalize(uCamForward + uCamRight * (ndc.x * uAspect * uTanHalfFov) + uCamUp * (ndc.y * uTanHalfFov));
 }
 
-float safeAtan(float y, float x) {
-  return (abs(x) + abs(y) < 1e-6) ? 0.0 : atan(y, x);
+mat3 ownAxes() {
+  vec3 f = normalize(uAhead.xyz);
+  vec3 r = normalize(cross(f, uOver.xyz));
+  return mat3(r, cross(r, f), f);
 }
 
-float hash13(vec3 p3) {
-  p3 = fract(p3 * 0.1031);
-  p3 += dot(p3, p3.zyx + 31.32);
-  return fract((p3.x + p3.y) * p3.z);
+float thick(vec3 q) {
+  vec4 f = fieldAt(q);
+  float b = smoothstep(0.0, 6.0, f.x);
+  return 0.46 * b * (0.35 + 0.65 * b) + f.w * 0.018 + 0.0024 * exp(-max(q.y - 70.0, 0.0) / 36.0);
 }
 
-float noise3(vec3 p) {
-  vec3 i = floor(p);
-  vec3 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  float n000 = hash13(i + vec3(0.0, 0.0, 0.0));
-  float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
-  float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
-  float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
-  float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
-  float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
-  float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
-  float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
-  return mix(
-    mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
-    mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
-    f.z
-  );
+// What of a thing "d" km away comes through the air, and the air's own light in front of it.
+vec4 airTo(vec3 rd, float d) {
+  if (uAlt < -150.0) return vec4(0.0, 0.0, 0.0, 1.0);
+  float tau = 0.0;
+  if (d < 1.5) tau = uFogHere * 0.46 * d;
+  else for (int i = 0; i < 14; i++) tau += thick(toLocal(uCamPos + rd * (d * (float(i) + 0.5) / 14.0))) * d / 14.0;
+  float through = exp(-tau);
+  vec4 all = texture(uClouds, vUv);
+  // The march knows the light of the whole ray; the near part of it is in front.
+  return vec4(all.rgb * clamp((1.0 - through) / max(1.0 - all.a, 0.02), 0.0, 1.0), through);
 }
 
-float sdBox(vec3 p, vec3 b) {
-  vec3 q = abs(p) - b;
-  return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+vec4 stand(vec3 col, float cover, vec3 rd, float d) {
+  vec4 a = airTo(rd, d);
+  return vec4((col * a.w + a.rgb) * cover, cover);
 }
 
-float sdRoundBox(vec3 p, vec3 b, float r) {
-  return sdBox(p, b) - r;
+// The steady light at a place: rings and sky above, the glow below. "n" is where the face looks.
+vec3 ambient(vec3 q, vec3 n) {
+  vec3 L = textureLod(uLight, vec3(q.x, q.z, q.y - ${FIELD.bottom.toFixed(1)}) * FIELD_INV, 0.0).rgb;
+  vec3 sky = vec3(0.078, 0.090, 0.116) * L.r * (0.35 + 0.65 * max(dot(n, RING_LIGHT), 0.0) + 0.35 * max(n.y, 0.0));
+  vec3 deep = mix(vec3(0.070, 0.128, 0.150), vec3(0.200, 0.250, 0.400), smoothstep(20.0, -115.0, q.y))
+            * L.g * (0.30 + 0.70 * smoothstep(66.0, 0.0, q.y)) * (0.5 - 0.5 * n.y);
+  return sky + deep + vec3(0.0035, 0.0045, 0.0062);
 }
 
-float sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
-  vec3 pa = p - a;
-  vec3 ba = b - a;
-  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
-  return length(pa - ba * h) - r;
+// On a small thing: that, and what the clouds a few kilometres off that way give back.
+vec3 daylight(vec3 q, vec3 n) {
+  vec3 o = q + n * 7.0;
+  float cloud = smoothstep(-3.0, 4.0, fieldAt(o).x);
+  return ambient(q, n) + ambient(o, vec3(0.0, 0.35, 0.0)) * (0.35 + 0.65 * cloud);
 }
 
-float sdCylinderY(vec3 p, float r, float h) {
-  vec2 d = abs(vec2(length(p.xz), p.y)) - vec2(r, h);
-  return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
-}
-
-float sdOctagonY(vec3 p, float r, float h) {
-  vec2 q = abs(p.xz);
-  float oct = max(max(q.x, q.y), (q.x + q.y) * 0.70710678) - r;
-  float dy = abs(p.y) - h;
-  return min(max(oct, dy), 0.0) + length(max(vec2(oct, dy), 0.0));
-}
-
-mat3 buildEntityBasis(vec3 fwd, vec3 upHint) {
-  vec3 f = normalize(fwd);
-  vec3 r = cross(f, upHint);
-  if (dot(r, r) < 1e-6) {
-    r = cross(f, abs(f.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0));
-  }
-  r = normalize(r);
-  vec3 u = normalize(cross(r, f));
-  return mat3(r, u, f);
-}
-
-void evalLightningAtPoint(
-  vec3 pRel,
-  vec3 N,
-  vec3 V,
-  float specPower,
-  float specGain,
-  out vec3 diffSum,
-  out vec3 specSum,
-  out vec3 backRimSum
-) {
-  diffSum = vec3(0.0);
-  specSum = vec3(0.0);
-  backRimSum = vec3(0.0);
-
-  float ndv = clamp(dot(N, V), 0.0, 1.0);
-  float fres = pow(1.0 - ndv, 3.2);
-
+// Lightning on a face: as a matte surface takes it, and as a smooth one gives it back.
+void lightning(vec3 p, vec3 n, vec3 v, float gloss, out vec3 matte, out vec3 glint) {
+  matte = vec3(0.0);
+  glint = vec3(0.0);
   for (int k = 0; k < ${MAX_VOLUMETRIC_FLASHES}; k++) {
-    vec4 pr = uFlashRelPosRad[k];
-    vec4 cp = uFlashColPow[k];
-    float power = cp.w;
-    float rad = pr.w;
-    if (power <= 0.01 || rad <= 0.01) continue;
-
-    vec3 toL = pr.xyz - pRel;
-    float d2 = dot(toL, toL);
-    float dist = sqrt(max(d2, 1e-6));
-    vec3 L = toL / dist;
-
-    float atten = power / (1.0 + d2 / max(rad * rad * 0.58, 18.0));
-    float ndl = max(dot(N, L), 0.0);
-    float wrap = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);
-
-    vec3 H = normalize(L + V);
-    float ndh = max(dot(N, H), 0.0);
-    float spec = pow(ndh, specPower) * specGain;
-
-    float backAlign = clamp(dot(-V, L), 0.0, 1.0);
-    backRimSum += cp.rgb * atten * (0.28 + 0.72 * backAlign * backAlign) * fres;
-
-    diffSum += cp.rgb * atten * (ndl * 0.85 + wrap * 0.22);
-    specSum += cp.rgb * atten * spec;
+    if (uFlashCol[k].w <= 0.01) continue;
+    vec3 to = uFlashPos[k].xyz - p;
+    float d2 = dot(to, to);
+    vec3 l = to / sqrt(max(d2, 1e-6));
+    float r = uFlashPos[k].w;
+    vec3 e = uFlashCol[k].rgb * uFlashCol[k].w / (1.0 + d2 / (r * r * 0.10));
+    matte += e * (max(dot(n, l), 0.0) + 0.12);
+    glint += e * pow(max(dot(n, normalize(l + v)), 0.0), gloss);
   }
 }
 
-void evalCloudOcclusion(
-  float hitDistKm,
-  float cloudDepth,
-  float cloudTrans,
-  float blendSpan,
-  float fogDist,
-  out float vis,
-  out float aerialFog
-) {
-  if (uCamAltKm < -150.0) {
-    vis = 1.0;
-    aerialFog = 1.0 - exp(-hitDistKm * 0.012);
-    return;
+// What a mirror at a place would show: the clouds around, marched coarsely, and the sky over them.
+vec3 mirrored(vec3 p, vec3 dir) {
+  vec3 light = vec3(0.0);
+  float through = 1.0, t = 1.0;
+  for (int i = 0; i < 16; i++) {
+    float ds = 1.6 + t * 0.32;
+    vec3 q = toLocal(p + dir * (t + ds * 0.5));
+    if (q.y > 104.0 || q.y < ${FIELD.bottom.toFixed(1)}) break;
+    float k = exp(-thick(q) * ds);
+    vec3 n = normalize(-dir + vec3(0.0, 0.6, 0.0));
+    vec3 lit = ambient(q, n) * 0.9;
+    for (int f = 0; f < ${MAX_VOLUMETRIC_FLASHES}; f++) {
+      if (uFlashCol[f].w <= 0.01) continue;
+      vec3 to = uCamPos + uFlashPos[f].xyz - (p + dir * t);
+      float r = uFlashPos[f].w;
+      lit += uFlashCol[f].rgb * uFlashCol[f].w * 0.55 / (1.0 + dot(to, to) / (r * r * 0.08));
+    }
+    light += lit * through * (1.0 - k);
+    through *= k;
+    t += ds;
   }
-  if (hitDistKm < 0.24) {
-    vis = 1.0;
-    aerialFog = 1.0 - exp(-hitDistKm * 0.045);
-    return;
-  }
-  float behindKm = max(0.0, hitDistKm - cloudDepth);
-  float softBehind = smoothstep(0.0, blendSpan, behindKm);
-  float behindVis = clamp(cloudTrans * 0.88 + exp(-behindKm * 0.075) * 0.32, 0.025, 1.0);
-  vis = mix(1.0, behindVis, softBehind);
-  aerialFog = (1.0 - exp(-hitDistKm / fogDist)) * mix(0.68, 0.92, softBehind);
+  return light + vec3(0.004, 0.005, 0.008) * through;
 }
 
-vec3 evalStormAmbient(vec3 N) {
-  float deepT = smoothstep(35.0, -45.0, uCamAltKm);
-  vec3 topSky = mix(vec3(0.026, 0.036, 0.058), vec3(0.014, 0.028, 0.050), deepT);
-  vec3 botSky = mix(vec3(0.010, 0.018, 0.034), vec3(0.008, 0.022, 0.038), deepT);
-  return mix(botSky, topSky, N.y * 0.5 + 0.5);
+vec3 hash33(vec3 p) {
+  uvec3 v = uvec3(ivec3(p) + 8192);
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return vec3(v >> 8u) / 16777215.0;
+}
+float noise3(vec3 p) { return textureLod(uShapeTex, p * 0.031, 0.0).g * 0.6 + textureLod(uShapeTex, p * 0.13, 0.0).g * 0.4; }
+
+float sdRoundBox(vec3 p, vec3 b, float r) { return sdBox(p, b) - r; }
+
+// The craft's own lamp on something close by.
+vec3 lampOn(vec3 p, vec3 n) {
+  if (uLamp.w <= 0.0) return vec3(0.0);
+  float d = length(p);
+  vec3 l = p / max(d, 1e-6);
+  float cone = smoothstep(0.9870, 0.9965, dot(l, uLamp.xyz)) + 0.05 * smoothstep(0.90, 0.99, dot(l, uLamp.xyz));
+  return vec3(1.0, 0.96, 0.88) * uLamp.w * cone * max(dot(n, -l), 0.0) * 0.010 / (d * d + 0.0009);
 }
 `;
 
-// ---------------------------------------------------------------------------
-// Program 0: Zero-Echo Luminous Sphere (uap_orb)
-// Crisp, smooth, unnaturally physical metallic-photonic sphere with tight heatless corona!
-// ---------------------------------------------------------------------------
-const FRAG_UAP_ORB = `${COMMON_HEADER}
+// ---- a light that keeps beside the glass --------------------------------------------------------------
+// Rain does not wet it. Mist takes some of its light.
+const ORB = `${HEAD}
 void main() {
-  vec3 rd = getRayDir();
-  vec3 relPos = uEntRelPosRad.xyz;
-  float R = uEntRelPosRad.w;
-  float alpha = uEntFwdAlpha.w;
-  float accent = uEntAccentDist.x;
-  float boundR = R * uEntAccentDist.z;
+  vec3 rd = rayDir();
+  float R = uAt.w;
+  float along = dot(uAt.xyz, rd);
+  if (along <= 0.0) discard;
+  vec3 off = uAt.xyz - rd * along;
+  float b = length(off) / R;
+  float px = along * uPixel / R;
+  float here = uAhead.w * uAccent;
+  vec4 a = airTo(rd, along);
+  vec3 tint = vec3(1.0, 0.975, 0.930);
 
-  float proj = dot(relPos, rd);
-  if (proj < -boundR) discard;
-
-  vec3 perp = relPos - rd * max(proj, 0.0);
-  float perp2 = dot(perp, perp);
-  float boundR2 = boundR * boundR;
-  if (perp2 >= boundR2) discard;
-
-  float cloudDepth = texture(uCloudDepthTex, vUv).r;
-  float cloudTrans = clamp(texture(uCloudTex, vUv).a, 0.0, 1.0);
-  float rClosest = sqrt(max(perp2, 0.0)) / max(R, 1e-6);
-  float R2 = R * R;
-
-  vec3 outRgb = vec3(0.0);
-  float outA = 0.0;
-
-  // Crisp analytic hit on the smooth physical metallic-photonic sphere |q| == 1.0
-  if (perp2 < R2 && proj > -R) {
-    float h = sqrt(max(R2 - perp2, 0.0));
-    float tHit = max(0.0, proj - h);
-    vec3 pRel = rd * tHit;
-    vec3 N = normalize(pRel - relPos);
-    float ndv = clamp(dot(N, -rd), 0.0, 1.0);
-
-    float vis, fog;
-    evalCloudOcclusion(tHit, cloudDepth, cloudTrans, 7.5, 95.0, vis, fog);
-
-    // Tangible 3D pearlescent spherical luminance gradient (never a flat 2D pure-white disc!)
-    vec3 V = -rd;
-    float dome = pow(ndv, 0.72);
-    float fres = pow(1.0 - ndv, 3.2);
-
-    // Subtle exterior storm reflection & directional lightning catch on smooth matte-photonic shell
-    vec3 lDiff, lSpec, lRim;
-    evalLightningAtPoint(pRel, N, V, 68.0, 0.36, lDiff, lSpec, lRim);
-    vec3 reflDir = reflect(rd, N);
-    vec3 stormRefl = mix(vec3(0.015, 0.028, 0.056), vec3(0.068, 0.115, 0.205), clamp(reflDir.y * 0.5 + 0.5, 0.0, 1.0));
-    float formShade = 0.84 + 0.16 * clamp(dot(N, normalize(vec3(-0.32, 0.74, 0.58))) * 0.5 + 0.5, 0.0, 1.0);
-
-    // Cooler silver-blue luminous center transitioning smoothly to darker translucent steel-blue atmospheric rim
-    vec3 centerSilver = vec3(0.68, 0.82, 0.98);
-    vec3 midSteel = vec3(0.24, 0.44, 0.72);
-    vec3 rimSteel = vec3(0.075, 0.145, 0.275);
-    vec3 surfCol = mix(rimSteel, midSteel, smoothstep(0.04, 0.48, dome));
-    surfCol = mix(surfCol, centerSilver, smoothstep(0.42, 0.98, dome));
-
-    // Controlled HDR (~1.22 peak core, ~0.14 steel rim) preserves tactile 3D curvature through ACES tonemapping
-    vec3 col = surfCol * (0.42 + 0.84 * dome) * formShade * (0.90 + 0.12 * accent);
-    col += stormRefl * (0.35 + 1.15 * fres) + lSpec * 0.42 + lRim * 0.18;
-    col += vec3(0.32, 0.56, 0.86) * pow(1.0 - ndv, 4.4) * 0.24;
-
-    float limbAA = smoothstep(0.0, 0.09, ndv);
-    outA = clamp(alpha * limbAA * vis, 0.0, 1.0);
-    col = mix(col, vec3(0.008, 0.014, 0.028), fog * 0.45);
-    outRgb = col * outA;
+  // It has no skin: the light is thickest within, and thins out to where it ends. The clouds show through
+  // its edge.
+  float disc = smoothstep(1.0 + px, 0.93 - px, b);
+  vec3 col = vec3(0.0);
+  float body = 0.0;
+  if (disc > 0.0) {
+    float mu = sqrt(max(0.0, 1.0 - b * b));
+    vec3 n = normalize(rd * along - rd * mu * R - uAt.xyz);
+    float stir = noise3(n * 5.0 + vec3(0.0, uOver.w * 0.22, 0.0)) - 0.5;
+    body = disc * (1.0 - 0.45 * pow(1.0 - mu, 2.0));
+    col = tint * (0.085 + 0.50 * mu * mu * (1.0 + 0.45 * stir));
   }
-
-  // Tight, restrained heatless atmospheric corona & whisper-thin lensing rim
-  if (rClosest > 0.96 && rClosest < 1.56 && proj > 0.0) {
-    float visG, fogG;
-    evalCloudOcclusion(proj, cloudDepth, cloudTrans, 7.5, 95.0, visG, fogG);
-    float edgeD = max(0.0, rClosest - 1.0);
-    float tightHalo = exp(-edgeD * 18.0) * 0.12 + exp(-edgeD * 6.0) * 0.025;
-    float lensWhisper = exp(-pow((rClosest - 1.055) / 0.026, 2.0)) * 0.075;
-    vec3 auraCol = vec3(0.42, 0.68, 0.98) * (tightHalo + lensWhisper) * (0.85 + 0.15 * accent);
-    outRgb += auraCol * alpha * visG * (1.0 - fogG * 0.55) * (1.0 - outA * 0.88);
-  }
-
-  if (outA <= 0.001 && dot(outRgb, outRgb) <= 1e-6) discard;
-  fragColor = vec4(max(outRgb, vec3(0.0)), clamp(outA, 0.0, 1.0));
+  // Its light in the mist, and in the eye.
+  float r = max(b, 1.0);
+  float glow = (0.024 + 0.50 * uFogHere) * 0.16 / (r * r) + 0.075 * exp(-(r - 1.0) * 1.9);
+  glow *= smoothstep(9.0, 5.0, b);
+  float cover = body * uAhead.w;
+  fragColor = vec4((col * a.w + a.rgb) * cover + tint * glow * (1.0 - disc) * here * a.w, cover);
 }
 `;
 
-// ---------------------------------------------------------------------------
-// Program 1: Li Jun's Frosted Relay Fragment (beacon_lijun)
-// Dark machined titanium + 3 octagonal ribs + pale ammonia frost + bent whip + ONE crisp side amber LED!
-// ---------------------------------------------------------------------------
-const FRAG_BEACON_LIJUN = `${COMMON_HEADER}
+// ---- Li Jun's relay -----------------------------------------------------------------------------------
+const RELAY = `${HEAD}
 const vec3 STROBE_LOCAL = vec3(0.196, 0.305, 0.055);
 
 vec2 mapBeacon(vec3 q) {
@@ -389,987 +276,410 @@ vec2 mapBeacon(vec3 q) {
   return vec2(d, matId);
 }
 
-vec3 calcBeaconNormal(vec3 q) {
-  const float e = 0.0028;
-  return normalize(vec3(
-    mapBeacon(q + vec3(e, 0.0, 0.0)).x - mapBeacon(q - vec3(e, 0.0, 0.0)).x,
-    mapBeacon(q + vec3(0.0, e, 0.0)).x - mapBeacon(q - vec3(0.0, e, 0.0)).x,
-    mapBeacon(q + vec3(0.0, 0.0, e)).x - mapBeacon(q - vec3(0.0, 0.0, e)).x
-  ));
-}
 
 void main() {
-  vec3 rd = getRayDir();
-  vec3 relPos = uEntRelPosRad.xyz;
-  float R = uEntRelPosRad.w;
-  float alpha = uEntFwdAlpha.w;
-  float accent = uEntAccentDist.x;
-  float distKm = uEntAccentDist.y;
-  float boundR = R * uEntAccentDist.z;
+  vec3 rd = rayDir();
+  float R = uAt.w;
+  float along = dot(uAt.xyz, rd);
+  if (along <= 0.0) discard;
+  float dist = length(uAt.xyz);
+  float here = uAhead.w;
+  mat3 axes = ownAxes();
+  vec3 lampAt = uAt.xyz + axes * (STROBE_LOCAL * R);
+  vec3 amber = vec3(1.0, 0.44, 0.10);
 
-  float proj = dot(relPos, rd);
-  vec3 glowCol = vec3(0.0);
-  bool cloudSampled = false;
-  float cloudDepth = 440.0;
-  float cloudTrans = 1.0;
+  // From far off, a spark that blinks twice.
+  vec3 spark = vec3(0.0);
+  float la = dot(lampAt, rd);
+  float miss = length(lampAt - rd * la) / max(la, 1e-5);
+  float eye = max(uPixel * 1.1, 0.0009);
+  if (la > 0.0 && miss < 0.02) {
+    float size = 1.0 / (1.0 + pow(dist / 0.4, 1.2));
+    spark = amber * (exp(-miss * miss / (eye * eye)) * 2.6 + exp(-miss / 0.0032) * 0.20) * (0.05 + uAccent)
+          * mix(1.0, 0.9, size) * smoothstep(110.0, 20.0, dist);
+  }
+  vec4 far = airTo(rd, dist);
 
-  // Long-range crisp warm-amber transponder pinprick when far away in the storm
-  if (proj > 0.16 && distKm > 0.18) {
-    vec3 perpFar = relPos - rd * proj;
-    float sinAng = length(perpFar) / max(distKm, 0.001);
-    if (sinAng < 0.015) {
-      cloudDepth = texture(uCloudDepthTex, vUv).r;
-      cloudTrans = clamp(texture(uCloudTex, vUv).a, 0.0, 1.0);
-      cloudSampled = true;
-      float visP, fogP;
-      evalCloudOcclusion(distKm, cloudDepth, cloudTrans, 7.5, 95.0, visP, fogP);
-      float corePin = exp(-pow(sinAng / 0.0016, 2.0));
-      float softPin = exp(-pow(sinAng / 0.0055, 2.0)) * 0.22;
-      float distAtten = smoothstep(85.0, 1.5, distKm) * smoothstep(0.18, 0.55, distKm);
-      glowCol = vec3(1.35, 0.48, 0.08) * (corePin + softPin) * (0.14 + 1.65 * accent) * distAtten * alpha * visP * (1.0 - fogP * 0.55);
+  vec3 col = vec3(0.0);
+  float cover = 0.0;
+  float bound = R * 1.06;
+  vec3 off = uAt.xyz - rd * along;
+  float h2 = bound * bound - dot(off, off);
+  if (h2 > 0.0) {
+    float t = max(0.0, along - sqrt(h2)), end = along + sqrt(h2);
+    vec2 hit = vec2(1.0, 0.0);
+    vec3 q = vec3(0.0);
+    for (int i = 0; i < 48; i++) {
+      q = (rd * t - uAt.xyz) * axes / R;
+      hit = mapBeacon(q);
+      if (hit.x < 0.0016 || t > end) break;
+      t += max(hit.x, 0.004) * R;
     }
-  }
-
-  vec3 perp = relPos - rd * max(proj, 0.0);
-  float perp2 = dot(perp, perp);
-  float boundR2 = boundR * boundR;
-
-  vec3 hitCol = vec3(0.0);
-  float hitA = 0.0;
-
-  if (proj > -boundR && perp2 < boundR2) {
-    if (!cloudSampled) {
-      cloudDepth = texture(uCloudDepthTex, vUv).r;
-      cloudTrans = clamp(texture(uCloudTex, vUv).a, 0.0, 1.0);
-      cloudSampled = true;
-    }
-
-    float hBound = sqrt(max(boundR2 - perp2, 0.0));
-    float tNear = max(0.0, proj - hBound);
-    float tFar = proj + hBound;
-
-    if (tFar > 0.0) {
-      mat3 basis = buildEntityBasis(uEntFwdAlpha.xyz, uEntUpPhase.xyz);
-      mat3 invBasis = transpose(basis);
-
-      // Tight, crisp optical halo strictly around the single side navigation strobe LED
-      vec3 ledPos = relPos + basis * (STROBE_LOCAL * R);
-      float pLed = dot(ledPos, rd);
-      float minLedD = length(ledPos - rd * max(pLed, 0.0)) / max(R, 1e-6);
-      if (minLedD < 0.18 && accent > 0.06 && pLed > 0.0) {
-        float visG, fogG;
-        evalCloudOcclusion(pLed, cloudDepth, cloudTrans, 7.5, 95.0, visG, fogG);
-        float halo = exp(-minLedD * minLedD * 260.0) * (0.12 + 0.72 * accent);
-        glowCol += vec3(1.35, 0.48, 0.08) * halo * alpha * visG * (1.0 - fogG * 0.6);
-      }
-
-      float t = tNear;
-      float hitMat = 0.0;
-      vec3 qHit = vec3(0.0);
-      bool hit = false;
-
-      for (int i = 0; i < 32; i++) {
-        if (t > tFar) break;
-        vec3 q = (invBasis * (rd * t - relPos)) / R;
-        vec2 res = mapBeacon(q);
-        if (res.x < 0.0022) {
-          hit = true;
-          hitMat = res.y;
-          qHit = q;
-          break;
-        }
-        t += max(res.x, 0.008) * R;
-      }
-
-      if (hit) {
-        vec3 N = normalize(basis * calcBeaconNormal(qHit));
-        vec3 pRel = rd * t;
-        vec3 V = -rd;
-
-        vec3 lDiff, lSpec, lRim;
-        evalLightningAtPoint(pRel, N, V, hitMat == 2.0 ? 28.0 : 54.0, hitMat == 2.0 ? 0.55 : 0.85, lDiff, lSpec, lRim);
-
-        float craftProx = smoothstep(0.18, 0.02, t) * (1.0 - uBlackoutIntensity);
-        vec3 craftFill = vec3(0.050, 0.074, 0.105) * craftProx * (0.38 + 0.62 * max(dot(N, V), 0.0));
-        vec3 amb = evalStormAmbient(N);
-        vec3 col = vec3(0.0);
-
-        if (hitMat < 1.5) {
-          float grain = noise3(qHit * 36.0);
-          float panelLine = smoothstep(0.012, 0.003, abs(fract(qHit.y * 4.2) - 0.5));
-          vec3 albedo = mix(vec3(0.090, 0.102, 0.118), vec3(0.045, 0.052, 0.062), panelLine) * (0.88 + 0.24 * grain);
-          float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.4);
-          col = albedo * (amb * 2.8 + lDiff * 1.15 + craftFill) + lSpec * 0.56 + lRim * 0.36 + vec3(0.045, 0.068, 0.098) * fres;
-          // Restrained local warm-amber spill strictly near the single side strobe housing
-          float dToStrobe = length(qHit - STROBE_LOCAL);
-          col += albedo * vec3(1.35, 0.48, 0.08) * (0.04 + 0.52 * accent) / (1.0 + dToStrobe * dToStrobe * 42.0);
-        } else if (hitMat < 2.5) {
-          float sparkle = pow(noise3(qHit * 55.0), 3.0);
-          vec3 iceAlb = vec3(0.44, 0.54, 0.66);
-          col = iceAlb * (amb * 3.2 + lDiff * 1.35 + craftFill * 1.45) + lSpec * (0.48 + 0.65 * sparkle) + lRim * 0.44;
-        } else {
-          col = vec3(1.35, 0.48, 0.08) * (0.22 + 2.35 * accent);
-        }
-
-        float vis, fog;
-        evalCloudOcclusion(t, cloudDepth, cloudTrans, 7.5, 95.0, vis, fog);
-        col = mix(col, vec3(0.008, 0.014, 0.028), fog * 0.72);
-        hitA = clamp(alpha * vis, 0.0, 1.0);
-        hitCol = col * hitA;
-        // Suppress behind-body halo bleed when LED is on the far hidden side of the canister
-        if (pLed > t + R * 0.06) {
-          glowCol *= 0.18;
-        }
-      }
-    }
-  }
-
-  vec3 outRgb = hitCol + glowCol * (1.0 - hitA * 0.35);
-  if (hitA <= 0.001 && dot(outRgb, outRgb) <= 1e-6) discard;
-  fragColor = vec4(max(outRgb, vec3(0.0)), clamp(hitA, 0.0, 1.0));
-}
-`;
-
-// ---------------------------------------------------------------------------
-// Program 2: Colossal Atmospheric Leviathan Silhouette (leviathan)
-// Vast ~17 km asymmetric brooding dark shadow-mass with 9-10 tattered vertical filaments,
-// DARKER than the lightning-lit cloud mist behind it, with ONLY a razor-thin cold grazing rim!
-// ---------------------------------------------------------------------------
-const FRAG_LEVIATHAN = `${COMMON_HEADER}
-float mapLeviathan(vec3 q, float phase, out float filamentMask) {
-  // Slow ponderous pelagic undulation across ~17 km horizontal span (local Z)
-  float undul = sin(q.z * 3.1 - phase * 0.34) * 0.042 + cos(q.z * 1.6 + q.x * 2.4 - phase * 0.22) * 0.024;
-  vec3 p = q;
-  p.y -= undul;
-
-  // Vast, flat, sweeping asymmetric dark dorsal arch-wing/ridge (ZERO eyes, ZERO jellyfish bell!)
-  float asymArch = 0.095 * exp(-pow((p.z - 0.18) / 0.56, 2.0)) - 0.055 * smoothstep(-0.15, -0.95, p.z);
-  vec3 dm = p - vec3(0.0, 0.15 + asymArch, 0.0);
-  float ridgeFold = sin(dm.z * 9.5 + dm.x * 4.0) * 0.012 * smoothstep(0.95, 0.15, abs(dm.z));
-  float wingThick = mix(0.055, 0.145, exp(-pow((dm.z - 0.12) / 0.52, 2.0)));
-  vec3 wingScaled = vec3(dm.x / 0.25, (dm.y - ridgeFold) / wingThick, dm.z / 0.96);
-  float dWing = (length(wingScaled) - 1.0) * 0.18;
-  // Crisp flat dark underside sweeping across the chasm
-  dWing = max(dWing, -(p.y - (0.04 + asymArch * 0.45 - 0.03 * abs(p.z))));
-
-  // 9-10 long, slender, uneven, tattered vertical shadow-filaments & veils drifting down into the chasm mist
-  float shearDrift = sin(q.y * 2.5 - q.z * 3.8 - phase * 0.42) * 0.055
-                   + cos(q.y * 5.2 + q.z * 6.5 + phase * 0.26) * 0.024;
-  float xSheet = abs(q.x - shearDrift * smoothstep(0.12, -0.88, q.y));
-
-  // Irregular spacing & uneven trailing lengths tapering smoothly into finely pointed wispy tips
-  float zWarp = q.z + 0.052 * sin(q.y * 3.1 - phase * 0.32) + 0.024 * cos(q.y * 6.4 + phase * 0.21);
-  float strandWave = sin(zWarp * 15.8) * 0.55 + sin(zWarp * 25.4 + 1.3) * 0.45;
-  float strandMask = smoothstep(-0.18, 0.68, strandWave);
-  float unevenBottom = -0.32 - 0.58 * (0.5 + 0.5 * sin(q.z * 8.4 + 0.7) * cos(q.z * 14.2));
-  // Continuous vertical tip taper -> smoothly narrows to wispy pointed tips (zero blunt paper-cutout ends!)
-  float tipFrac = clamp((q.y - unevenBottom) / max(0.14 - unevenBottom, 0.24), 0.0, 1.0);
-  float tipProfile = pow(tipFrac, 1.45);
-  float strandThick = mix(0.002, 0.078, tipProfile) * (0.20 + 0.80 * strandMask);
-
-  float zSpan = abs(q.z) - mix(0.56, 0.88, tipFrac);
-  float ySpan = max(q.y - (0.14 + asymArch * 0.5), -(q.y - unevenBottom));
-  // Progressively narrow filaments into delicate mist-dissolved strands toward the bottom
-  float gapCarve = (0.42 - strandMask * tipFrac) * 0.115 * smoothstep(0.08, -0.22, q.y);
-  float dFilaments = max(max(xSheet - strandThick, zSpan), ySpan) + max(0.0, gapCarve);
-
-  float h = clamp(0.5 + 0.5 * (dFilaments - dWing) / 0.11, 0.0, 1.0);
-  float d = mix(dFilaments, dWing, h) - 0.11 * h * (1.0 - h);
-  filamentMask = 1.0 - h;
-  return d;
-}
-
-vec3 calcLeviathanNormal(vec3 q, float phase) {
-  const float e = 0.008;
-  float fm;
-  return normalize(vec3(
-    mapLeviathan(q + vec3(e, 0.0, 0.0), phase, fm) - mapLeviathan(q - vec3(e, 0.0, 0.0), phase, fm),
-    mapLeviathan(q + vec3(0.0, e, 0.0), phase, fm) - mapLeviathan(q - vec3(0.0, e, 0.0), phase, fm),
-    mapLeviathan(q + vec3(0.0, 0.0, e), phase, fm) - mapLeviathan(q - vec3(0.0, 0.0, e), phase, fm)
-  ));
-}
-
-void main() {
-  vec3 rd = getRayDir();
-  vec3 relPos = uEntRelPosRad.xyz;
-  float R = uEntRelPosRad.w;
-  float alpha = uEntFwdAlpha.w;
-  float phase = uEntUpPhase.w;
-  float accent = uEntAccentDist.x;
-  float boundR = R * uEntAccentDist.z;
-
-  float proj = dot(relPos, rd);
-  if (proj < -boundR) discard;
-
-  vec3 perp = relPos - rd * max(proj, 0.0);
-  float perp2 = dot(perp, perp);
-  float boundR2 = boundR * boundR;
-  if (perp2 >= boundR2) discard;
-
-  float cloudDepth = texture(uCloudDepthTex, vUv).r;
-  float cloudTrans = clamp(texture(uCloudTex, vUv).a, 0.0, 1.0);
-  float rClosest = sqrt(max(perp2, 0.0)) / max(R, 1e-6);
-
-  // Restrained backlit cloud-mist scatter BEHIND the dark silhouette during lightning flashes
-  vec3 backHalo = vec3(0.0);
-  if (accent > 0.06 && proj > 0.0 && rClosest < 1.24) {
-    float visB, fogB;
-    evalCloudOcclusion(proj, cloudDepth, cloudTrans, 16.0, 62.0, visB, fogB);
-    float halo = exp(-rClosest * rClosest * 2.5) * smoothstep(1.24, 0.22, rClosest);
-    vec3 mistLit = mix(vec3(0.045, 0.135, 0.30), vec3(0.11, 0.29, 0.56), accent);
-    backHalo = mistLit * halo * accent * 0.24 * alpha * visB;
-  }
-
-  float hBound = sqrt(max(boundR2 - perp2, 0.0));
-  float tNear = max(0.0, proj - hBound);
-  float tFar = proj + hBound;
-
-  mat3 basis = buildEntityBasis(uEntFwdAlpha.xyz, uEntUpPhase.xyz);
-  mat3 invBasis = transpose(basis);
-
-  float t = tNear;
-  bool hit = false;
-  vec3 qHit = vec3(0.0);
-  float hitFil = 0.0;
-
-  for (int i = 0; i < 30; i++) {
-    if (t > tFar) break;
-    vec3 q = (invBasis * (rd * t - relPos)) / R;
-    float fm = 0.0;
-    float d = mapLeviathan(q, phase, fm);
-    if (d < 0.006) {
-      hit = true;
-      qHit = q;
-      hitFil = fm;
-      break;
-    }
-    t += max(d * 0.84, 0.016) * R;
-  }
-
-  if (!hit) {
-    if (dot(backHalo, backHalo) <= 1e-6) discard;
-    fragColor = vec4(backHalo, 0.0);
-    return;
-  }
-
-  vec3 N = normalize(basis * calcLeviathanNormal(qHit, phase));
-  vec3 pRel = rd * t;
-  vec3 V = -rd;
-  float ndv = clamp(dot(N, V), 0.0, 1.0);
-
-  vec3 lDiff, lSpec, lRim;
-  evalLightningAtPoint(pRel, N, V, 12.0, 0.08, lDiff, lSpec, lRim);
-
-  // Pitch-dark brooding shadow interior (DARKER than lightning-lit cloud mist behind it!)
-  vec3 voidBody = vec3(0.0010, 0.0018, 0.0036);
-  // Razor-thin cold electric blue-white grazing silhouette rim ONLY — zero glowing jellyfish fill!
-  float razorRim = pow(1.0 - ndv, 4.6);
-  vec3 edgeCol = mix(vec3(0.24, 0.52, 0.88), vec3(0.56, 0.80, 1.0), accent);
-
-  vec3 col = voidBody + voidBody * lDiff * 0.45;
-  col += edgeCol * accent * (razorRim * 0.48 + hitFil * pow(1.0 - ndv, 3.2) * 0.045);
-  col += lRim * 0.24 * pow(1.0 - ndv, 1.8);
-
-  float vis, fog;
-  evalCloudOcclusion(t, cloudDepth, cloudTrans, 16.0, 66.0, vis, fog);
-
-  // Subtle dark chasm veil so immense silhouette stays starkly darker than lit mist behind it
-  vec3 darkChasmHaze = vec3(0.0035, 0.0072, 0.0155) + edgeCol * accent * 0.018;
-  col = mix(col, darkChasmHaze, fog * 0.34);
-
-  // Soft wispy lower-veil dissolve into chasm fog + feathered edge + lightning-driven presence!
-  // In calm darkness it stays a ghostly half-dissolved shadow (0.24) that sharpens & looms solid ONLY on lightning flash!
-  float filFade = mix(1.0, smoothstep(-0.92, -0.18, qHit.y), hitFil);
-  float edgeFeather = smoothstep(0.0, 0.28, ndv);
-  float flashReveal = 0.24 + 0.76 * clamp(accent, 0.0, 1.0);
-  float outA = clamp(alpha * vis * filFade * edgeFeather * flashReveal, 0.0, 1.0);
-
-  // Silhouette blocks the backlit cloud halo directly behind it (negative-contrast dread!)
-  vec3 finalRgb = col * outA + backHalo * (1.0 - outA);
-  fragColor = vec4(max(finalRgb, vec3(0.0)), outA);
-}
-`;
-
-// ---------------------------------------------------------------------------
-// Program 3: Colossal Matte-Obsidian Cigar Monolith (cigar)
-// ---------------------------------------------------------------------------
-const FRAG_CIGAR = `${COMMON_HEADER}
-float mapCigar(vec3 q) {
-  vec3 p = vec3(q.x, q.y * 1.05, q.z);
-  return sdCapsule(p, vec3(0.0, 0.0, -0.78), vec3(0.0, 0.0, 0.78), 0.116);
-}
-
-vec3 calcCigarNormal(vec3 q) {
-  const float e = 0.0025;
-  return normalize(vec3(
-    mapCigar(q + vec3(e, 0.0, 0.0)) - mapCigar(q - vec3(e, 0.0, 0.0)),
-    mapCigar(q + vec3(0.0, e, 0.0)) - mapCigar(q - vec3(0.0, e, 0.0)),
-    mapCigar(q + vec3(0.0, 0.0, e)) - mapCigar(q - vec3(0.0, 0.0, e))
-  ));
-}
-
-void main() {
-  vec3 rd = getRayDir();
-  vec3 relPos = uEntRelPosRad.xyz;
-  float R = uEntRelPosRad.w;
-  float alpha = uEntFwdAlpha.w;
-  float accent = uEntAccentDist.x;
-  float boundR = R * uEntAccentDist.z;
-
-  float proj = dot(relPos, rd);
-  if (proj < -boundR) discard;
-
-  vec3 perp = relPos - rd * max(proj, 0.0);
-  float perp2 = dot(perp, perp);
-  float boundR2 = boundR * boundR;
-  if (perp2 >= boundR2) discard;
-
-  float hBound = sqrt(max(boundR2 - perp2, 0.0));
-  float tNear = max(0.0, proj - hBound);
-  float tFar = proj + hBound;
-  if (tFar <= 0.0) discard;
-
-  mat3 basis = buildEntityBasis(uEntFwdAlpha.xyz, uEntUpPhase.xyz);
-  mat3 invBasis = transpose(basis);
-
-  float t = tNear;
-  bool hit = false;
-  vec3 qHit = vec3(0.0);
-
-  for (int i = 0; i < 28; i++) {
-    if (t > tFar) break;
-    vec3 q = (invBasis * (rd * t - relPos)) / R;
-    float d = mapCigar(q);
-    if (d < 0.0018) {
-      hit = true;
-      qHit = q;
-      break;
-    }
-    t += max(d, 0.006) * R;
-  }
-
-  if (!hit) discard;
-
-  float cloudDepth = texture(uCloudDepthTex, vUv).r;
-  float cloudTrans = clamp(texture(uCloudTex, vUv).a, 0.0, 1.0);
-
-  vec3 nLocal = calcCigarNormal(qHit);
-  vec3 micro = vec3(
-    noise3(qHit * 44.0) - 0.5,
-    noise3(qHit * 44.0 + vec3(7.1, 2.3, 5.4)) - 0.5,
-    noise3(qHit * 44.0 + vec3(1.9, 8.7, 3.2)) - 0.5
-  );
-  vec3 N = normalize(basis * normalize(nLocal + micro * 0.028));
-  vec3 pRel = rd * t;
-  vec3 V = -rd;
-  float ndv = clamp(dot(N, V), 0.0, 1.0);
-  float fres = 0.04 + 0.96 * pow(1.0 - ndv, 4.2);
-
-  vec3 lDiff, lSpec, lRim;
-  evalLightningAtPoint(pRel, N, V, 36.0, 0.65, lDiff, lSpec, lRim);
-
-  vec3 albedo = vec3(0.011, 0.013, 0.018);
-  vec3 amb = evalStormAmbient(N);
-  float cycloneSky = smoothstep(-0.3, 0.85, N.y) * (0.042 + 0.085 * accent);
-
-  vec3 col = albedo * (amb * 2.4 + lDiff * 1.15);
-  col += lSpec * 0.58 + lRim * 0.44;
-  col += vec3(0.16, 0.24, 0.36) * fres * (0.14 + 0.42 * accent) + vec3(0.045, 0.068, 0.115) * cycloneSky * (0.5 + 0.5 * fres);
-
-  float vis, fog;
-  evalCloudOcclusion(t, cloudDepth, cloudTrans, 7.5, 95.0, vis, fog);
-  col = mix(col, vec3(0.008, 0.013, 0.025), fog * 0.68);
-
-  float outA = clamp(alpha * vis, 0.0, 1.0);
-  fragColor = vec4(max(col * outA, vec3(0.0)), outA);
-}
-`;
-
-// ---------------------------------------------------------------------------
-// Program 4: Silent Matte-Black Equilateral Triangular UAP (triangle)
-// ---------------------------------------------------------------------------
-const FRAG_TRIANGLE = `${COMMON_HEADER}
-float sdEquilateralTriangle2D(vec2 p, float r) {
-  const float k = 1.7320508;
-  p.x = abs(p.x) - r;
-  p.y = p.y + r / k;
-  if (p.x + k * p.y > 0.0) {
-    p = vec2(p.x - k * p.y, -k * p.x - p.y) * 0.5;
-  }
-  p.x -= clamp(p.x, -2.0 * r, 0.0);
-  return -length(p) * sign(p.y);
-}
-
-float mapTriangle(vec3 q, out float nodeMask) {
-  float tri2D = sdEquilateralTriangle2D(vec2(q.x, q.z), 0.78);
-
-  float rCenter = length(q.xz);
-  float topH = 0.064 + 0.042 * smoothstep(0.84, 0.0, rCenter);
-  float botH = 0.056;
-  float yDist = max(q.y - topH, -q.y - botH);
-
-  float bevel = max(tri2D + abs(q.y) * 0.85, yDist);
-  float d = max(bevel, tri2D - 0.006);
-
-  vec2 c0 = vec2( 0.000,  0.620);
-  vec2 c1 = vec2(-0.537, -0.310);
-  vec2 c2 = vec2( 0.537, -0.310);
-  float rMin = min(length(q.xz - c0), min(length(q.xz - c1), length(q.xz - c2)));
-
-  float aperture = smoothstep(0.072, 0.048, rMin) * step(q.y, -0.02);
-  d += aperture * 0.015;
-  nodeMask = smoothstep(0.056, 0.038, rMin) * smoothstep(-0.022, -0.042, q.y);
-  return d;
-}
-
-vec3 calcTriangleNormal(vec3 q) {
-  const float e = 0.0024;
-  float nm;
-  return normalize(vec3(
-    mapTriangle(q + vec3(e, 0.0, 0.0), nm) - mapTriangle(q - vec3(e, 0.0, 0.0), nm),
-    mapTriangle(q + vec3(0.0, e, 0.0), nm) - mapTriangle(q - vec3(0.0, e, 0.0), nm),
-    mapTriangle(q + vec3(0.0, 0.0, e), nm) - mapTriangle(q - vec3(0.0, 0.0, e), nm)
-  ));
-}
-
-void main() {
-  vec3 rd = getRayDir();
-  vec3 relPos = uEntRelPosRad.xyz;
-  float R = uEntRelPosRad.w;
-  float alpha = uEntFwdAlpha.w;
-  float accent = uEntAccentDist.x;
-  float boundR = R * uEntAccentDist.z;
-
-  float proj = dot(relPos, rd);
-  if (proj < -boundR) discard;
-
-  vec3 perp = relPos - rd * max(proj, 0.0);
-  float perp2 = dot(perp, perp);
-  float boundR2 = boundR * boundR;
-  if (perp2 >= boundR2) discard;
-
-  float hBound = sqrt(max(boundR2 - perp2, 0.0));
-  float tNear = max(0.0, proj - hBound);
-  float tFar = proj + hBound;
-  if (tFar <= 0.0) discard;
-
-  mat3 basis = buildEntityBasis(uEntFwdAlpha.xyz, uEntUpPhase.xyz);
-  mat3 invBasis = transpose(basis);
-
-  float t = tNear;
-  bool hit = false;
-  vec3 qHit = vec3(0.0);
-  float hitNode = 0.0;
-
-  for (int i = 0; i < 30; i++) {
-    if (t > tFar) break;
-    vec3 q = (invBasis * (rd * t - relPos)) / R;
-    float nm = 0.0;
-    float d = mapTriangle(q, nm);
-    if (d < 0.0016) {
-      hit = true;
-      qHit = q;
-      hitNode = nm;
-      break;
-    }
-    t += max(d * 0.90, 0.006) * R;
-  }
-
-  if (!hit) discard;
-
-  float cloudDepth = texture(uCloudDepthTex, vUv).r;
-  float cloudTrans = clamp(texture(uCloudTex, vUv).a, 0.0, 1.0);
-
-  vec3 N = normalize(basis * calcTriangleNormal(qHit));
-  vec3 pRel = rd * t;
-  vec3 V = -rd;
-  float ndv = clamp(dot(N, V), 0.0, 1.0);
-  float fres = pow(1.0 - ndv, 4.4);
-
-  vec3 lDiff, lSpec, lRim;
-  evalLightningAtPoint(pRel, N, V, 62.0, 0.72, lDiff, lSpec, lRim);
-
-  vec3 hullAlbedo = vec3(0.0045, 0.0055, 0.0075);
-  vec3 amb = evalStormAmbient(N);
-  vec3 col = hullAlbedo * (amb * 2.2 + lDiff * 0.95);
-  col += lSpec * 0.55 + lRim * 0.48 + vec3(0.08, 0.14, 0.24) * fres * 0.24;
-
-  if (hitNode > 0.01) {
-    vec3 nodeCol = vec3(0.56, 0.78, 0.94) * (0.95 + 0.35 * accent);
-    col = mix(col, nodeCol, hitNode);
-  }
-
-  float vis, fog;
-  evalCloudOcclusion(t, cloudDepth, cloudTrans, 7.5, 95.0, vis, fog);
-  col = mix(col, vec3(0.007, 0.013, 0.025), fog * 0.55);
-
-  float outA = clamp(alpha * vis, 0.0, 1.0);
-  fragColor = vec4(max(col * outA, vec3(0.0)), outA);
-}
-`;
-
-// ---------------------------------------------------------------------------
-// Program 5: Li Jun's Intact Empty Spherical Pod-02 (empty_pod)
-// ---------------------------------------------------------------------------
-const FRAG_EMPTY_POD = `${COMMON_HEADER}
-vec2 mapEmptyPodInterior(vec3 q) {
-  float deck = sdOctagonY(q - vec3(0.0, -0.52, 0.0), 0.56, 0.13) - 0.012;
-  float lowerSkirt = sdCylinderY(q - vec3(0.0, -0.68, 0.0), 0.42, 0.09) - 0.012;
-  float d = min(deck, lowerSkirt);
-  float matId = 1.0;
-
-  float consStem = sdBox(q - vec3(0.0, -0.34, 0.39), vec3(0.09, 0.10, 0.08)) - 0.008;
-  float consHead = sdBox(q - vec3(0.0, -0.22, 0.41), vec3(0.24, 0.055, 0.095)) - 0.010;
-  float wingL = sdBox(q - vec3(-0.27, -0.20, 0.37), vec3(0.095, 0.048, 0.055)) - 0.008;
-  float wingR = sdBox(q - vec3( 0.27, -0.20, 0.37), vec3(0.095, 0.048, 0.055)) - 0.008;
-  float throttlePed = sdBox(q - vec3(0.32, -0.31, 0.16), vec3(0.045, 0.11, 0.12)) - 0.008;
-  float consoleD = min(min(consStem, consHead), min(min(wingL, wingR), throttlePed));
-  if (consoleD < d) {
-    d = consoleD;
-    matId = 1.0;
-  }
-
-  float seatBase = sdCylinderY(q - vec3(0.0, -0.36, -0.08), 0.075, 0.09);
-  float seatPan = sdRoundBox(q - vec3(0.0, -0.26, -0.04), vec3(0.165, 0.035, 0.165), 0.014);
-  vec3 qb = q - vec3(0.0, -0.02, -0.21);
-  vec3 qbr = vec3(qb.x, qb.y * 0.978 + qb.z * 0.208, -qb.y * 0.208 + qb.z * 0.978);
-  float backrest = sdRoundBox(qbr, vec3(0.155, 0.22, 0.032), 0.015);
-  float bolsterL = sdRoundBox(qbr - vec3(-0.145, -0.02, 0.045), vec3(0.028, 0.17, 0.042), 0.010);
-  float bolsterR = sdRoundBox(qbr - vec3( 0.145, -0.02, 0.045), vec3(0.028, 0.17, 0.042), 0.010);
-  float headrest = sdRoundBox(qbr - vec3(0.0, 0.285, 0.012), vec3(0.095, 0.068, 0.032), 0.015);
-  float armL = sdRoundBox(q - vec3(-0.20, -0.15, -0.04), vec3(0.024, 0.022, 0.14), 0.008);
-  float armR = sdRoundBox(q - vec3( 0.20, -0.15, -0.04), vec3(0.024, 0.022, 0.14), 0.008);
-  float seatD = min(min(seatBase, seatPan), min(min(backrest, headrest), min(min(bolsterL, bolsterR), min(armL, armR))));
-  if (seatD < d) {
-    d = seatD;
-    matId = 2.0;
-  }
-
-  float screenFace = sdBox(q - vec3(0.0, -0.205, 0.325), vec3(0.28, 0.036, 0.014));
-  float coreGrille = sdCylinderY(q - vec3(0.0, -0.395, 0.12), 0.095, 0.020);
-  float emD = min(screenFace, coreGrille);
-  if (emD < d) {
-    d = emD;
-    matId = 3.0;
-  }
-
-  d = max(d, length(q) - 0.805);
-  return vec2(d, matId);
-}
-
-vec3 calcEmptyPodNormal(vec3 q) {
-  const float e = 0.0028;
-  return normalize(vec3(
-    mapEmptyPodInterior(q + vec3(e, 0.0, 0.0)).x - mapEmptyPodInterior(q - vec3(e, 0.0, 0.0)).x,
-    mapEmptyPodInterior(q + vec3(0.0, e, 0.0)).x - mapEmptyPodInterior(q - vec3(0.0, e, 0.0)).x,
-    mapEmptyPodInterior(q + vec3(0.0, 0.0, e)).x - mapEmptyPodInterior(q - vec3(0.0, 0.0, e)).x
-  ));
-}
-
-void main() {
-  vec3 rd = getRayDir();
-  vec3 relPos = uEntRelPosRad.xyz;
-  float R = uEntRelPosRad.w;
-  float alpha = uEntFwdAlpha.w;
-  float accent = uEntAccentDist.x;
-  float distKm = uEntAccentDist.y;
-
-  float proj = dot(relPos, rd);
-  vec3 glowCol = vec3(0.0);
-  bool cloudSampled = false;
-  float cloudDepth = 440.0;
-  float cloudTrans = 1.0;
-
-  // Far-range dark-amber pinprick beacon when Pod-02 is kilometers away in the calm wind-gap
-  if (proj > 0.16 && distKm > 0.18) {
-    vec3 perpFar = relPos - rd * proj;
-    float sinAng = length(perpFar) / max(distKm, 0.001);
-    if (sinAng < 0.015) {
-      cloudDepth = texture(uCloudDepthTex, vUv).r;
-      cloudTrans = clamp(texture(uCloudTex, vUv).a, 0.0, 1.0);
-      cloudSampled = true;
-      float visP, fogP;
-      evalCloudOcclusion(distKm, cloudDepth, cloudTrans, 7.5, 95.0, visP, fogP);
-      float corePin = exp(-pow(sinAng / 0.0017, 2.0));
-      float softPin = exp(-pow(sinAng / 0.0058, 2.0)) * 0.24;
-      float distAtten = smoothstep(85.0, 1.2, distKm) * smoothstep(0.18, 0.50, distKm);
-      glowCol = vec3(0.85, 0.34, 0.06) * (corePin + softPin) * (0.32 + 0.82 * accent) * distAtten * alpha * visP * (1.0 - fogP * 0.55);
-    }
-  }
-
-  float glassR = R * 0.82;
-  float glassR2 = glassR * glassR;
-  vec3 perp = relPos - rd * max(proj, 0.0);
-  float perp2 = dot(perp, perp);
-
-  if (perp2 >= glassR2 || proj < -glassR) {
-    if (dot(glowCol, glowCol) <= 1e-6) discard;
-    fragColor = vec4(glowCol, 0.0);
-    return;
-  }
-
-  float h = sqrt(max(glassR2 - perp2, 0.0));
-  float tEnter = max(0.0, proj - h);
-  float tExit = proj + h;
-  if (tExit <= 0.0) discard;
-
-  if (!cloudSampled) {
-    cloudDepth = texture(uCloudDepthTex, vUv).r;
-    cloudTrans = clamp(texture(uCloudTex, vUv).a, 0.0, 1.0);
-  }
-
-  mat3 basis = buildEntityBasis(uEntFwdAlpha.xyz, uEntUpPhase.xyz);
-  mat3 invBasis = transpose(basis);
-  vec3 amberGlowCol = vec3(0.58, 0.22, 0.04) * (0.68 + 0.58 * accent);
-
-  float t = tEnter;
-  bool intHit = false;
-  float intMat = 0.0;
-  vec3 qHit = vec3(0.0);
-
-  for (int i = 0; i < 30; i++) {
-    if (t > tExit) break;
-    vec3 q = (invBasis * (rd * t - relPos)) / R;
-    vec2 res = mapEmptyPodInterior(q);
-    if (res.x < 0.0024) {
-      intHit = true;
-      intMat = res.y;
-      qHit = q;
-      break;
-    }
-    t += max(res.x, 0.008) * R;
-  }
-
-  vec3 interiorRgb = vec3(0.0);
-  float interiorAlpha = 0.0;
-
-  if (intHit) {
-    vec3 nLocal = calcEmptyPodNormal(qHit);
-    vec3 N = normalize(basis * nLocal);
-    vec3 pRel = rd * t;
-    vec3 V = -rd;
-
-    vec3 lDiff, lSpec, lRim;
-    evalLightningAtPoint(pRel, N, V, 38.0, 0.45, lDiff, lSpec, lRim);
-    vec3 amb = evalStormAmbient(N);
-
-    vec3 consPos = vec3(0.0, -0.14, 0.34);
-    vec3 toCons = consPos - qHit;
-    float dCons2 = dot(toCons, toCons);
-    vec3 lCons = toCons / max(sqrt(dCons2), 1e-4);
-    float consNdl = clamp(dot(nLocal, lCons) * 0.72 + 0.28, 0.0, 1.0);
-    vec3 amberLight = amberGlowCol * (consNdl * 1.45 / (0.18 + dCons2 * 3.8));
-
-    float craftProx = smoothstep(0.08, 0.012, t) * (1.0 - uBlackoutIntensity);
-    vec3 craftFill = vec3(0.032, 0.052, 0.078) * craftProx * (0.35 + 0.65 * max(dot(N, V), 0.0));
-
-    if (intMat < 1.5) {
-      vec3 alb = vec3(0.068, 0.075, 0.088);
-      interiorRgb = alb * (amb * 2.2 + lDiff * 0.85 + amberLight * 1.6 + craftFill) + lSpec * 0.30;
-    } else if (intMat < 2.5) {
-      vec3 alb = vec3(0.082, 0.080, 0.086);
-      interiorRgb = alb * (amb * 2.1 + lDiff * 0.80 + amberLight * 2.35 + craftFill * 1.15) + lSpec * 0.16;
-    } else {
-      interiorRgb = amberGlowCol * 1.85;
-    }
-    interiorAlpha = 1.0;
-  }
-
-  vec3 holoCenterRel = relPos + basis * (vec3(0.0, -0.075, 0.36) * R);
-  float pHolo = dot(holoCenterRel, rd);
-  if (pHolo > tEnter && pHolo < (intHit ? t : tExit)) {
-    float dHolo = length(holoCenterRel - rd * pHolo) / R;
-    if (dHolo < 0.115) {
-      float coreH = exp(-dHolo * dHolo * 420.0) * 0.65;
-      float ringH = exp(-pow((dHolo - 0.062) / 0.012, 2.0)) * 0.52;
-      interiorRgb += amberGlowCol * (coreH + ringH) * 1.35;
-      interiorAlpha = max(interiorAlpha, clamp((coreH + ringH) * 0.55, 0.0, 0.85));
-    }
-  }
-
-  if (!intHit) {
-    vec3 pBack = rd * tExit;
-    vec3 Nb = normalize(relPos - pBack);
-    float ndvBack = clamp(dot(Nb, -rd), 0.0, 1.0);
-    float backFres = pow(1.0 - ndvBack, 3.6);
-    interiorRgb += (vec3(0.018, 0.032, 0.058) + amberGlowCol * 0.28) * backFres * 0.55;
-    interiorAlpha = max(interiorAlpha, backFres * 0.22);
-  }
-
-  vec3 pGlass = rd * tEnter;
-  vec3 Ng = normalize(pGlass - relPos);
-  vec3 V = -rd;
-  float ndv = clamp(dot(Ng, V), 0.0, 1.0);
-  float fresnel = 0.048 + 0.952 * pow(1.0 - ndv, 4.2);
-
-  vec3 gDiff, gSpec, gRim;
-  evalLightningAtPoint(pGlass, Ng, V, 110.0, 1.25, gDiff, gSpec, gRim);
-
-  vec3 reflDir = reflect(-V, Ng);
-  vec3 stormRefl = mix(vec3(0.015, 0.028, 0.056), vec3(0.068, 0.105, 0.175), clamp(reflDir.y * 0.5 + 0.5, 0.0, 1.0));
-  vec3 glassSpec = stormRefl * fresnel * 1.65 + gSpec * (0.45 + 0.95 * fresnel) + gRim * 0.55;
-  glassSpec += amberGlowCol * pow(1.0 - ndv, 2.8) * 0.24;
-
-  vec3 qGlassLocal = (invBasis * (pGlass - relPos)) / R;
-  float collarBand = smoothstep(0.028, 0.010, abs(qGlassLocal.y + 0.52));
-  vec3 collarCol = vec3(0.045, 0.052, 0.062) * (evalStormAmbient(Ng) * 2.2 + gDiff * 0.9);
-
-  float glassAlpha = clamp(fresnel * 0.72 + 0.045, 0.0, 0.88);
-  glassAlpha = max(glassAlpha, collarBand * 0.95);
-  vec3 glassCol = mix(glassSpec, collarCol, collarBand);
-
-  vec3 finalRgb = glassCol + interiorRgb * (1.0 - glassAlpha * 0.82);
-  float finalA = clamp(glassAlpha + interiorAlpha * (1.0 - glassAlpha), 0.0, 1.0);
-  finalA *= smoothstep(0.0, 0.065, ndv);
-
-  float vis, fog;
-  evalCloudOcclusion(tEnter, cloudDepth, cloudTrans, 7.5, 95.0, vis, fog);
-  finalRgb = mix(finalRgb, vec3(0.007, 0.012, 0.024) * finalA, fog * 0.60);
-
-  float outA = clamp(finalA * alpha * vis, 0.0, 1.0);
-  vec3 outRgb = finalRgb * (alpha * vis) + glowCol * (1.0 - outA * 0.75);
-  fragColor = vec4(max(outRgb, vec3(0.0)), outA);
-}
-`;
-
-// ---------------------------------------------------------------------------
-// Program 6: Ultimate Deep Abyssal Origin (abyss_origin)
-// Austere brutalist pitch-black obsidian monolith rings + razor-thin relativistic Einstein photon ring!
-// ---------------------------------------------------------------------------
-const FRAG_ABYSS_ORIGIN = `${COMMON_HEADER}
-mat3 rotAxisAngle(vec3 axis, float a) {
-  float c = cos(a);
-  float s = sin(a);
-  float t = 1.0 - c;
-  vec3 n = normalize(axis);
-  return mat3(
-    t * n.x * n.x + c,       t * n.x * n.y - s * n.z, t * n.x * n.z + s * n.y,
-    t * n.x * n.y + s * n.z, t * n.y * n.y + c,       t * n.y * n.z - s * n.x,
-    t * n.x * n.z - s * n.y, t * n.y * n.z + s * n.x, t * n.z * n.z + c
-  );
-}
-
-float sdHexRing(vec3 p, float ringR, float halfW, float halfH) {
-  vec2 a = abs(p.xz);
-  float rHex = max(a.x, a.x * 0.5 + a.y * 0.8660254);
-  float dr = abs(rHex - ringR) - halfW;
-  float dy = abs(p.y) - halfH;
-  return min(max(dr, dy), 0.0) + length(max(vec2(dr, dy), 0.0)) - 0.007;
-}
-
-float sdOctRing(vec3 p, float ringR, float halfW, float halfH) {
-  vec2 a = abs(p.xz);
-  float rOct = max(max(a.x, a.y), (a.x + a.y) * 0.70710678);
-  float dr = abs(rOct - ringR) - halfW;
-  float dy = abs(p.y) - halfH;
-  return min(max(dr, dy), 0.0) + length(max(vec2(dr, dy), 0.0)) - 0.007;
-}
-
-vec2 mapAbyssOrigin(vec3 q, mat3 m1, mat3 m2, mat3 m3) {
-  float d = length(q) - 0.245;
-  float matId = 1.0;
-
-  float r1 = sdHexRing(m1 * q, 0.49, 0.048, 0.044);
-  if (r1 < d) { d = r1; matId = 2.0; }
-
-  float r2 = sdOctRing(m2 * q, 0.73, 0.052, 0.048);
-  if (r2 < d) { d = r2; matId = 2.0; }
-
-  float r3 = sdHexRing(m3 * q, 0.96, 0.056, 0.054);
-  if (r3 < d) { d = r3; matId = 2.0; }
-
-  return vec2(d, matId);
-}
-
-vec3 calcAbyssNormal(vec3 q, mat3 m1, mat3 m2, mat3 m3) {
-  const float e = 0.0030;
-  return normalize(vec3(
-    mapAbyssOrigin(q + vec3(e, 0.0, 0.0), m1, m2, m3).x - mapAbyssOrigin(q - vec3(e, 0.0, 0.0), m1, m2, m3).x,
-    mapAbyssOrigin(q + vec3(0.0, e, 0.0), m1, m2, m3).x - mapAbyssOrigin(q - vec3(0.0, e, 0.0), m1, m2, m3).x,
-    mapAbyssOrigin(q + vec3(0.0, 0.0, e), m1, m2, m3).x - mapAbyssOrigin(q - vec3(0.0, 0.0, e), m1, m2, m3).x
-  ));
-}
-
-void main() {
-  vec3 rd = getRayDir();
-  vec3 relPos = uEntRelPosRad.xyz;
-  float R = uEntRelPosRad.w;
-  float alpha = uEntFwdAlpha.w;
-  float phase = uEntUpPhase.w;
-  float accent = uEntAccentDist.x;
-  float boundR = R * uEntAccentDist.z;
-
-  float proj = dot(relPos, rd);
-  if (proj < -boundR) discard;
-
-  vec3 perp = relPos - rd * max(proj, 0.0);
-  float perp2 = dot(perp, perp);
-  float boundR2 = boundR * boundR;
-  if (perp2 >= boundR2) discard;
-
-  float bUnit = sqrt(max(perp2, 0.0)) / max(R, 1e-6);
-
-  // 1. Relativistic Einstein Gravitational Lensing Background Warp + Razor-Thin Photon Ring
-  vec3 lensBgCol = vec3(0.0);
-  float lensBgA = 0.0;
-  vec3 lensArcCol = vec3(0.0);
-
-  if (proj > 0.0 && bUnit < 2.20) {
-    float pRight = -dot(perp, uCamRight);
-    float pUp = -dot(perp, uCamUp);
-    vec2 rad2D = vec2(pRight, pUp);
-    float radLen = length(rad2D);
-    vec2 radDir = (radLen > 1e-5) ? (rad2D / radLen) : vec2(1.0, 0.0);
-
-    float envFade = smoothstep(2.20, 0.50, bUnit);
-    float einsteinBend = (0.20 / max(bUnit * bUnit, 0.072)) * envFade;
-    vec2 uvOffset = vec2(radDir.x / max(uAspect, 0.5), radDir.y) * clamp(einsteinBend * 0.072, 0.0, 0.16);
-    vec2 warpedUv = clamp(vUv - uvOffset, vec2(0.002), vec2(0.998));
-
-    vec2 tang = vec2(-radDir.y, radDir.x) * (0.011 * envFade);
-    vec3 skyWarped = texture(uSkyTex, warpedUv).rgb * 0.74
-                   + texture(uSkyTex, clamp(warpedUv + tang, vec2(0.002), vec2(0.998))).rgb * 0.13
-                   + texture(uSkyTex, clamp(warpedUv - tang, vec2(0.002), vec2(0.998))).rgb * 0.13;
-
-    // Deep dark event-horizon shadow depression immediately outside the central void
-    float voidShadow = smoothstep(0.245, 0.33, bUnit);
-    float causticBoost = 1.0 + 0.52 * exp(-pow((bUnit - 0.42) / 0.22, 2.0));
-    skyWarped *= mix(0.03, causticBoost, voidShadow);
-
-    // Razor-thin, physically sharp relativistic Einstein photon ring (zero puffy white/purple donut!)
-    float ang = safeAtan(pUp, pRight);
-    float arcShear = 0.56 + 0.44 * cos(2.0 * ang - phase * 0.14);
-    float primaryArc = exp(-pow((bUnit - 0.295) / 0.011, 2.0)) * arcShear;
-    float secondaryArc = exp(-pow((bUnit - 0.342) / 0.042, 2.0)) * 0.11;
-    float outerShimmer = exp(-pow((bUnit - 0.46) / 0.13, 2.0)) * 0.025;
-
-    vec3 colSilverCyan = vec3(0.38, 0.74, 0.90);
-    vec3 colDeepIndigo = vec3(0.22, 0.29, 0.58);
-    vec3 arcCol = mix(colDeepIndigo, colSilverCyan, clamp(primaryArc * 0.92 + 0.18 * sin(ang + phase * 0.18), 0.0, 1.0));
-    float pulseBoost = 0.55 + 0.55 * accent;
-    lensArcCol = arcCol * (primaryArc * 1.55 + secondaryArc * 0.52 + outerShimmer) * pulseBoost * alpha;
-
-    float lMask = smoothstep(2.18, 1.12, bUnit) * alpha;
-    lensBgCol = skyWarped * lMask;
-    lensBgA = lMask;
-  }
-
-  // 2. Raymarch 3 Non-Orthogonal Brutalist Pitch-Black Obsidian Rings + Central Void Sphere
-  float hitDist = 1e9;
-  vec3 hitCol = vec3(0.0);
-  float hitA = 0.0;
-
-  float structR = R * 1.16;
-  float structR2 = structR * structR;
-  if (perp2 < structR2 && proj > -structR) {
-    float hs = sqrt(max(structR2 - perp2, 0.0));
-    float tNear = max(0.0, proj - hs);
-    float tFar = proj + hs;
-
-    mat3 basis = buildEntityBasis(uEntFwdAlpha.xyz, uEntUpPhase.xyz);
-    mat3 invBasis = transpose(basis);
-
-    mat3 m1 = rotAxisAngle(vec3(0.32, 0.88, 0.35),  phase * 0.082) * rotAxisAngle(vec3(1.0, 0.0, 0.0), 0.58);
-    mat3 m2 = rotAxisAngle(vec3(-0.56, 0.64, 0.52), -phase * 0.056) * rotAxisAngle(vec3(0.0, 0.0, 1.0), 0.94);
-    mat3 m3 = rotAxisAngle(vec3(0.18, 0.94, -0.28),  phase * 0.034) * rotAxisAngle(vec3(0.65, 0.0, 0.76), 1.18);
-
-    float t = tNear;
-    bool hit = false;
-    float hitMat = 0.0;
-    vec3 qHit = vec3(0.0);
-
-    for (int i = 0; i < 34; i++) {
-      if (t > tFar) break;
-      vec3 q = (invBasis * (rd * t - relPos)) / R;
-      vec2 res = mapAbyssOrigin(q, m1, m2, m3);
-      if (res.x < 0.0022) {
-        hit = true;
-        hitMat = res.y;
-        qHit = q;
-        break;
-      }
-      t += max(res.x, 0.008) * R;
-    }
-
-    if (hit) {
-      vec3 col = vec3(0.0);
-      if (hitMat < 1.5) {
-        // Absolute pitch-black central void sphere with hair-thin photon-horizon grazing edge
-        vec3 N = normalize(basis * normalize(qHit));
-        float ndv = clamp(dot(N, -rd), 0.0, 1.0);
-        float edgePhoton = pow(1.0 - ndv, 9.0) * (0.30 + 0.38 * accent);
-        col = vec3(0.34, 0.72, 0.88) * edgePhoton;
+    if (t <= end && hit.x < 0.004) {
+      const vec2 e = vec2(0.0025, -0.0025);
+      vec3 n = axes * normalize(e.xyy * mapBeacon(q + e.xyy).x + e.yyx * mapBeacon(q + e.yyx).x + e.yxy * mapBeacon(q + e.yxy).x + e.xxx * mapBeacon(q + e.xxx).x);
+      vec3 p = rd * t;
+      vec3 w = toLocal(uCamPos + uAt.xyz);
+      vec3 matte, glint;
+      bool ice = hit.y > 1.5 && hit.y < 2.5;
+      lightning(p, n, -rd, ice ? 24.0 : 60.0, matte, glint);
+      vec3 light = daylight(w, n) * 1.3 + matte * 0.8 + lampOn(p, n);
+      // Its own strobe on its own side.
+      vec3 toLamp = lampAt - p;
+      float dl = length(toLamp) / R;
+      light += amber * uAccent * 0.10 * (0.25 + 0.75 * max(dot(n, normalize(toLamp)), 0.0)) / (0.02 + dl * dl * 3.0);
+      if (hit.y > 2.5) col = amber * (0.10 + 3.2 * uAccent);
+      else if (ice) {
+        float grain = noise3(q * 60.0);
+        col = vec3(0.62, 0.66, 0.70) * (0.72 + 0.5 * grain) * light + glint * 0.10;
       } else {
-        // Heavy, pitch-black matte basalt / anodized-obsidian monoliths catching ONLY sharp thin inner specular glints
-        vec3 nLocal = calcAbyssNormal(qHit, m1, m2, m3);
-        vec3 N = normalize(basis * nLocal);
-        vec3 V = -rd;
-        float ndv = clamp(dot(N, V), 0.0, 1.0);
-        float fres = 0.035 + 0.965 * pow(1.0 - ndv, 4.8);
-
-        float rDist = max(length(qHit), 0.25);
-        vec3 toCenterLocal = -qHit / rDist;
-        float innerFace = clamp(dot(nLocal, toCenterLocal), 0.0, 1.0);
-        vec3 toCenterW = normalize(basis * toCenterLocal);
-        vec3 Hc = normalize(toCenterW + V);
-        // Tight razor-crisp silver-cyan specular glint along chamfered inner monolith edges
-        float innerSpec = pow(max(dot(N, Hc), 0.0), 86.0);
-
-        vec3 glintCol = mix(vec3(0.28, 0.40, 0.70), vec3(0.56, 0.82, 0.94), innerFace);
-        float attenC = (0.48 + 0.58 * accent) / (0.34 + rDist * rDist * 1.75);
-
-        vec3 outerAmb = mix(vec3(0.005, 0.008, 0.018), vec3(0.011, 0.018, 0.034), N.y * 0.5 + 0.5);
-        vec3 obsidianAlb = vec3(0.004, 0.005, 0.009);
-
-        col = obsidianAlb * outerAmb * 1.1;
-        col += (obsidianAlb * 1.8 * innerFace + vec3(0.062 * innerFace + 0.62 * innerSpec)) * glintCol * attenC;
-        col += vec3(0.14, 0.28, 0.44) * fres * (0.065 + 0.11 * accent);
+        float wear = noise3(q * 34.0);
+        float seam = smoothstep(0.010, 0.003, abs(fract(q.y * 4.2) - 0.5));
+        vec3 metal = mix(vec3(0.115, 0.112, 0.108), vec3(0.052, 0.050, 0.050), clamp(seam + 0.8 * wear - 0.2, 0.0, 1.0));
+        col = metal * light + glint * 0.16;
       }
-      hitDist = t;
-      hitA = clamp(alpha, 0.0, 1.0);
-      hitCol = col * hitA;
+      cover = here;
     }
   }
-
-  // Front-to-back composite: monolith rings/void OVER warped sky; photon arc in front of rear rings, behind front rings!
-  vec3 outRgb = hitCol + lensBgCol * (1.0 - hitA);
-  float outA = clamp(hitA + lensBgA * (1.0 - hitA), 0.0, 1.0);
-  float arcOcc = (hitDist < proj) ? (1.0 - hitA) : 1.0;
-  outRgb += lensArcCol * arcOcc;
-
-  if (outA <= 0.001 && dot(outRgb, outRgb) <= 1e-6) discard;
-  fragColor = vec4(max(outRgb, vec3(0.0)), outA);
+  vec4 body = stand(col, cover, rd, dist);
+  fragColor = vec4(body.rgb + spark * here * far.w * (1.0 - cover * 0.7), body.a);
 }
 `;
 
-const FRAG_SOURCES: string[] = [
-  FRAG_UAP_ORB,
-  FRAG_BEACON_LIJUN,
-  FRAG_LEVIATHAN,
-  FRAG_CIGAR,
-  FRAG_TRIANGLE,
-  FRAG_EMPTY_POD,
-  FRAG_ABYSS_ORIGIN,
-];
-
-interface PreparedEntity {
-  kindIdx: number;
-  rx: number;
-  ry: number;
-  rz: number;
-  distKm: number;
-  radiusKm: number;
-  boundMul: number;
-  fwd: Vec3;
-  up: Vec3;
-  alpha: number;
-  phase: number;
-  accent: number;
-  sx: number;
-  sy: number;
-  sw: number;
-  sh: number;
+// ---- a hull with nothing on it, where the storm turns ---------------------------------------------------
+const CIGAR = `${HEAD}
+float hull(vec3 q) {
+  // Longer than any ship, thinnest at its ends.
+  float x = abs(q.z);
+  float r = 0.118 * sqrt(max(0.0, 1.0 - pow(x / 0.90, 3.4)));
+  return (length(q.xy) - r) * 0.72 + max(0.0, x - 0.90);
 }
+void main() {
+  vec3 rd = rayDir();
+  float R = uAt.w;
+  float along = dot(uAt.xyz, rd);
+  vec3 off = uAt.xyz - rd * along;
+  float h2 = R * R * 1.04 - dot(off, off);
+  if (h2 <= 0.0 || along + sqrt(h2) <= 0.0) discard;
+  mat3 axes = ownAxes();
+  float t = max(0.0, along - sqrt(h2)), end = along + sqrt(h2);
+  vec3 q = vec3(0.0);
+  float d = 1.0, closest = 1e9;
+  for (int i = 0; i < 64; i++) {
+    q = (rd * t - uAt.xyz) * axes / R;
+    d = hull(q);
+    closest = min(closest, d * R / max(t * uPixel, 1e-6));
+    if (d < 0.0006 || t > end) break;
+    t += max(d, 0.002) * R;
+  }
+  float cover = d < 0.002 ? 1.0 : smoothstep(1.0, 0.0, closest);
+  if (cover <= 0.0) discard;
+  const vec2 e = vec2(0.002, -0.002);
+  vec3 n = axes * normalize(e.xyy * hull(q + e.xyy) + e.yyx * hull(q + e.yyx) + e.yxy * hull(q + e.yxy) + e.xxx * hull(q + e.xxx));
+  vec3 p = rd * min(t, end);
+  // Black, and smooth as water: what little it shows is the storm around it. The lamp finds nothing.
+  float facing = clamp(dot(n, -rd), 0.0, 1.0);
+  float fresnel = 0.030 + 0.97 * pow(1.0 - facing, 5.0);
+  vec3 col = mirrored(uCamPos + p, reflect(rd, n)) * fresnel * 0.85 + ambient(toLocal(uCamPos + p), n) * 0.006;
+  fragColor = stand(col, cover * uAhead.w, rd, length(p));
+}
+`;
+
+// ---- three lights that keep their distance ------------------------------------------------------------
+const TRIANGLE = `${HEAD}
+const vec2 A = vec2(0.0, 0.86), B = vec2(-0.745, -0.43), C = vec2(0.745, -0.43);
+float edges(vec2 p) {
+  // Signed distance to a triangle with its corners cut a little round.
+  float d = -1e9;
+  d = max(d, dot(p - A, normalize(vec2(0.866, 0.5))));
+  d = max(d, dot(p - A, normalize(vec2(-0.866, 0.5))));
+  d = max(d, dot(p - B, vec2(0.0, -1.0)));
+  return max(d, length(p) - 0.80);
+}
+void main() {
+  vec3 rd = rayDir();
+  float R = uAt.w;
+  float along = dot(uAt.xyz, rd);
+  if (along <= 0.0) discard;
+  mat3 axes = ownAxes();
+  vec3 o = -uAt.xyz * axes / R, d = rd * axes;
+  float dist = length(uAt.xyz);
+  float px = dist * uPixel / R;
+  float cover = 0.0;
+  float th = 1e9;
+  vec3 n = vec3(0.0);
+  // A slab: the face towards us, and the edge.
+  const float H = 0.055;
+  float face = d.y > 0.0 ? -H : H;
+  if (abs(d.y) > 1e-4) {
+    float t = (face - o.y) / d.y;
+    if (t > 0.0) {
+      vec2 p = o.xz + d.xz * t;
+      float s = edges(p);
+      cover = smoothstep(px, -px, s);
+      th = t;
+      n = vec3(0.0, sign(face), 0.0);
+    }
+  }
+  for (int i = 0; i < 14; i++) {
+    // The rim, by looking for the ray inside the slab.
+    float t = mix((-H - o.y) / d.y, (H - o.y) / d.y, (float(i) + 0.5) / 14.0);
+    vec2 p = o.xz + d.xz * t;
+    float s = edges(p);
+    if (t > 0.0 && s < 0.0) { cover = 1.0; if (t < th) { th = t; n = normalize(vec3(p.x, 0.0, p.y)); } }
+  }
+  vec3 w = toLocal(uCamPos + uAt.xyz);
+  vec3 nw = axes * n;
+  vec3 matte, glint;
+  lightning(uAt.xyz, nw, -rd, 40.0, matte, glint);
+  vec3 col = 0.010 * (ambient(w, nw) + matte) + glint * 0.004;
+
+  // The lights: dim, warm, set into the underside.
+  vec3 lights = vec3(0.0);
+  vec3 lens = vec3(0.0);
+  for (int k = 0; k < 3; k++) {
+    vec2 c = (k == 0 ? A : k == 1 ? B : C) * 0.74;
+    vec3 at = uAt.xyz + axes * vec3(c.x, -H, c.y) * R;
+    float a = dot(at, rd);
+    float miss = length(at - rd * a) / a;
+    float size = max(0.060 * R / dist, uPixel * 0.9);
+    float below = smoothstep(-0.02, 0.10, d.y);
+    lens += (exp(-miss * miss / (size * size)) * 1.5 + exp(-miss / (size * 3.2)) * 0.16) * (0.25 + 0.75 * below);
+  }
+  lights = vec3(1.0, 0.80, 0.56) * lens * (0.55 + 1.6 * uAccent);
+  vec4 body = stand(col, cover * uAhead.w, rd, dist);
+  vec4 a = airTo(rd, dist);
+  fragColor = vec4(body.rgb + lights * uAhead.w * a.w, body.a);
+}
+`;
+
+// ---- the empty pod ------------------------------------------------------------------------------------
+// The same craft as one's own (the same form, from cockpitPass.ts), seen from outside, with its seat.
+const POD = `${HEAD}
+const float uThrottle = 0.30;
+${CABIN_FORM_GLSL}
+uniform float uOwn;            // whose lights: 0 amber, 1 the green of one's own
+
+vec2 inside(vec3 p) {
+  vec2 res = mapInterior(p);
+  float pan = sdRoundBox(p - vec3(0.0, -0.705, 0.10), vec3(0.200, 0.018, 0.200), 0.024);
+  float post = sdCylinderY(p - vec3(0.0, -0.785, 0.12), 0.050, 0.075);
+  // Its back leans a little.
+  vec3 b = p - vec3(0.0, -0.385, 0.335);
+  b = vec3(b.x, b.y * 0.978 + b.z * 0.208, b.z * 0.978 - b.y * 0.208);
+  float back = sdRoundBox(vec3(b.x * (1.0 + 0.30 * smoothstep(-0.10, 0.30, b.y)), b.yz), vec3(0.182, 0.275, 0.016), 0.022) * 0.85;
+  back = max(back, -(length(b * vec3(1.0, 0.62, 1.0) - vec3(0.0, 0.02, -0.30)) - 0.292));
+  float head = sdRoundBox(b - vec3(0.0, 0.392, -0.008), vec3(0.082, 0.040, 0.014), 0.026);
+  head = min(head, sdBox(vec3(abs(b.x) - 0.040, b.y - 0.32, b.z), vec3(0.006, 0.05, 0.006)));
+  // The straps hang where they were let go.
+  float s = abs(p.x) - 0.085;
+  vec3 st = vec3(s - 0.030 * sin(p.y * 7.0), b.y - 0.03, b.z + 0.046 + 0.012 * sin(p.y * 9.0));
+  float strap = sdBox(st, vec3(0.019, 0.235, 0.0025)) * 0.8;
+  float seat = min(min(pan, post), min(min(back, head), strap));
+  if (seat < res.x) res = vec2(seat, 9.0);
+  return res;
+}
+
+void main() {
+  vec3 rd = rayDir();
+  float R = uAt.w;
+  float along = dot(uAt.xyz, rd);
+  if (along <= -R) discard;
+  float dist = length(uAt.xyz);
+  float here = uAhead.w;
+  mat3 axes = ownAxes();
+  vec3 lit = mix(vec3(1.0, 0.40, 0.085), vec3(0.10, 0.92, 0.40) * 0.8, uOwn);
+  float alive = 0.40 + 0.60 * uAccent;
+
+  vec3 spark = vec3(0.0);
+  float miss = length(uAt.xyz - rd * along) / max(along, 1e-5);
+  if (along > 0.0 && dist > 0.06 && miss < 0.02) {
+    float eye = max(uPixel * 1.1, 0.0009);
+    spark = lit * (exp(-miss * miss / (eye * eye)) * 0.9 + exp(-miss / 0.0030) * 0.08) * alive * smoothstep(0.06, 0.6, dist) * smoothstep(90.0, 20.0, dist);
+  }
+
+  vec3 off = uAt.xyz - rd * along;
+  float h2 = R * R - dot(off, off);
+  if (h2 <= 0.0) {
+    if (dot(spark, spark) < 1e-8) discard;
+    fragColor = vec4(spark * here * airTo(rd, dist).w, 0.0);
+    return;
+  }
+  // In its own frame, in metres from where its pilot's eye would be.
+  float M = SPHERE_R / R;
+  vec3 o = -uAt.xyz * axes * M, d = rd * axes;
+  o = vec3(o.xy, -o.z) + SPHERE_CENTER;
+  d = vec3(d.xy, -d.z);
+  float h = sqrt(h2);
+  float t0 = max(0.0, along - h) * M, t1 = (along + h) * M;
+  vec3 inv = 1.0 / (d + vec3(1e-6));
+  vec3 b0 = (vec3(-0.80, -1.02, -1.08) - o) * inv, b1 = (vec3(0.80, 0.08, 0.62) - o) * inv;
+  vec3 lo = min(b0, b1), hi = max(b0, b1);
+  float t = max(t0, max(lo.x, max(lo.y, lo.z))), end = min(t1, min(hi.x, min(hi.y, hi.z)));
+  float eps = max(0.0010, dist * M * uPixel * 0.35);
+
+  vec3 w = toLocal(uCamPos + uAt.xyz);
+  vec3 col = vec3(0.0);
+  float cover = 0.0, seen = 1e9;
+  vec2 hit = vec2(1.0, 0.0);
+  vec3 q = vec3(0.0);
+  if (t < end) {
+    for (int i = 0; i < 72; i++) {
+      q = o + d * t;
+      hit = inside(q);
+      if (hit.x < eps || t > end) break;
+      t += max(hit.x * 0.92, 0.0015);
+    }
+    if (t <= end && hit.x < eps * 2.0) {
+      seen = t;
+      const vec2 e = vec2(0.0018, -0.0018);
+      vec3 nl = normalize(e.xyy * inside(q + e.xyy).x + e.yyx * inside(q + e.yyx).x + e.yxy * inside(q + e.yxy).x + e.xxx * inside(q + e.xxx).x);
+      vec3 n = axes * vec3(nl.xy, -nl.z);
+      float corner = clamp(inside(q + nl * 0.06).x / 0.06, 0.0, 1.0) * 0.65 + 0.35;
+      vec3 matte, glint;
+      vec3 p = rd * (t / M);
+      lightning(p, n, -rd, 30.0, matte, glint);
+      vec3 light = (daylight(w, n) * 1.0 + matte * 0.7) * corner + lampOn(p, n) * 0.8;
+      // Two screens and the little planet light the seat.
+      for (int k = 0; k < 3; k++) {
+        vec3 at = k == 0 ? vec3(-0.330, -0.440, -0.868) : k == 1 ? vec3(0.330, -0.440, -0.868) : HOLO_POS;
+        vec3 to = at - q;
+        float dd = dot(to, to);
+        to /= sqrt(dd);
+        float facing = k == 2 ? 0.75 : clamp(dot(-to, vec3(k == 0 ? 0.28 : -0.28, 0.44, 0.853)) * 1.3, 0.0, 1.0);
+        light += lit * alive * (k == 2 ? 0.110 : 0.200) * facing * (0.16 + 0.84 * max(dot(nl, to), 0.0)) * corner / (0.055 + dd);
+      }
+      if (hit.y > 6.5 && hit.y < 8.5) {
+        // The same instruments, turned low.
+        vec3 qw = toWingLocal(q, sign(q.x));
+        vec2 uv = vec2(qw.x / 0.130, -(qw.z - 0.004) / 0.054);
+        float edge = max(abs(uv.x), abs(uv.y));
+        float row = floor((uv.y + 1.0) * 4.5);
+        float len = fract(sin(row * 12.9898 + sign(q.x) * 3.1) * 43758.5);
+        float line = step(abs(fract((uv.y + 1.0) * 4.5) - 0.5), 0.16) * step(uv.x + 0.86, 0.25 + 1.4 * len) * step(-0.86, uv.x);
+        float trace = exp(-abs(uv.y - 0.10 - 0.22 * sin(uv.x * 6.0 + uOver.w * 0.6)) * 26.0);
+        col = lit * alive * (0.090 + 0.85 * line * step(edge, 0.88) + 0.9 * trace * step(edge, 0.88) + 0.5 * step(0.90, edge) * step(edge, 0.97));
+      } else {
+        vec3 skin = hit.y > 8.5 ? vec3(0.085, 0.078, 0.072) : vec3(0.050, 0.052, 0.056);
+        col = skin * (0.80 + 0.4 * noise3(q * 23.0)) * light + glint * 0.05;
+      }
+      cover = 1.0;
+    }
+  }
+  // The planet over its console.
+  vec3 oh = o - HOLO_POS;
+  float hb = dot(oh, d), hh = hb * hb - dot(oh, oh) + 0.0072;
+  if (hh > 0.0 && -hb < seen) {
+    float g = sqrt(hh);
+    float rim = pow(1.0 - g / 0.0849, 2.0);
+    vec3 a = (oh + d * (-hb - g)) / 0.0849;
+    float grid = smoothstep(0.90, 1.0, abs(cos(a.y * 9.4))) * 0.5 + smoothstep(0.93, 1.0, abs(cos(atan(a.x, a.z) * 4.0))) * 0.5;
+    col += lit * alive * (0.06 + 0.55 * rim + 0.30 * grid);
+    cover = max(cover, 0.22);
+  }
+
+  // Its glass: thin, and only seen where it gives something back, or where ice has caught on it.
+  vec3 p0 = rd * (t0 / M);
+  vec3 ng = normalize(p0 - uAt.xyz);
+  float facing = clamp(dot(ng, -rd), 0.0, 1.0);
+  float fresnel = 0.035 + 0.965 * pow(1.0 - facing, 5.0);
+  vec3 matte, glint;
+  lightning(p0, ng, -rd, 420.0, matte, glint);
+  vec3 lg = ng * axes;
+  float ice = smoothstep(0.50, 0.70, noise3(lg * 19.0) * 0.6 + noise3(lg * 57.0) * 0.4 + 0.10 * smoothstep(0.1, -0.9, lg.y) - 0.06 * lg.z);
+  vec3 glass = (daylight(w, reflect(rd, ng)) * 1.1 + matte * 0.10) * fresnel + glint * 0.8;
+  glass += daylight(w, ng) * vec3(0.56, 0.62, 0.68) * ice * 0.30 + lit * alive * 0.010 * ice;
+  // The far side of the glass gives back the console.
+  vec3 far = normalize(rd * (t1 / M) - uAt.xyz) * axes;
+  glass += lit * alive * 0.007 * (pow(1.0 - clamp(dot(axes * far, rd), 0.0, 1.0), 2.0) + 0.15) * smoothstep(0.2, 0.9, far.z) * (1.0 - cover);
+  float veil = clamp(fresnel * 0.55 + ice * 0.26, 0.0, 0.7);
+  col = col * (1.0 - veil) + glass;
+  cover = max(cover, veil);
+  cover *= smoothstep(0.0, 0.05, facing);
+  vec4 body = stand(col / max(cover, 0.02), cover * here, rd, dist);
+  fragColor = vec4(body.rgb + spark * here * (1.0 - cover), body.a);
+}
+`;
+
+// ---- the source ---------------------------------------------------------------------------------------
+// A ball of another sky. A ray that goes in comes out at the other end, there; one that only passes by
+// is bent, and so what stands behind the ball is seen drawn round it. The nearer one is, the less is
+// turned aside, till at its edge there is no edge, only the other place.
+const SOURCE = `${HEAD}
+uniform highp samplerCube uThere;
+uniform sampler2D uBack;       // what is behind it, on this side
+uniform mat3 uTurn;            // from directions here to directions there
+uniform float uLantern;        // someone's lamp there, and where it is
+uniform vec3 uLanternAt;
+
+void main() {
+  vec3 rd = rayDir();
+  float R = uAt.w;
+  float along = dot(uAt.xyz, rd);
+  if (along <= 0.0) discard;
+  float dist = length(uAt.xyz);
+  vec3 off = rd * along - uAt.xyz;       // from its centre to the ray, square to the ray
+  float b = length(off) / R;
+  if (b > 4.6) discard;
+  float here = uAhead.w;
+  float px = along * uPixel / R;
+  vec3 side = off / max(length(off), 1e-6);
+  float strength = 1.0 - exp(-(dist / R - 1.0) * 1.15);
+
+  float cover = smoothstep(1.0 + px, 1.0 - px, b);
+  vec3 col = vec3(0.0);
+  if (cover > 0.0) {
+    float x = clamp(b, 0.0, 0.9997);
+    float turn = strength * (1.18 * x + 0.60 * x * x * x / sqrt(1.0 - x * x));
+    vec3 d = uTurn * (rd * cos(turn) - side * sin(turn));
+    // Near the rim the whole sky is pressed into a line: its mean is what is seen of it.
+    float squeeze = (1.18 + 1.8 * x * x / pow(1.0 - x * x, 1.5)) * strength * px + uPixel;
+    col = textureLod(uThere, d, clamp(log2(squeeze / (1.5708 / 1024.0)), 0.0, 9.0)).rgb;
+    float q = dot(d - uLanternAt, d - uLanternAt);
+    float eye = max(0.0017, squeeze * 0.75);
+    col += vec3(1.0, 0.44, 0.10) * uLantern * (exp(-q / (eye * eye)) * 1.6 * min(1.0, 0.0034 / eye) + exp(-sqrt(q) / 0.010) * 0.05);
+  }
+
+  // Past it, light falls towards it: what is seen at a place comes from further in, or from across.
+  vec3 bent = vec3(0.0);
+  float reach = smoothstep(4.6, 2.2, b) * strength;
+  if (cover < 1.0) {
+    float in_ = 1.02 / (b * b);
+    vec3 d = normalize(uAt.xyz + side * R * (b - in_));
+    vec2 at = vec2(dot(d, uCamRight) / uAspect, dot(d, uCamUp)) / max(dot(d, uCamForward), 0.05) / uTanHalfFov * 0.5 + 0.5;
+    bent = textureLod(uBack, clamp(at, 0.002, 0.998), 0.0).rgb;
+  }
+  float a = max(cover, reach) * here;
+  fragColor = vec4(mix(bent, col, cover) * a, a);
+}
+`;
+
+// ---- a lamp a long way ahead, that blinks twice ---------------------------------------------------------
+const LANTERN = `${HEAD}
+void main() {
+  vec3 rd = rayDir();
+  float dist = length(uAt.xyz);
+  vec3 to = uAt.xyz / dist;
+  float miss = length(rd - to);
+  if (dot(rd, to) <= 0.0 || miss > 0.03) discard;
+  float eye = max(uPixel * 1.05, 0.0008);
+  vec3 col = vec3(1.0, 0.44, 0.10) * (exp(-miss * miss / (eye * eye)) * 2.2 + exp(-miss / 0.0030) * 0.10) * (0.03 + uAccent);
+  fragColor = vec4(col * uAhead.w * texture(uClouds, vUv).a, 0.0);
+}
+`;
+
+const SOURCES: Record<string, string> = {
+  uap_orb: ORB,
+  beacon_lijun: RELAY,
+  cigar: CIGAR,
+  triangle: TRIANGLE,
+  empty_pod: POD,
+  abyss_origin: SOURCE,
+  lantern: LANTERN,
+};
+
+/** Seen from the upper mouth: against the giant's night, a little inside its edge. */
+const LANTERN_THERE: Vec3 = normalize3([-0.155, -0.9405, -0.3022]);
 
 // Exact analytical tangent-cone projection of a 3D bounding sphere (in camera space) to 2D pixel scissor rect.
 // Returns null if completely behind the camera or outside the viewport!
@@ -1458,168 +768,100 @@ function computeSphereScissor(
 }
 
 export class EntityPass {
-  private programs: WebGLProgram[] = [];
-  private uniforms: UniformCache[] = [];
+  private programs = new Map<string, { prog: WebGLProgram; u: UniformCache }>();
   private vao: WebGLVertexArrayObject;
-  private readonly flashRelPosRad = new Float32Array(MAX_VOLUMETRIC_FLASHES * 4);
+  private readonly flashes = new Float32Array(MAX_VOLUMETRIC_FLASHES * 4);
 
   constructor(private gl: WebGL2RenderingContext) {
-    for (let i = 0; i < KIND_ORDER.length; i++) {
-      const prog = createProgram(gl, FULLSCREEN_VERT, FRAG_SOURCES[i], `entityPass:${KIND_ORDER[i]}`);
-      this.programs.push(prog);
-      this.uniforms.push(new UniformCache(gl, prog));
+    for (const kind of KINDS) {
+      const prog = createProgram(gl, FULLSCREEN_VERT, SOURCES[kind], `entity:${kind}`);
+      this.programs.set(kind, { prog, u: new UniformCache(gl, prog) });
     }
-    const vao = gl.createVertexArray();
-    if (!vao) throw new Error('Failed to create EntityPass VAO');
-    this.vao = vao;
+    this.vao = gl.createVertexArray()!;
   }
 
-  render(params: EntityRenderParams): void {
-    const count = Math.min(MAX_ENTITIES, params.entities.length);
-    if (count === 0) return; // Zero-cost instant skip when no world entities are active!
-
+  render(p: EntityRenderParams): void {
     const gl = this.gl;
-    const fbW = gl.drawingBufferWidth;
-    const fbH = gl.drawingBufferHeight;
-    if (fbW <= 0 || fbH <= 0) return;
+    const w = gl.drawingBufferWidth;
+    const h = gl.drawingBufferHeight;
+    const cam = p.camPos;
+    const alt = getSphericalAltKm(cam);
 
-    const camPos = params.camPos;
-    const camAltKm = getSphericalAltKm(camPos);
-
-    // 1. CPU float64 camera-relative transform + exact screen-space scissor culling
-    const visible: PreparedEntity[] = [];
-    for (let i = 0; i < count; i++) {
-      const e = params.entities[i];
-      if (e.alpha <= 0.004 || e.radiusKm <= 0) continue;
-
-      const kindIdx = KIND_TO_IDX[e.kind] ?? 0;
-      const rx = e.pos[0] - camPos[0];
-      const ry = e.pos[1] - camPos[1];
-      const rz = e.pos[2] - camPos[2];
-      const distKm = Math.hypot(rx, ry, rz);
-
-      const boundMul = KIND_BOUND_MUL[kindIdx] ?? 1.1;
-      const boundR = e.radiusKm * boundMul;
-      const needsPinprick = (kindIdx === 1 || kindIdx === 5) && distKm > 0.18;
-      const rect = computeSphereScissor(
-        [rx, ry, rz],
-        boundR,
-        params.right,
-        params.up,
-        params.forward,
-        params.tanHalfFov,
-        params.aspect,
-        fbW,
-        fbH,
-        needsPinprick ? 52 : 0
-      );
-      if (!rect) continue; // Completely behind camera or offscreen -> skip draw call!
-
-      visible.push({
-        kindIdx,
-        rx,
-        ry,
-        rz,
-        distKm,
-        radiusKm: e.radiusKm,
-        boundMul,
-        fwd: e.forward,
-        up: e.up,
-        alpha: clamp(e.alpha, 0.0, 1.0),
-        phase: e.phase,
-        accent: clamp(e.accent, 0.0, 1.0),
-        sx: rect.sx,
-        sy: rect.sy,
-        sw: rect.sw,
-        sh: rect.sh,
-      });
+    const seen: { e: WorldEntityRenderItem; rel: Vec3; dist: number; box: { sx: number; sy: number; sw: number; sh: number } }[] = [];
+    for (const e of p.entities) {
+      if (e.alpha <= 0.004 || !this.programs.has(e.kind)) continue;
+      const rel: Vec3 = [e.pos[0] - cam[0], e.pos[1] - cam[1], e.pos[2] - cam[2]];
+      const dist = Math.hypot(...rel);
+      if (e.kind === 'abyss_origin' && !p.gate.ready) continue;
+      const spark = e.kind !== 'uap_orb' && e.kind !== 'cigar' && e.kind !== 'abyss_origin';
+      const box = computeSphereScissor(rel, e.radiusKm * REACH[e.kind], p.right, p.up, p.forward, p.tanHalfFov, p.aspect, w, h, spark ? Math.round(h * 0.045) : 0);
+      if (box) seen.push({ e, rel, dist, box });
     }
+    if (seen.length === 0) return;
+    seen.sort((a, b) => b.dist - a.dist);
 
-    if (visible.length === 0) return;
-
-    // 2. Sort back-to-front by distKm (furthest first, nearest last) for exact premultiplied depth layering!
-    visible.sort((a, b) => b.distKm - a.distKm);
-
-    // 3. Exact float64 CPU camera-relative transform for active volumetric lightning flashes
-    const lPos = params.lightning.posRadiusData;
+    const from = p.lightning.posRadiusData;
     for (let k = 0; k < MAX_VOLUMETRIC_FLASHES; k++) {
       const o = k * 4;
-      const rad = lPos[o + 3];
-      if (rad > 0.001) {
-        this.flashRelPosRad[o + 0] = lPos[o + 0] - camPos[0];
-        this.flashRelPosRad[o + 1] = lPos[o + 1] - camPos[1];
-        this.flashRelPosRad[o + 2] = lPos[o + 2] - camPos[2];
-        this.flashRelPosRad[o + 3] = rad;
-      } else {
-        this.flashRelPosRad[o + 0] = 0;
-        this.flashRelPosRad[o + 1] = 0;
-        this.flashRelPosRad[o + 2] = 0;
-        this.flashRelPosRad[o + 3] = 0;
-      }
+      this.flashes.set([from[o] - cam[0], from[o + 1] - cam[1], from[o + 2] - cam[2], Math.max(from[o + 3], 1)], o);
     }
 
-    // 4. Bind shared textures & render state once, then draw each visible entity in its tight scissor box!
     gl.bindVertexArray(this.vao);
-
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, params.cloudDepthTex);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, params.cloudTex);
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, params.skyTex);
-
+    const bind = (unit: number, target: number, tex: WebGLTexture) => {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(target, tex);
+    };
+    bind(0, gl.TEXTURE_3D, p.fieldTex);
+    bind(1, gl.TEXTURE_3D, p.lightTex);
+    bind(2, gl.TEXTURE_3D, p.shapeTex);
+    bind(3, gl.TEXTURE_2D, p.cloudTex);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.SCISSOR_TEST);
-
-    const blackoutVal = clamp(params.blackoutIntensity, 0.0, 1.0);
-    let lastKindIdx = -1;
-
-    for (let i = 0; i < visible.length; i++) {
-      const item = visible[i];
-      const prog = this.programs[item.kindIdx];
-      const u = this.uniforms[item.kindIdx];
-
-      if (item.kindIdx !== lastKindIdx) {
-        gl.useProgram(prog);
-        gl.uniform1i(u.loc('uCloudDepthTex'), 0);
-        gl.uniform1i(u.loc('uCloudTex'), 1);
-        gl.uniform1i(u.loc('uSkyTex'), 2);
-        gl.uniform3fv(u.loc('uCamRight'), params.right);
-        gl.uniform3fv(u.loc('uCamUp'), params.up);
-        gl.uniform3fv(u.loc('uCamForward'), params.forward);
-        gl.uniform1f(u.loc('uTanHalfFov'), params.tanHalfFov);
-        gl.uniform1f(u.loc('uAspect'), params.aspect);
-        gl.uniform1f(u.loc('uTime'), params.time);
-        gl.uniform1f(u.loc('uCamAltKm'), camAltKm);
-        gl.uniform1f(u.loc('uBlackoutIntensity'), blackoutVal);
-        gl.uniform4fv(u.loc('uFlashRelPosRad'), this.flashRelPosRad);
-        gl.uniform4fv(u.loc('uFlashColPow'), params.lightning.colorPowerData);
-        lastKindIdx = item.kindIdx;
+    for (const { e, rel, box } of seen) {
+      const { prog, u } = this.programs.get(e.kind)!;
+      gl.useProgram(prog);
+      gl.uniform1i(u.loc('uField'), 0);
+      gl.uniform1i(u.loc('uLight'), 1);
+      gl.uniform1i(u.loc('uShapeTex'), 2);
+      gl.uniform1i(u.loc('uClouds'), 3);
+      gl.uniform3fv(u.loc('uCamPos'), cam);
+      gl.uniform3fv(u.loc('uCamRight'), p.right);
+      gl.uniform3fv(u.loc('uCamUp'), p.up);
+      gl.uniform3fv(u.loc('uCamForward'), p.forward);
+      gl.uniform1f(u.loc('uTanHalfFov'), p.tanHalfFov);
+      gl.uniform1f(u.loc('uAspect'), p.aspect);
+      gl.uniform1f(u.loc('uPixel'), (2 * p.tanHalfFov) / h);
+      gl.uniform1f(u.loc('uTime'), p.time);
+      gl.uniform1f(u.loc('uAlt'), alt);
+      gl.uniform1f(u.loc('uFogHere'), clamp(p.fogHere, 0, 1));
+      gl.uniform4fv(u.loc('uFlashPos'), this.flashes);
+      gl.uniform4fv(u.loc('uFlashCol'), p.lightning.colorPowerData);
+      gl.uniform4f(u.loc('uLamp'), p.lamp.dir[0], p.lamp.dir[1], p.lamp.dir[2], p.lamp.level);
+      gl.uniform4f(u.loc('uAt'), rel[0], rel[1], rel[2], e.radiusKm);
+      gl.uniform4f(u.loc('uAhead'), e.forward[0], e.forward[1], e.forward[2], clamp(e.alpha, 0, 1));
+      gl.uniform4f(u.loc('uOver'), e.up[0], e.up[1], e.up[2], e.phase);
+      gl.uniform1f(u.loc('uAccent'), clamp(e.accent, 0, 1));
+      if (e.kind === 'empty_pod') gl.uniform1f(u.loc('uOwn'), e.own ? 1 : 0);
+      if (e.kind === 'abyss_origin') {
+        bind(4, gl.TEXTURE_CUBE_MAP, p.gate.sky);
+        gl.uniform1i(u.loc('uThere'), 4);
+        bind(5, gl.TEXTURE_2D, p.backTex);
+        gl.uniform1i(u.loc('uBack'), 5);
+        gl.uniformMatrix3fv(u.loc('uTurn'), false, turnThrough(p.gate.mouth));
+        gl.uniform1f(u.loc('uLantern'), p.gate.mouth === 'below' ? clamp(e.accent, 0, 1) : 0);
+        gl.uniform3fv(u.loc('uLanternAt'), LANTERN_THERE);
       }
-
-      gl.uniform4f(u.loc('uEntRelPosRad'), item.rx, item.ry, item.rz, item.radiusKm);
-      gl.uniform4f(u.loc('uEntFwdAlpha'), item.fwd[0], item.fwd[1], item.fwd[2], item.alpha);
-      gl.uniform4f(u.loc('uEntUpPhase'), item.up[0], item.up[1], item.up[2], item.phase);
-      gl.uniform4f(u.loc('uEntAccentDist'), item.accent, item.distKm, item.boundMul, 0.0);
-
-      gl.scissor(item.sx, item.sy, item.sw, item.sh);
+      gl.scissor(box.sx, box.sy, box.sw, box.sh);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
-
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
   }
 
   dispose(): void {
-    const gl = this.gl;
-    for (const prog of this.programs) {
-      gl.deleteProgram(prog);
-    }
-    this.programs = [];
-    this.uniforms = [];
-    gl.deleteVertexArray(this.vao);
+    for (const { prog } of this.programs.values()) this.gl.deleteProgram(prog);
+    this.gl.deleteVertexArray(this.vao);
   }
 }

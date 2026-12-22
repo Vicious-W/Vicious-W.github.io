@@ -101,6 +101,24 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
     wavePath:
       'M 2 14 L 30 14 L 34 14 Q 60 14 70 14 T 92 14 T 114 14 L 182 14',
   },
+  own_pod: {
+    id: 'own_pod',
+    code: '05B',
+    title: '另一只球舱',
+    tag: '同一处静风隙',
+    body: '李君的球舱旁边多了一只。仪表亮着雷达绿，推杆停在我习惯停的位置，手记摊开在控制台一角。舱内同样空无一人。',
+    wavePath:
+      'M 2 14 L 44 14 L 48 11 L 52 14 L 58 14 L 62 11 L 66 14 L 90 14 L 94 11 L 98 14 L 104 14 L 108 11 L 112 14 L 136 14 L 140 11 L 144 14 L 182 14',
+  },
+  same_sky: {
+    id: 'same_sky',
+    code: '08',
+    title: '同一片星空',
+    tag: '230,600 公里',
+    body: '穿过去之后，前方悬着同一颗巨星：同样的光环，同样的倾角，同样的距离。手记里写过的字都在。信号仍从云层下面传来，每 4.2 秒一次。',
+    wavePath:
+      'M 2 14 L 14 14 L 18 5 L 22 23 L 26 14 L 38 14 L 41 9 L 45 19 L 49 14 L 58 14 L 62 11 L 66 17 L 70 14 L 114 14 L 118 5 L 122 23 L 126 14 L 138 14 L 141 9 L 145 19 L 149 14 L 158 14 L 162 11 L 166 17 L 170 14 L 182 14',
+  },
   abyss_origin: {
     id: 'abyss_origin',
     code: '07',

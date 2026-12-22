@@ -159,17 +159,71 @@ function bake3DTexture(gl: WebGL2RenderingContext, size: number, fragSrc: string
   return tex;
 }
 
+/**
+ * Values 0..1 spread so that none has a like one near it, with no pattern to be seen: each next point is put
+ * where the largest gap is (void and cluster). 64 x 64, repeating.
+ */
+function spreadValues(): Float32Array {
+  const N = 64;
+  const n = N * N;
+  const crowd = new Float32Array(n); // how much is around a place
+  const taken = new Uint8Array(n);
+  const rank = new Float32Array(n);
+  const kernel: number[][] = [];
+  for (let y = -8; y <= 8; y++) for (let x = -8; x <= 8; x++) kernel.push([x, y, Math.exp(-(x * x + y * y) / (2 * 1.9 * 1.9))]);
+  const put = (i: number, sign: number) => {
+    taken[i] = sign > 0 ? 1 : 0;
+    const x0 = i % N;
+    const y0 = (i / N) | 0;
+    for (const [x, y, w] of kernel) crowd[((y0 + y) & 63) * N + ((x0 + x) & 63)] += w * sign;
+  };
+  const extreme = (of: number) => {
+    let best = -1;
+    for (let i = 0; i < n; i++) if (taken[i] === of && (best < 0 || (of ? crowd[i] > crowd[best] : crowd[i] < crowd[best]))) best = i;
+    return best;
+  };
+  let seed = 7;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const first = Math.round(n * 0.1);
+  for (let k = 0; k < first; ) {
+    const i = Math.floor(rand() * n);
+    if (taken[i]) continue;
+    put(i, 1);
+    k++;
+  }
+  // Even them out: from the thickest crowd to the widest gap, until nothing would move.
+  for (let k = 0; k < 2000; k++) {
+    const from = extreme(1);
+    put(from, -1);
+    const to = extreme(0);
+    put(to, 1);
+    if (to === from) break;
+  }
+  const start = taken.slice();
+  const startCrowd = crowd.slice();
+  for (let k = first - 1; k >= 0; k--) {
+    const i = extreme(1);
+    put(i, -1);
+    rank[i] = k;
+  }
+  taken.set(start);
+  crowd.set(startCrowd);
+  for (let k = first; k < n; k++) {
+    const i = extreme(0);
+    put(i, 1);
+    rank[i] = k;
+  }
+  return rank.map((r) => (r + 0.5) / n);
+}
+
 function createBlueNoiseTexture(gl: WebGL2RenderingContext, size = 128): WebGLTexture {
-  // Interleaved gradient noise: neighbouring pixels never get similar values. Four offsets of it.
+  const values = spreadValues();
   const data = new Uint8Array(size * size * 4);
-  const offsets = [[0, 0], [71, 37], [23, 89], [109, 53]];
+  const offsets = [[0, 0], [23, 41], [47, 11], [13, 55]];
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       for (let c = 0; c < 4; c++) {
-        const px = x + offsets[c][0];
-        const py = y + offsets[c][1];
-        const v = (52.9829189 * ((0.06711056 * px + 0.00583715 * py) % 1)) % 1;
-        data[(y * size + x) * 4 + c] = Math.floor(v * 256);
+        data[(y * size + x) * 4 + c] = Math.floor(values[((y + offsets[c][1]) & 63) * 64 + ((x + offsets[c][0]) & 63)] * 256);
       }
     }
   }

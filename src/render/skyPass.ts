@@ -1,5 +1,5 @@
-// Everything beyond the clouds: stars, the rings, the outpost's planet, the giant seen from outside, and
-// the fluid that fills it below its clouds.
+// Everything beyond the clouds: stars, the rings, the outpost's planet, the giant seen from outside. (The
+// fluid that fills it below its clouds is abyssPass.ts.)
 //
 // The giant is a sphere of 70,000 km painted with a flow (world/planetPaint.ts) at three scales at once,
 // each folded into the one above it, so there is something new to see from 230,000 km down to a hundred.
@@ -22,6 +22,7 @@ out vec4 fragColor;
 
 uniform sampler2D uPaint;
 uniform sampler3D uShapeTex;
+uniform sampler2D uInner;      // the fluid below the clouds, when the craft is near or in it
 uniform vec3 uCamRelCenter;   // camera from the planet's centre, exact
 uniform float uCloudTop;      // (d - r)(d + r) for the painted sphere, exact
 uniform float uAlt;           // km
@@ -29,6 +30,7 @@ uniform vec3 uCamRight, uCamUp, uCamForward;
 uniform float uTanHalfFov, uAspect, uPixel;   // uPixel: the angle one pixel covers
 uniform float uTime;
 uniform float uFlash;         // lightning going on around the craft
+uniform float uStars;         // their light (more, where they will be seen made small)
 
 const float R = ${PLANET_RADIUS_KM.toFixed(1)};
 const float TOP_R = ${PLANET_CLOUD_TOP_R.toFixed(1)};
@@ -87,9 +89,9 @@ vec3 deepSky(vec3 rd) {
   float dust = smoothstep(0.42, 0.66, cloudy(rd * 0.83 + 0.71) * 0.6 + cloudy(rd * 2.7 + 0.13) * 0.4) * exp(-b * b * 60.0);
   col += vec3(0.026, 0.027, 0.032) * band * smoothstep(0.30, 0.74, grain) * (1.0 - 0.85 * dust);
   float many = 0.35 + 0.65 * band;
-  col += stars(rd, 46.0, 0.10, 1.25);
-  col += stars(rd, 91.0, 0.15 * many, 0.70);
-  col += stars(rd, 167.0, 0.20 * many, 0.42);
+  col += stars(rd, 46.0, 0.10, 1.25 * uStars);
+  col += stars(rd, 91.0, 0.15 * many, 0.70 * uStars);
+  col += stars(rd, 167.0, 0.20 * many, 0.42 * uStars);
 
   // The world the team has settled on, a small crescent far behind.
   vec3 home = normalize(vec3(0.30, 0.34, 0.89));
@@ -373,20 +375,17 @@ vec3 backdrop(float up) {
   return c * (1.0 + 1.5 * uFlash);
 }
 
-// Below the last clouds: hydrogen, first a dark hot fluid, then so hot that it glows, then metal.
-vec3 interior(vec3 rd, float up) {
-  float depth = max(-140.0 - uAlt, 0.0);
-  vec3 p = rd * vec3(1.3, 1.9, 1.3) + vec3(uTime * 0.011, uTime * 0.021, -uTime * 0.008);
-  float f1 = textureLod(uShapeTex, p * 0.23, 0.0).g;
-  float f2 = textureLod(uShapeTex, p * 0.61 + f1 * 0.22, 0.0).r;
-  float metal = smoothstep(9000.0, 32000.0, depth);
-  float core = smoothstep(36000.0, 56000.0, depth);
-  vec3 dark = vec3(0.004, 0.010, 0.017) + vec3(0.012, 0.028, 0.044) * f1 * f2 * 2.0;
-  vec3 dynamo = vec3(0.005, 0.007, 0.018) + vec3(0.040, 0.060, 0.140) * smoothstep(0.50, 0.80, f1 * 0.55 + f2 * 0.45);
-  vec3 c = mix(dark, dynamo, metal);
-  float below = pow(clamp(0.15 - up * 0.85, 0.0, 1.0), 2.4);
-  c += vec3(0.24, 0.045, 0.018) * below * core * (0.45 + 0.9 * f1);
-  return c;
+// The fluid below the clouds, from its own coarser picture (abyssPass.ts), smoothed.
+vec3 interior() {
+  vec2 size = vec2(textureSize(uInner, 0));
+  vec2 p = vUv * size - 0.5, f = fract(p);
+  p -= f;
+  vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+  vec2 w3 = f * f * f / 6.0, w2 = 1.0 - w0 - w1 - w3;
+  vec2 g0 = w0 + w1, g1 = w2 + w3;
+  vec2 h0 = (p - 0.5 + w1 / g0) / size, h1 = (p + 1.5 + w3 / g1) / size;
+  return (texture(uInner, h0).rgb * g0.x + texture(uInner, vec2(h1.x, h0.y)).rgb * g1.x) * g0.y
+       + (texture(uInner, vec2(h0.x, h1.y)).rgb * g0.x + texture(uInner, h1).rgb * g1.x) * g1.y;
 }
 
 void main() {
@@ -398,7 +397,7 @@ void main() {
 
   // Deep down there is no sky left.
   float clouds = smoothstep(-190.0, -135.0, uAlt);
-  vec3 inner = clouds < 1.0 ? interior(rd, up) : vec3(0.0);
+  vec3 inner = clouds < 1.0 ? interior() : vec3(0.0);
   if (clouds <= 0.0) { fragColor = vec4(inner, 1.0); return; }
 
   vec2 ball = sphere(oc, rd, uCloudTop);
@@ -464,6 +463,7 @@ export class SkyPass {
 
   render(p: {
     shapeTex3D: WebGLTexture;
+    innerTex: WebGLTexture | null;
     camRelCenter: Vec3;
     cCloudTop: number;
     camAltKm: number;
@@ -475,6 +475,7 @@ export class SkyPass {
     height: number;
     time: number;
     globalFlash: number;
+    stars?: number;
   }): void {
     const gl = this.gl;
     gl.useProgram(this.program);
@@ -484,6 +485,9 @@ export class SkyPass {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_3D, p.shapeTex3D);
     gl.uniform1i(this.u.loc('uShapeTex'), 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, p.innerTex);
+    gl.uniform1i(this.u.loc('uInner'), 2);
     gl.uniform3fv(this.u.loc('uCamRelCenter'), p.camRelCenter);
     gl.uniform1f(this.u.loc('uCloudTop'), p.cCloudTop);
     gl.uniform1f(this.u.loc('uAlt'), p.camAltKm);
@@ -495,6 +499,7 @@ export class SkyPass {
     gl.uniform1f(this.u.loc('uPixel'), (2 * p.tanHalfFov) / p.height);
     gl.uniform1f(this.u.loc('uTime'), p.time);
     gl.uniform1f(this.u.loc('uFlash'), Math.min(0.4, p.globalFlash * 0.05));
+    gl.uniform1f(this.u.loc('uStars'), p.stars ?? 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 

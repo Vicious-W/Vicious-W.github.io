@@ -31,83 +31,39 @@ const RAIL_SLIDE_REAR = 0.072;
 const RAIL_SLIDE_FRONT = -0.076;
 const GRIP_OFFSET_QR: Vec3 = [-0.020, 0.102, -0.016];
 
-const COCKPIT_FRAG = `#version 300 es
-precision highp float;
+/** A direction in the world, as the craft has it: +X right, +Y up, -Z ahead. */
+export function inCraft(tel: ShipTelemetry, d: Vec3): Vec3 {
+  return [dot3(d, tel.craftRight), dot3(d, tel.craftUp), -dot3(d, tel.craftForward)];
+}
 
-in vec2 vUv;
-out vec4 fragColor;
+/** The steady light that falls into the cabin at a height: the rings' and the sky's, the hollow's, the fire's. */
+function lightFromOutside(altKm: number, cloud: number, calm: boolean): { above: Vec3; below: Vec3 } {
+  const at: [number, Vec3, Vec3][] = [
+    // height, from above, from below
+    [90000, [0.016, 0.018, 0.024], [0.010, 0.011, 0.014]],
+    [2000, [0.018, 0.022, 0.032], [0.022, 0.024, 0.030]],
+    [80, [0.020, 0.027, 0.040], [0.010, 0.013, 0.018]],
+    [10, [0.014, 0.020, 0.026], [0.007, 0.013, 0.016]],
+    [-70, [0.010, 0.014, 0.020], [0.014, 0.018, 0.032]],
+    [-160, [0.0024, 0.0032, 0.0050], [0.0012, 0.0014, 0.0022]],
+    [-700, [0.0010, 0.0012, 0.0018], [0.0012, 0.0010, 0.0010]],
+    [-4500, [0.0040, 0.0010, 0.0008], [0.0480, 0.0070, 0.0030]],
+    [-12000, [0.0240, 0.0070, 0.0026], [0.1050, 0.0300, 0.0090]],
+    [-30000, [0.0100, 0.0100, 0.0160], [0.0300, 0.0290, 0.0460]],
+  ];
+  let i = 0;
+  while (i < at.length - 2 && altKm < at[i + 1][0]) i++;
+  const [h0, a0, b0] = at[i];
+  const [h1, a1, b1] = at[i + 1];
+  const s = (h: number) => Math.sign(h) * Math.log1p(Math.abs(h) / 60);
+  const f = clamp((s(altKm) - s(h0)) / (s(h1) - s(h0)), 0, 1);
+  const k = calm ? 0.16 : 1 + 0.45 * clamp(cloud, 0, 1);
+  const mix = (a: Vec3, b: Vec3): Vec3 => [lerp(a[0], b[0], f) * k, lerp(a[1], b[1], f) * k, lerp(a[2], b[2], f) * k];
+  return { above: mix(a0, a1), below: mix(b0, b1) };
+}
 
-uniform vec3 uCamLookRight;
-uniform vec3 uCamLookUp;
-uniform vec3 uCamLookForward;
-uniform float uTanHalfFov;
-uniform float uAspect;
-
-uniform float uTime;
-uniform float uThrottle;
-uniform vec3 uThrustInput;
-uniform float uBraking;
-uniform float uAutoNav;
-uniform float uSpeedKmS;
-uniform float uTurbulence;
-uniform float uLocalCloudDensity;
-uniform float uBeaconIntensity;
-uniform float uNearFlash;
-uniform float uTotalFlash;
-uniform vec3 uFlashColor;
-uniform float uGravityCorePower;
-
-uniform vec3 uProgradeLocal;   // Craft-local unit velocity direction (+X right, +Y up, -Z forward)
-uniform float uHasVelocity;    // 0..1 smooth mask for speedKmS > 0.002
-uniform vec3 uSignalLocal;     // Craft-local unit signal direction
-uniform float uSignalAzimuth;  // Craft-local signal azimuth (-PI..PI)
-uniform float uSignalElev;     // Craft-local signal elevation (-PI/2..PI/2)
-uniform float uSignalPulse;    // 0..1 rhythmic signal pulse
-uniform vec3 uPlanetUpLocal;   // Craft-local outward planetary radial up vector (blended in deep space)
-uniform float uLevelingHorizon; // 1.0 while F one-key planetary horizon leveling is active
-
-uniform float uShieldLoad;     // 0..1 nominal, 1.0..1.45 pressure warning, >=1.45 crush
-uniform float uWarningLevel;   // 0..1 pressure warning intensity
-uniform float uIntegrity;      // 1.0 intact -> 0.0 imploded
-uniform float uCalmPocket;     // 0..1 anomalous calm pocket
-uniform float uMapZoom;        // 0 = compact console radar, 1 = expanded centered inspection
-uniform float uAltKm;
-
-uniform float uInstrumentDistortion; // 0..1 UAP / Abyssal proximity analog avionics & sensor-bus failure
-uniform float uBlackoutIntensity;    // 0..1 direct lightning-strike dead-cabin blackout
-uniform float uBeaconScanProgress;   // 0..1 passive Li Jun relay / Pod-02 capture lock progress
-
-const vec3 SPHERE_CENTER = vec3(${GLASS_SPHERE_CENTER[0].toFixed(3)}, ${GLASS_SPHERE_CENTER[1].toFixed(3)}, ${GLASS_SPHERE_CENTER[2].toFixed(3)});
-const float SPHERE_R = ${GLASS_SPHERE_RADIUS.toFixed(3)};
-
-// Tight bounding box enclosing 100% of solid interior hardware (pedestal, elevated console, rail throttle, rear frame)
-const vec3 SOLID_BMIN = vec3(-0.80, -1.02, -1.08);
-const vec3 SOLID_BMAX = vec3( 0.80, -0.33,  0.58);
-
-const vec3 CORE_POS = vec3(0.0, -0.822, -0.56);
-const vec3 EMITTER_POS = vec3(0.0, -0.495, -0.895);
-const vec3 HOLO_POS = vec3(0.0, -0.355, -0.895);
-const vec3 RAIL_CENTER = vec3(${RAIL_CENTER_VEC[0].toFixed(3)}, ${RAIL_CENTER_VEC[1].toFixed(3)}, ${RAIL_CENTER_VEC[2].toFixed(3)});
-
-// Hard-sci-fi P31 aviation/radar phosphor green + restrained dark amber + tactical warning red (Linear HDR)
-const vec3 COL_RADAR = vec3(0.060, 0.560, 0.240);
-const vec3 COL_RADAR_DIM = vec3(0.018, 0.165, 0.072);
-const vec3 COL_AMBER_DIM = vec3(0.460, 0.155, 0.022);
-const vec3 COL_CRIMSON = vec3(1.180, 0.038, 0.022);
-const vec3 COL_CYAN_CALM = vec3(0.080, 0.480, 0.540);
-
-const float PI = 3.14159265;
-
-// Material IDs
-const float MAT_PEDESTAL = 1.0;
-const float MAT_CONSOLE = 2.0;
-const float MAT_CORE_CAVITY = 3.0;
-const float MAT_THROTTLE_METAL = 4.0;
-const float MAT_THROTTLE_GRIP = 5.0;
-const float MAT_COLLIMATOR = 6.0;
-const float MAT_SCREEN_L = 7.0;
-const float MAT_SCREEN_R = 8.0;
-
+/** Plain shapes, by signed distance. */
+export const SHAPES_GLSL = `
 float sdBox(vec3 p, vec3 b) {
   vec3 q = abs(p) - b;
   return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
@@ -132,58 +88,30 @@ float sdOctagonY(vec3 p, float r, float h) {
   float dy = abs(p.y) - h;
   return min(max(oct, dy), 0.0) + length(max(vec2(oct, dy), 0.0));
 }
+`;
 
-float hash11(float p) {
-  p = fract(p * 0.1031);
-  p *= p + 33.33;
-  p *= p + p;
-  return fract(p);
-}
+/** The craft's own form, in metres from the pilot's eye: +X right, +Y up, -Z ahead. Needs "uThrottle". */
+export const CABIN_FORM_GLSL = `
+const vec3 SPHERE_CENTER = vec3(${GLASS_SPHERE_CENTER[0].toFixed(3)}, ${GLASS_SPHERE_CENTER[1].toFixed(3)}, ${GLASS_SPHERE_CENTER[2].toFixed(3)});
+const float SPHERE_R = ${GLASS_SPHERE_RADIUS.toFixed(3)};
 
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
+// Tight bounding box enclosing 100% of solid interior hardware (pedestal, elevated console, rail throttle, rear frame)
+const vec3 SOLID_BMIN = vec3(-0.80, -1.02, -1.08);
+const vec3 SOLID_BMAX = vec3( 0.80, -0.33,  0.58);
 
-// Effective cabin avionics power: extinguishes cleanly on blackout and flickers back with uGravityCorePower
-float avionicsPower() {
-  return clamp(uGravityCorePower, 0.0, 1.0) *
-         (1.0 - smoothstep(0.02, 0.42, clamp(uBlackoutIntensity, 0.0, 1.0)));
-}
+const vec3 CORE_POS = vec3(0.0, -0.822, -0.56);
+const vec3 EMITTER_POS = vec3(0.0, -0.495, -0.895);
+const vec3 HOLO_POS = vec3(0.0, -0.355, -0.895);
+const vec3 RAIL_CENTER = vec3(${RAIL_CENTER_VEC[0].toFixed(3)}, ${RAIL_CENTER_VEC[1].toFixed(3)}, ${RAIL_CENTER_VEC[2].toFixed(3)});
 
-float safeAtan(float y, float x) {
-  return (abs(x) + abs(y) < 1e-6) ? 0.0 : atan(y, x);
-}
-
-float noise2(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  float a = hash21(i);
-  float b = hash21(i + vec2(1.0, 0.0));
-  float c = hash21(i + vec2(0.0, 1.0));
-  float d = hash21(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
-vec2 intersectBox(vec3 ro, vec3 invRd, vec3 bMin, vec3 bMax) {
-  vec3 t0 = (bMin - ro) * invRd;
-  vec3 t1 = (bMax - ro) * invRd;
-  vec3 tmin = min(t0, t1);
-  vec3 tmax = max(t0, t1);
-  float tNear = max(max(tmin.x, tmin.y), tmin.z);
-  float tFar = min(min(tmax.x, tmax.y), tmax.z);
-  return vec2(tNear, tFar);
-}
-
-float intersectGlassSphere(vec3 rd) {
-  vec3 oc = -SPHERE_CENTER;
-  float b = dot(oc, rd);
-  float c = dot(oc, oc) - SPHERE_R * SPHERE_R;
-  float disc = max(0.0, b * b - c);
-  return -b + sqrt(disc);
-}
+const float MAT_PEDESTAL = 1.0;
+const float MAT_CONSOLE = 2.0;
+const float MAT_CORE_CAVITY = 3.0;
+const float MAT_THROTTLE_METAL = 4.0;
+const float MAT_THROTTLE_GRIP = 5.0;
+const float MAT_COLLIMATOR = 6.0;
+const float MAT_SCREEN_L = 7.0;
+const float MAT_SCREEN_R = 8.0;
 
 // Transform craft-local point into left (side=-1) or right (side=+1) angled planar avionics wing frame.
 // Local frame: +X outward along screen, +Y normal out of screen toward pilot, -Z upward along screen.
@@ -363,6 +291,122 @@ vec2 mapInterior(vec3 p) {
   }
 
   return res;
+}
+`;
+
+const COCKPIT_FRAG = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform vec3 uCamLookRight;
+uniform vec3 uCamLookUp;
+uniform vec3 uCamLookForward;
+uniform float uTanHalfFov;
+uniform float uAspect;
+
+uniform float uTime;
+uniform float uThrottle;
+uniform vec3 uThrustInput;
+uniform float uBraking;
+uniform float uAutoNav;
+uniform float uSpeedKmS;
+uniform float uTurbulence;
+uniform float uLocalCloudDensity;
+uniform float uBeaconIntensity;
+uniform float uNearFlash;
+uniform float uTotalFlash;
+uniform vec3 uFlashColor;
+uniform float uGravityCorePower;
+
+uniform vec3 uProgradeLocal;   // Craft-local unit velocity direction (+X right, +Y up, -Z forward)
+uniform float uHasVelocity;    // 0..1 smooth mask for speedKmS > 0.002
+uniform vec3 uSignalLocal;     // Craft-local unit signal direction
+uniform float uSignalAzimuth;  // Craft-local signal azimuth (-PI..PI)
+uniform float uSignalElev;     // Craft-local signal elevation (-PI/2..PI/2)
+uniform float uSignalPulse;    // 0..1 rhythmic signal pulse
+uniform vec3 uPlanetUpLocal;   // Craft-local outward planetary radial up vector (blended in deep space)
+uniform float uLevelingHorizon; // 1.0 while F one-key planetary horizon leveling is active
+
+uniform float uShieldLoad;     // 0..1 nominal, 1.0..1.45 pressure warning, >=1.45 crush
+uniform float uWarningLevel;   // 0..1 pressure warning intensity
+uniform float uIntegrity;      // 1.0 intact -> 0.0 imploded
+uniform float uCalmPocket;     // 0..1 anomalous calm pocket
+uniform float uMapZoom;        // 0 = compact console radar, 1 = expanded centered inspection
+uniform float uAltKm;
+
+uniform float uInstrumentDistortion; // 0..1 UAP / Abyssal proximity analog avionics & sensor-bus failure
+uniform float uBlackoutIntensity;    // 0..1 direct lightning-strike dead-cabin blackout
+uniform vec3 uFlashDir;       // where the lightning is, in the craft's frame
+uniform vec4 uGuest;          // a light close outside: where, how strong
+uniform vec4 uCorona;         // the same, for St. Elmo's fire on the glass
+uniform vec3 uFromAbove, uFromBelow;  // what falls in from outside all the time
+uniform float uBeaconScanProgress;   // 0..1 passive Li Jun relay / Pod-02 capture lock progress
+
+// Hard-sci-fi P31 aviation/radar phosphor green + restrained dark amber + tactical warning red (Linear HDR)
+const vec3 COL_RADAR = vec3(0.060, 0.560, 0.240);
+const vec3 COL_RADAR_DIM = vec3(0.018, 0.165, 0.072);
+const vec3 COL_AMBER_DIM = vec3(0.460, 0.155, 0.022);
+const vec3 COL_CRIMSON = vec3(1.180, 0.038, 0.022);
+const vec3 COL_CYAN_CALM = vec3(0.080, 0.480, 0.540);
+
+const float PI = 3.14159265;
+
+// Material IDs
+
+${SHAPES_GLSL}
+${CABIN_FORM_GLSL}
+float hash11(float p) {
+  p = fract(p * 0.1031);
+  p *= p + 33.33;
+  p *= p + p;
+  return fract(p);
+}
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+// Effective cabin avionics power: extinguishes cleanly on blackout and flickers back with uGravityCorePower
+float avionicsPower() {
+  return clamp(uGravityCorePower, 0.0, 1.0) *
+         (1.0 - smoothstep(0.02, 0.42, clamp(uBlackoutIntensity, 0.0, 1.0)));
+}
+
+float safeAtan(float y, float x) {
+  return (abs(x) + abs(y) < 1e-6) ? 0.0 : atan(y, x);
+}
+
+float noise2(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+vec2 intersectBox(vec3 ro, vec3 invRd, vec3 bMin, vec3 bMax) {
+  vec3 t0 = (bMin - ro) * invRd;
+  vec3 t1 = (bMax - ro) * invRd;
+  vec3 tmin = min(t0, t1);
+  vec3 tmax = max(t0, t1);
+  float tNear = max(max(tmin.x, tmin.y), tmin.z);
+  float tFar = min(min(tmax.x, tmax.y), tmax.z);
+  return vec2(tNear, tFar);
+}
+
+float intersectGlassSphere(vec3 rd) {
+  vec3 oc = -SPHERE_CENTER;
+  float b = dot(oc, rd);
+  float c = dot(oc, oc) - SPHERE_R * SPHERE_R;
+  float disc = max(0.0, b * b - c);
+  return -b + sqrt(disc);
 }
 
 vec3 calcNormal(vec3 p) {
@@ -808,8 +852,7 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
 
   // 1. Subtle nocturnal sky/cloud ambient fill (keeps faceted silhouette readable without washing blacks)
   float hemi = 0.5 + 0.5 * n.y;
-  float cloudFill = 1.0 + clamp(uLocalCloudDensity, 0.0, 1.0) * 0.45;
-  vec3 ambSky = mix(vec3(0.004, 0.006, 0.009), vec3(0.018, 0.025, 0.038), hemi) * cloudFill;
+  vec3 ambSky = mix(uFromBelow, uFromAbove, hemi);
   vec3 col = albedo * ambSky * ao;
 
   // 2. Subtle localized Gravity Core thermal glow (strictly confined around floor louvers!)
@@ -836,11 +879,24 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
   // 4. External Lightning Flash crisp directional relief across chamfered matte titanium edges!
   float flashStrength = clamp(uNearFlash * 1.55 + uTotalFlash * 0.12, 0.0, 2.2);
   if (flashStrength > 0.005) {
-    vec3 lFlash = normalize(vec3(sin(uTime * 0.73) * 0.42, 0.58, -0.70));
+    vec3 lFlash = uFlashDir;
     float ndlF = max(dot(n, lFlash), 0.0) * 0.85 + 0.15 * hemi;
     vec3 hF = normalize(lFlash + v);
     float specF = pow(max(dot(n, hF), 0.0), specPow) * specScale * 1.6;
     col += (albedo * ndlF * 1.75 + f0 * specF) * uFlashColor * flashStrength * ao;
+  }
+
+  // Something close outside that shines.
+  if (uGuest.w > 0.002) {
+    vec3 hG = normalize(uGuest.xyz + v);
+    col += (albedo * max(dot(n, uGuest.xyz), 0.0) * 1.7 + f0 * pow(max(dot(n, hG), 0.0), specPow) * specScale * 1.3)
+         * vec3(1.0, 0.975, 0.93) * uGuest.w * ao;
+  }
+
+  if (uCorona.w > 0.002) {
+    vec3 hC = normalize(uCorona.xyz + v);
+    col += (albedo * max(dot(n, uCorona.xyz), 0.0) * 1.2 + f0 * pow(max(dot(n, hC), 0.0), specPow) * specScale * 1.6)
+         * vec3(0.46, 0.42, 1.10) * uCorona.w * ao;
   }
 
   // 5. Anti-collision crimson beacon faint upper edge kiss (extinguished when craft power is dead)
@@ -1065,7 +1121,7 @@ vec4 shadeGlassEnvelope(vec3 rd) {
   float effBeacon = uBeaconIntensity * pwr;
   if (effBeacon > 0.005) {
     float upperKiss = smoothstep(-0.20, 0.80, sDir.y) * 0.55 + edgeCurv * 0.40;
-    refl += COL_CRIMSON * (effBeacon * upperKiss * 0.055);
+    refl += COL_CRIMSON * (effBeacon * upperKiss * 0.014);
   }
 
   // 4. External electric lightning catching subtle curved optical glass surface
@@ -1318,6 +1374,12 @@ export class CockpitPass {
     gl.uniform1f(this.u.loc('uNearFlash'), tel.nearFlashStrength);
     gl.uniform1f(this.u.loc('uTotalFlash'), tel.totalFlashEnergy);
     gl.uniform3fv(this.u.loc('uFlashColor'), tel.flashColor);
+    gl.uniform3fv(this.u.loc('uFlashDir'), inCraft(tel, tel.flashDir));
+    gl.uniform4f(this.u.loc('uGuest'), ...inCraft(tel, tel.guest.dir), tel.guest.strength);
+    gl.uniform4f(this.u.loc('uCorona'), ...tel.corona.light.dir, tel.corona.light.strength);
+    const outside = lightFromOutside(tel.altKm, tel.localCloudDensity, tel.pressure.inCalmAnomalyPocket);
+    gl.uniform3fv(this.u.loc('uFromAbove'), outside.above);
+    gl.uniform3fv(this.u.loc('uFromBelow'), outside.below);
     gl.uniform1f(this.u.loc('uGravityCorePower'), effectivePower);
 
     gl.uniform3fv(this.u.loc('uProgradeLocal'), progradeLocal);

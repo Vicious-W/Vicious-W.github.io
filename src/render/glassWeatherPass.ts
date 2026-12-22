@@ -11,7 +11,7 @@
 
 import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
 import { clamp } from '../core/math';
-import { CockpitRenderParams, GLASS_SPHERE_CENTER, GLASS_SPHERE_RADIUS } from './cockpitPass';
+import { CockpitRenderParams, GLASS_SPHERE_CENTER, GLASS_SPHERE_RADIUS, inCraft } from './cockpitPass';
 
 const GLASS_WEATHER_FRAG = `#version 300 es
 precision highp float;
@@ -29,12 +29,12 @@ uniform float uTime;
 uniform float uSpeedKmS;
 uniform float uTurbulence;
 uniform float uRainIntensity;
-uniform float uStElmoIntensity;
 uniform float uBeaconIntensity;
 uniform float uFog;            // 0..1, how thick the cloud around the craft is
 uniform float uNearFlash;
 uniform float uTotalFlash;
 uniform vec3 uFlashColor;
+uniform vec3 uFlashDir;         // where the lightning is, in the craft's frame
 uniform float uGravityCorePower;
 
 uniform float uWarningLevel;
@@ -188,8 +188,7 @@ vec4 evalRainAndHail(vec3 sDir) {
 
   // 4x darker ambient + 5x reduced diffuse flash + directional flash lobe & glancing Fresnel weighting!
   vec3 darkAmbient = vec3(0.0007, 0.0011, 0.0020);
-  vec3 flashDir = normalize(vec3(sin(uTime * 0.63) * 0.68, 0.48 + 0.25 * cos(uTime * 0.41), -0.52));
-  float dirLobe = pow(clamp(dot(sDir, flashDir) * 0.5 + 0.5, 0.0, 1.0), 2.8);
+  float dirLobe = pow(clamp(dot(sDir, uFlashDir) * 0.5 + 0.5, 0.0, 1.0), 2.8);
   float glancing = 0.22 + 0.78 * smoothstep(0.10, 0.76, noseAngle);
 
   float cabinLive = cabinLiveFactor();
@@ -201,163 +200,6 @@ vec4 evalRainAndHail(vec3 sDir) {
   vec3 rgb = (darkAmbient + flashLit + beaconLit + consoleLit) * specSum * 0.60;
   float alpha = clamp(bodySum * mix(0.012, 0.038, clamp(uNearFlash * dirLobe + uBeaconIntensity * 0.4, 0.0, 1.0)), 0.0, 0.045);
   return vec4(rgb, alpha);
-}
-
-// ---------------------------------------------------------------------------
-// 2. St. Elmo's Fire: Forward-Branching Organic Corona Streamer Trees
-// ZERO Worley/Voronoi cells -> ZERO closed hexagonal honeycomb loops!
-// Evaluates 5 asymmetric sinuous multi-harmonic micro-kinked primary filaments
-// + acute Y-forking secondary capillary twigs in polar fan coordinates (r, theta),
-// tapering into feathery violet-blue ionization brush tips in brief 0.08..0.34s snaps!
-// ---------------------------------------------------------------------------
-
-float stElmoFilamentCurve(float r, float baseAng, float bend, float p1, float p2, float p3) {
-  float kinkEnv = smoothstep(0.0, 0.022, r);
-  return baseAng + bend * r + (
-    0.045 * sin(r * 31.0 + p1) +
-    0.022 * sin(r * 73.0 - p2) +
-    0.011 * sin(r * 157.0 + p3)
-  ) * kinkEnv;
-}
-
-vec3 evalStElmoBurst(vec3 sDir, float idx, float period, float intensity) {
-  float tShift = uTime + idx * 17.83;
-  float cycleId = floor(tShift / period);
-  float cycleT = fract(tShift / period);
-
-  float r0 = hash11(cycleId * 17.31 + idx * 43.17);
-  float r1 = hash11(cycleId * 29.13 + idx * 71.73);
-  float r2 = hash11(cycleId * 41.97 + idx * 19.31);
-
-  // Sporadic probabilistic firing
-  float fireProb = clamp(0.30 + intensity * 0.60 + clamp(uNearFlash, 0.0, 1.0) * 0.24, 0.0, 0.95);
-  if (r1 > fireProb) return vec3(0.0);
-
-  // Brief crisp 0.08..0.34s staccato high-voltage discharge snap!
-  float durSec = mix(0.08, 0.34, r0) * mix(0.85, 1.15, intensity);
-  float durFrac = clamp(durSec / period, 0.05, 0.42);
-  if (cycleT > durFrac) return vec3(0.0);
-
-  float burstU = cycleT / durFrac;
-  float env = smoothstep(0.0, 0.12, burstU) * pow(1.0 - burstU, 0.72);
-
-  // High-voltage 30 Hz crackle modulation
-  float snapStep = floor(uTime * (28.0 + idx * 4.3) + idx * 11.7);
-  float staccato = mix(0.18, 1.0, smoothstep(0.18, 0.48, hash11(snapStep + cycleId * 31.7)));
-  float activeAmt = intensity * env * staccato;
-  if (activeAmt < 0.012) return vec3(0.0);
-
-  // Fresh hash-randomized 3D anchor on upper/outer curved glass dome per burst
-  float phi = hash11(cycleId * 37.9 + idx * 61.3) * TAU;
-  float offRad = mix(0.32, 0.92, hash11(cycleId * 23.7 + idx * 89.3));
-  float sinR = sin(offRad);
-  vec3 centerDir = normalize(vec3(
-    cos(phi) * sinR,
-    sin(phi) * sinR * 0.72 + 0.22,
-    -cos(offRad)
-  ));
-
-  // Fast spherical-cap early-out: skips >92% of pixels immediately!
-  float cosA = dot(sDir, centerDir);
-  if (cosA < 0.88) return vec3(0.0);
-
-  // Local randomly-rotated 2D tangent plane -> polar/fan coordinates (r, theta) from burst root
-  vec3 upRef = (abs(centerDir.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-  vec3 tang = normalize(cross(upRef, centerDir));
-  vec3 bitang = cross(centerDir, tang);
-  vec3 dVec = sDir - centerDir * cosA;
-  vec2 uv0 = vec2(dot(dVec, tang), dot(dVec, bitang));
-
-  float crawlAng = hash11(cycleId * 53.1 + idx * 29.3) * TAU;
-  float ca = cos(crawlAng);
-  float sa = sin(crawlAng);
-  vec2 pFan = vec2(uv0.x * ca + uv0.y * sa, -uv0.x * sa + uv0.y * ca) + vec2(0.05, 0.0);
-
-  float maxLen = mix(0.18, 0.35, r2) * mix(0.80, 1.08, intensity);
-  float curLen = maxLen * smoothstep(0.0, 0.24, burstU);
-  float r = length(pFan);
-  if (r < 0.0015 || r > curLen + 0.015) return vec3(0.0);
-
-  float theta = safeAtan(pFan.y, pFan.x);
-  // Cull rear half of circle outside forward-branching corona fan
-  if (abs(theta) > 1.08) return vec3(0.0);
-
-  // Quantized micro-jitter step so electrical kinks dance slightly during the snap
-  float jStep = floor(uTime * (16.0 + idx * 2.7) + cycleId * 7.1);
-  float filCore = 0.0;
-  float airCorona = 0.0;
-
-  // 5 asymmetric sinuous primary filaments + acute Y-forking secondary capillary twigs
-  for (int k = 0; k < 5; k++) {
-    float fk = float(k);
-    float rk0 = hash11(cycleId * 13.7 + fk * 19.3 + idx * 7.1);
-    float rk1 = hash11(cycleId * 27.9 + fk * 31.7 + idx * 11.3);
-    float rk2 = hash11(cycleId * 43.1 + fk * 47.9 + idx * 5.9);
-
-    float reachK = curLen * mix(0.54, 1.0, rk0);
-    if (r > reachK + 0.012) continue;
-
-    float baseAng = (fk - 2.0) * 0.22 + (rk1 - 0.5) * 0.17;
-    float bend = (rk2 - 0.5) * 0.90;
-    float p1 = rk0 * TAU + jStep * 0.7;
-    float p2 = rk1 * TAU - jStep * 1.1;
-    float p3 = rk2 * TAU + jStep * 1.9;
-
-    if (r <= reachK) {
-      float thetaK = stElmoFilamentCurve(r, baseAng, bend, p1, p2, p3);
-      float dArc = abs(theta - thetaK) * r;
-      float uR = clamp(r / max(reachK, 0.01), 0.0, 1.0);
-
-      // Feathery sub-pixel brush-tip taper toward violet-blue ionization tips
-      float wCore = mix(0.00115, 0.00052, uR);
-      float wGlow = mix(0.0048, 0.0078, uR);
-      float tipCoreFade = smoothstep(0.0, 0.05, uR) * pow(1.0 - uR, 0.88);
-      float tipGlowFade = smoothstep(0.0, 0.03, uR) * pow(1.0 - uR, 0.52);
-
-      filCore += exp(-(dArc * dArc) / (wCore * wCore)) * tipCoreFade;
-      airCorona += exp(-(dArc * dArc) / (wGlow * wGlow)) * tipGlowFade * 0.24;
-    }
-
-    // Acute Y-forking secondary capillary twig splitting seamlessly off filament k at rFork!
-    float rFork = reachK * mix(0.26, 0.56, rk1);
-    float forkReach = reachK * mix(0.76, 1.03, rk2);
-    if (r > rFork && r <= forkReach) {
-      float thetaRoot = stElmoFilamentCurve(rFork, baseAng, bend, p1, p2, p3);
-      float dr = r - rFork;
-      float fSign = (rk2 > 0.5) ? 1.0 : -1.0;
-      float forkSpread = mix(0.42, 0.78, rk0);
-      float microJitter = 0.026 * sin(dr * 67.0 + p2) + 0.012 * sin(dr * 151.0 - p1);
-      float thetaFork = thetaRoot + fSign * forkSpread * pow(dr, 0.72) + microJitter * smoothstep(0.0, 0.018, dr);
-
-      float dFork = abs(theta - thetaFork) * r;
-      float uF = clamp(dr / max(forkReach - rFork, 0.01), 0.0, 1.0);
-      float wFork = mix(0.00086, 0.00046, uF);
-      float fCoreFade = smoothstep(0.0, 0.04, uF) * pow(1.0 - uF, 0.95);
-      float fGlowFade = pow(1.0 - uF, 0.58);
-
-      filCore += exp(-(dFork * dFork) / (wFork * wFork)) * fCoreFade * 0.76;
-      airCorona += exp(-(dFork * dFork) / (0.0052 * 0.0052)) * fGlowFade * 0.16;
-    }
-  }
-
-  // Tiny pinpoint discharge root contact spark (never a glowing round orb)
-  float rootPin = exp(-r * r * 22000.0) * 0.22;
-
-  vec3 coreCol = vec3(0.72, 0.84, 1.48);
-  vec3 coronaCol = vec3(0.18, 0.24, 0.90);
-
-  return (coreCol * (filCore + rootPin) + coronaCol * airCorona) * activeAmt;
-}
-
-vec3 evalStElmoFire(vec3 sDir) {
-  float inten = clamp(uStElmoIntensity, 0.0, 1.0);
-  if (inten < 0.005) return vec3(0.0);
-
-  vec3 sum = vec3(0.0);
-  sum += evalStElmoBurst(sDir, 0.0, 1.43, inten);
-  sum += evalStElmoBurst(sDir, 1.0, 2.11, inten);
-  sum += evalStElmoBurst(sDir, 2.0, 2.89, inten);
-  return sum;
 }
 
 // ---------------------------------------------------------------------------
@@ -672,7 +514,6 @@ void main() {
   vec3 sDir = normalize(pGlass - SPHERE_CENTER);
 
   vec4 rain = evalRainAndHail(sDir);
-  vec3 stElmo = evalStElmoFire(sDir);
   vec4 cracks = evalPressureStressAndCracks(sDir);
   vec3 strikeFlash = evalHullStrikeFlash(sDir);
 
@@ -698,7 +539,7 @@ void main() {
 
   // Premultiplied alpha composite: dark delamination occludes clouds, glints & dielectric corona add cleanly!
   vec3 outRgb = rain.rgb * (1.0 - cracks.a) +
-                (stElmo + strikeFlash + gravShimmer) * (1.0 - cracks.a * 0.40) +
+                (strikeFlash + gravShimmer) * (1.0 - cracks.a * 0.40) +
                 cracks.rgb + ember;
   float outAlpha = clamp(cracks.a + rain.a * (1.0 - cracks.a), 0.0, 0.92);
 
@@ -722,7 +563,7 @@ export class GlassWeatherPass {
   render(params: CockpitRenderParams): void {
     const tel = params.telemetry;
     const hasRain = tel.rainIntensity > 0.005;
-    const hasStElmo = tel.stElmoIntensity > 0.005;
+    const inCloud = tel.localCloudDensity > 0.01;
     const hasStress =
       tel.pressure.warningLevel > 0.005 ||
       tel.pressure.integrity < 0.995 ||
@@ -731,7 +572,7 @@ export class GlassWeatherPass {
     const hasGravityAnomaly = tel.gravityAnomalyStrength > 0.02;
 
     // Zero GPU cost in clean outer space vacuum!
-    if (!hasRain && !hasStElmo && !hasStress && !hasBlackoutFlash && !hasGravityAnomaly) {
+    if (!hasRain && !inCloud && !hasStress && !hasBlackoutFlash && !hasGravityAnomaly) {
       return;
     }
 
@@ -749,12 +590,12 @@ export class GlassWeatherPass {
     gl.uniform1f(this.u.loc('uSpeedKmS'), tel.speedKmS);
     gl.uniform1f(this.u.loc('uTurbulence'), tel.turbulence);
     gl.uniform1f(this.u.loc('uRainIntensity'), clamp(tel.rainIntensity, 0.0, 1.0));
-    gl.uniform1f(this.u.loc('uStElmoIntensity'), clamp(tel.stElmoIntensity, 0.0, 1.0));
     gl.uniform1f(this.u.loc('uBeaconIntensity'), tel.beaconIntensity);
     gl.uniform1f(this.u.loc('uFog'), clamp(tel.localCloudDensity, 0.0, 1.0));
     gl.uniform1f(this.u.loc('uNearFlash'), tel.nearFlashStrength);
     gl.uniform1f(this.u.loc('uTotalFlash'), tel.totalFlashEnergy);
     gl.uniform3fv(this.u.loc('uFlashColor'), tel.flashColor);
+    gl.uniform3fv(this.u.loc('uFlashDir'), inCraft(tel, tel.flashDir));
     gl.uniform1f(
       this.u.loc('uGravityCorePower'),
       tel.pressure.imploded ? 0.0 : clamp(tel.gravityCorePower, 0.0, 1.0)

@@ -33,13 +33,13 @@ export interface LightningAudioEvent {
 }
 
 export type WorldEntityKind =
-  | 'uap_orb'       // Zero-echo luminous sphere pacing outside glass dome -> vertical plunge
-  | 'beacon_lijun'  // Li Jun's frosted cylindrical Pod-02 relay fragment with dim amber strobe
-  | 'leviathan'     // Colossal deep-atmosphere silhouette revealed sharply in lightning flashes
-  | 'cigar'         // Immense featureless dark-obsidian cigar monolith hovering motionless in Mega-Cyclone
-  | 'triangle'      // Razor-sharp matte-black equilateral UAP craft with 3 subdued underside nodes
-  | 'empty_pod'     // Li Jun's intact identical spherical glass Pod-02 (empty pilot seat, dim amber glow)
-  | 'abyss_origin'; // Monumental unnamable deep-abyssal non-Euclidean monolith + gravitational lensing
+  | 'uap_orb'       // a light that keeps beside the glass
+  | 'beacon_lijun'  // Li Jun's relay, iced over
+  | 'cigar'         // a hull with nothing on it
+  | 'triangle'      // three lights that keep their distance
+  | 'empty_pod'     // the same craft as one's own, with no one in it
+  | 'abyss_origin'  // the source, at either of its ends
+  | 'lantern';      // a lamp far ahead that blinks twice
 
 export type ExplorationEventId =
   | 'orb'
@@ -59,7 +59,8 @@ export interface WorldEntityRenderItem {
   radiusKm: number;   // Primary physical/bounding scale radius in km
   alpha: number;      // 0..1 smooth visibility envelope
   phase: number;      // Continuous animation/rotation/pulse phase
-  accent: number;     // Kind-specific modulation (strobe, lightning backlit boost, lensing strength)
+  accent: number;     // Kind-specific modulation (strobe, pulse)
+  own?: boolean;      // An empty pod whose instruments are green, as one's own are
 }
 
 export interface ShipTelemetry {
@@ -133,6 +134,10 @@ export interface ShipTelemetry {
   worldEntities: WorldEntityRenderItem[]; // Active 3D world entities rendered by EntityPass (max 8)
   /** The living thing in the hollow: drawn by the clouds' own march, as what hides the light. */
   being: { at: Vec3; along: [number, number]; size: number; presence: number; time: number } | null;
+  /** Where most of the lightning's light comes from (world). */
+  flashDir: Vec3;
+  /** St. Elmo's fire on the glass: its light in the cabin (craft's frame), and what there is to hear of it. */
+  corona: { light: { dir: Vec3; strength: number }; events: { dir: Vec3; power: number; again: boolean }[] };
   /** Light from something close outside, falling into the cabin. */
   guest: { dir: Vec3; strength: number };
 }

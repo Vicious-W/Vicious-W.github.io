@@ -460,6 +460,8 @@ out vec4 fragColor;
 uniform sampler2D uNow;
 uniform sampler2D uNowDepth;
 uniform sampler2D uHistory;
+uniform sampler2D uLastRaw;   // the march's last picture
+uniform vec2 uLastJitter;
 uniform vec2 uRes;            // of the march
 uniform vec2 uFull;           // of the history
 uniform vec2 uJitter;
@@ -467,7 +469,7 @@ uniform vec3 uCamRight, uCamUp, uCamForward;
 uniform vec3 uPrevRight, uPrevUp, uPrevForward;
 uniform vec3 uMoved;          // the craft's way since the last frame (km)
 uniform float uTanHalfFov, uAspect;
-uniform float uRestless;      // lightning coming or going: trust the past less
+uniform float uRestless;      // 0..1: lightning is coming or going
 uniform int uFresh;
 
 // A sharp look-up of the history (Catmull-Rom in five taps), so repeated resampling does not blur it.
@@ -521,10 +523,18 @@ void main() {
   if (z <= 0.0 || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { fragColor = now; return; }
 
   vec4 past = sharp(uHistory, uv, uFull);
+  if (uRestless > 0.0) {
+    // The light changes all at once, the clouds do not: the past keeps their shapes, and is given the
+    // change alone, without grain, as the mean of the pixels around.
+    vec2 o = 1.1 / uRes, u0 = at / uRes, u1 = uv - uLastJitter / uRes;
+    vec4 change = texture(uNow, u0 + o) + texture(uNow, u0 - o) + texture(uNow, u0 + vec2(o.x, -o.y)) + texture(uNow, u0 + vec2(-o.x, o.y))
+                - texture(uLastRaw, u1 + o) - texture(uLastRaw, u1 - o) - texture(uLastRaw, u1 + vec2(o.x, -o.y)) - texture(uLastRaw, u1 + vec2(-o.x, o.y));
+    past = max(past + change * 0.25 * uRestless, vec4(0.0));
+  }
   vec4 room = sigma * 1.35 + 0.0012;
   past = clamp(past, m1 - room, m1 + room);
   float moving = length((uv - vUv) * uFull);
-  float take = mix(0.035, 0.13, best) + 0.10 * smoothstep(6.0, 60.0, moving) + uRestless;
+  float take = mix(0.035, 0.13, best) + 0.10 * smoothstep(6.0, 60.0, moving) + 0.06 * uRestless;
   fragColor = mix(past, now, clamp(take, 0.0, 0.6));
 }
 `;
@@ -635,7 +645,9 @@ export class AtmospherePass {
   private uResolve: UniformCache;
   private uProbe: UniformCache;
 
-  private raw: RenderTarget | null = null;
+  /** The march's picture, and the one before it. */
+  private raws: (RenderTarget | null)[] = [null, null];
+  private lastJitter: [number, number] = [0, 0];
   private history: [RenderTarget | null, RenderTarget | null] = [null, null];
   private write = 0;
   private frame = 0;
@@ -684,13 +696,12 @@ export class AtmospherePass {
 
   resize(fullWidth: number, fullHeight: number): void {
     const gl = this.gl;
-    destroyRenderTarget(gl, this.raw);
-    for (const h of this.history) destroyRenderTarget(gl, h);
+    for (const t of [...this.raws, ...this.history]) destroyRenderTarget(gl, t);
     this.width = Math.ceil(fullWidth / 2);
     this.height = Math.ceil(fullHeight / 2);
     const colour = { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT };
     const depth = { internalFormat: gl.R16F, format: gl.RED, type: gl.HALF_FLOAT, filter: gl.NEAREST };
-    this.raw = createRenderTarget(gl, this.width, this.height, [colour, depth]);
+    this.raws = [0, 1].map(() => createRenderTarget(gl, this.width, this.height, [colour, depth]));
     this.history = [
       createRenderTarget(gl, fullWidth, fullHeight, [colour]),
       createRenderTarget(gl, fullWidth, fullHeight, [colour]),
@@ -720,7 +731,7 @@ export class AtmospherePass {
   }
   /** Distance (km) of what is seen, at the march's resolution. */
   get depth(): WebGLTexture {
-    return this.raw!.textures[1];
+    return this.raws[0]!.textures[1];
   }
 
   private bind(unit: number, target: number, tex: WebGLTexture): void {
@@ -792,7 +803,7 @@ export class AtmospherePass {
   }
 
   render(p: AtmosphereParams): void {
-    if (!this.raw || !this.history[0] || !this.history[1]) return;
+    if (!this.raws[0] || !this.raws[1] || !this.history[0] || !this.history[1]) return;
     const gl = this.gl;
     // Nothing of it shows from farther out; nor below, where there are no more clouds.
     const fade = clamp01((300 - p.altKm) / 130) * clamp01((p.altKm + 175) / 35);
@@ -803,7 +814,7 @@ export class AtmospherePass {
           gl.bindFramebuffer(gl.FRAMEBUFFER, h!.fbo);
           gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 1]);
         }
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.raw.fbo);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.raws[0].fbo);
         gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 1]);
         gl.clearBufferfv(gl.COLOR, 1, [FIELD_REACH, 0, 0, 1]);
       }
@@ -817,7 +828,10 @@ export class AtmospherePass {
     const [jx, jy] = scatter(this.frame);
     const lightning = p.lightning;
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.raw.fbo);
+    this.raws.reverse();
+    const raw = this.raws[0]!;
+    const rawBefore = this.raws[1]!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, raw.fbo);
     gl.viewport(0, 0, this.width, this.height);
     gl.useProgram(this.marchProg);
     const m = this.uMarch;
@@ -864,8 +878,12 @@ export class AtmospherePass {
     gl.viewport(0, 0, target.width, target.height);
     gl.useProgram(this.resolveProg);
     const r = this.uResolve;
-    this.bind(0, gl.TEXTURE_2D, this.raw.textures[0]);
-    this.bind(1, gl.TEXTURE_2D, this.raw.textures[1]);
+    this.bind(0, gl.TEXTURE_2D, raw.textures[0]);
+    this.bind(1, gl.TEXTURE_2D, raw.textures[1]);
+    this.bind(3, gl.TEXTURE_2D, rawBefore.textures[0]);
+    gl.uniform1i(r.loc('uLastRaw'), 3);
+    gl.uniform2f(r.loc('uLastJitter'), this.lastJitter[0], this.lastJitter[1]);
+    this.lastJitter = [jx, jy];
     this.bind(2, gl.TEXTURE_2D, past.textures[0]);
     gl.uniform1i(r.loc('uNow'), 0);
     gl.uniform1i(r.loc('uNowDepth'), 1);
@@ -883,7 +901,7 @@ export class AtmospherePass {
     gl.uniform3fv(r.loc('uMoved'), sub3(p.camPos, prev.pos));
     gl.uniform1f(r.loc('uTanHalfFov'), p.tanHalfFov);
     gl.uniform1f(r.loc('uAspect'), p.aspect);
-    gl.uniform1f(r.loc('uRestless'), Math.min(0.35, lightning.flashDelta * 0.10));
+    gl.uniform1f(r.loc('uRestless'), Math.min(1, lightning.flashDelta * 6));
     gl.uniform1i(r.loc('uFresh'), this.prev ? 0 : 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -948,7 +966,7 @@ export class AtmospherePass {
     const gl = this.gl;
     for (const t of [this.field, this.light, this.flash]) gl.deleteTexture(t);
     for (const p of [this.fieldProg, this.lightProg, this.flashProg, this.marchProg, this.resolveProg, this.probeProg]) gl.deleteProgram(p);
-    destroyRenderTarget(gl, this.raw);
+    for (const t of this.raws) destroyRenderTarget(gl, t);
     destroyRenderTarget(gl, this.probeTarget);
     for (const h of this.history) destroyRenderTarget(gl, h);
     gl.deleteFramebuffer(this.layerFbo);

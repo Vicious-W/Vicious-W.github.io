@@ -69,6 +69,8 @@ export class LightningSystem {
   flashDelta = 0;
   nearFlashStrength = 0;
   dominantFlashColor: Vec3 = [0.62, 0.78, 1.0];
+  /** Where most of the light comes from, in the world. */
+  flashDir: Vec3 = [0, 1, 0];
 
   private nextStrike = 0.6;
   private nextFar = 0.2;
@@ -351,6 +353,7 @@ export class LightningSystem {
 
     let sum = 0;
     let nearest = 0;
+    let from: Vec3 = [0, 0, 0];
     this.activeSegmentCount = 0;
     for (let i = 0; i < MAX_VOLUMETRIC_FLASHES; i++) {
       const f = this.flashes[i];
@@ -378,6 +381,7 @@ export class LightningSystem {
       const w = localToWorld(f.pos);
       const dist = len3(sub3(w, camPos));
       const near = f.intensity / 4.5 / (1 + (dist / 30) * (dist / 30));
+      from = add3(from, scale3(sub3(w, camPos), near / Math.max(dist, 1e-3)));
       if (near > nearest) {
         nearest = near;
         this.dominantFlashColor = [...f.color];
@@ -403,6 +407,7 @@ export class LightningSystem {
     this.totalEnergy = sum;
     this.flashDelta = Math.abs(sum - before);
     this.nearFlashStrength = nearest;
+    if (nearest > 0.001) this.flashDir = normalize3(from);
     this.updateFar(dt);
   }
 
