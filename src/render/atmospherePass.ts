@@ -662,7 +662,8 @@ export class AtmospherePass {
   private prev: { pos: Vec3; right: Vec3; up: Vec3; forward: Vec3 } | null = null;
 
   private probeTarget: RenderTarget;
-  private probeBuffer: WebGLBuffer;
+  /** Taken in turn: one that has just been read is not written again at once. */
+  private probeBuffers: WebGLBuffer[] = [];
   private probeSync: WebGLSync | null = null;
   private probeData = new Float32Array(PROBES * 4);
   private probePoints = new Float32Array(PROBES * 3);
@@ -692,9 +693,11 @@ export class AtmospherePass {
     this.probeTarget = createRenderTarget(gl, PROBES, 1, [
       { internalFormat: gl.RGBA32F, format: gl.RGBA, type: gl.FLOAT, filter: gl.NEAREST },
     ]);
-    this.probeBuffer = gl.createBuffer()!;
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.probeBuffer);
-    gl.bufferData(gl.PIXEL_PACK_BUFFER, PROBES * 16, gl.STREAM_READ);
+    for (let i = 0; i < 4; i++) {
+      this.probeBuffers.push(gl.createBuffer()!);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.probeBuffers[i]);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, PROBES * 16, gl.STREAM_READ);
+    }
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
   }
 
@@ -933,7 +936,7 @@ export class AtmospherePass {
       gl.deleteSync(this.probeSync);
       this.probeSync = null;
       if (status !== gl.WAIT_FAILED) {
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.probeBuffer);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.probeBuffers[0]);
         gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.probeData);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
         const d = this.probeData;
@@ -958,7 +961,8 @@ export class AtmospherePass {
     gl.uniform1f(this.uProbe.loc('uTime'), time);
     gl.uniform3fv(this.uProbe.loc('uProbes'), this.probePoints);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.probeBuffer);
+    this.probeBuffers.push(this.probeBuffers.shift()!);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.probeBuffers[0]);
     gl.readPixels(0, 0, PROBES, 1, gl.RGBA, gl.FLOAT, 0);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -974,7 +978,7 @@ export class AtmospherePass {
     destroyRenderTarget(gl, this.probeTarget);
     for (const h of this.history) destroyRenderTarget(gl, h);
     gl.deleteFramebuffer(this.layerFbo);
-    gl.deleteBuffer(this.probeBuffer);
+    for (const b of this.probeBuffers) gl.deleteBuffer(b);
   }
 }
 

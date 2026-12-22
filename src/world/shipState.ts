@@ -133,11 +133,13 @@ export interface ShipTelemetry {
   humanBeaconPos: Vec3 | null;        // Nearby/discovered human hardware world pos (non-human UAPs stay zero-echo!)
   worldEntities: WorldEntityRenderItem[]; // Active 3D world entities rendered by EntityPass (max 8)
   /** The living thing in the hollow: drawn by the clouds' own march, as what hides the light. */
-  being: { at: Vec3; along: [number, number]; size: number; presence: number; time: number } | null;
+  being: { at: Vec3; along: [number, number]; size: number; presence: number; time: number; step: number } | null;
   /** Where most of the lightning's light comes from (world). */
   flashDir: Vec3;
   /** St. Elmo's fire on the glass: its light in the cabin (craft's frame), and what there is to hear of it. */
   corona: { light: { dir: Vec3; strength: number }; events: { dir: Vec3; power: number; again: boolean }[] };
+  /** How many times the craft has come through the source. */
+  turns: number;
   /** Cracks that have just run through the glass (craft's frame). */
   crackEvents: { dir: Vec3; size: number }[];
   /** Light from something close outside, falling into the cabin. */

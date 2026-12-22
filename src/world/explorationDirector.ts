@@ -28,6 +28,8 @@ export interface LivingThing {
   size: number;
   presence: number;
   time: number;
+  /** Which of its appearances this is. */
+  step: number;
 }
 
 export interface ExplorationUpdateResult {
@@ -49,6 +51,7 @@ export interface ExplorationUpdateResult {
   humanBeaconPos: Vec3 | null; // Only what people made answers the radar.
   worldEntities: WorldEntityRenderItem[];
   being: LivingThing | null;
+  turns: number;
   /** Light falling into the cabin from something outside: where from, how strong. */
   guest: { dir: Vec3; strength: number };
   /** 1: the storm as it is; lower: it holds its breath. */
@@ -659,7 +662,8 @@ export class ExplorationDirector {
       beaconDirWorld: chirpDir,
       humanBeaconPos,
       worldEntities: items.slice(0, MAX_ACTIVE_WORLD_ENTITIES).map((i) => i.item),
-      being: this.being && this.being.step >= 0 ? { at: this.being.at, along: this.being.along, size: this.being.size, presence: this.being.presence, time: this.being.time } : null,
+      being: this.being && this.being.step >= 0 ? { at: this.being.at, along: this.being.along, size: this.being.size, presence: this.being.presence, time: this.being.time, step: this.being.step } : null,
+      turns: this.turns,
       guest: o ? { dir: normalize3(sub3(o.pos, camPos)), strength: o.alpha * clamp(0.0007 / Math.max(guestDist * guestDist, 1e-5), 0, 1.2) } : { dir: [0, 0, -1], strength: 0 },
       // Before it shows itself, the storm holds its breath.
       stormBreath: this.being ? 0.12 : 1,

@@ -498,6 +498,7 @@ function bootstrap(): void {
   let fpsAccum = 0;
   let smoothedMs = 16.6;
   let prevCorePower = 1.0;
+  let lastAsked = -1;
   let held = params.get('hold') === '1';
 
   function tick(now: number): void {
@@ -680,8 +681,13 @@ function bootstrap(): void {
       worldEntities: exp.worldEntities,
       being: exp.being,
       guest: exp.guest,
+      turns: exp.turns,
     };
     latestTelemetry = telemetry;
+    if (held && telemetry.newLightningEvents.length) {
+      const w = window as unknown as { __strikes?: number[][] };
+      (w.__strikes ??= []).push(...telemetry.newLightningEvents.map((e) => [e.distKm, e.intensity]));
+    }
     report(telemetry);
     return telemetry;
   }
@@ -736,16 +742,20 @@ function bootstrap(): void {
     const cam = flight.getCameraBasis();
     renderer.renderFrame(flight, lightning, corona, cracks, telemetry);
     const ahead = flight.vel;
-    renderer.probeClouds(
-      [
-        cam.eye,
-        add3(cam.eye, scale3(ahead, 0.12)),
-        add3(cam.eye, scale3(ahead, 0.3)),
-        add3(cam.eye, scale3(ahead, 0.5)),
-        ...lightning.candidates(28, cam.eye, cam.forward),
-      ],
-      flight.elapsed
-    );
+    // The clouds are asked some thirty times a second; that is often enough.
+    if (Math.abs(flight.elapsed - lastAsked) > 0.03) {
+      lastAsked = flight.elapsed;
+      renderer.probeClouds(
+        [
+          cam.eye,
+          add3(cam.eye, scale3(ahead, 0.12)),
+          add3(cam.eye, scale3(ahead, 0.3)),
+          add3(cam.eye, scale3(ahead, 0.5)),
+          ...lightning.candidates(28, cam.eye, cam.forward),
+        ],
+        flight.elapsed
+      );
+    }
     soundEngine.update(telemetry, cam.right, cam.forward);
     logbook.update(telemetry, onRebootSafe, onRebootOrbit);
 

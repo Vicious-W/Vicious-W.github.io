@@ -204,14 +204,16 @@ export class LightningSystem {
     const fz = camForward[2] / fl;
 
     // The seat to strike from: likelier ahead, and at all sorts of distances.
-    const wanted = ahead ? this.between(35, 80) : this.rand() < 0.4 ? this.between(14, 50) : this.between(45, 170);
+    const close = alt > 36 || alt < -30 ? 0.24 : 0.08; // in the thick of a storm some are right beside one
+    const r = this.rand();
+    const wanted = ahead ? this.between(35, 80) : r < close ? this.between(4, 13) : r < 0.55 ? this.between(14, 48) : this.between(45, 170);
     let best: { at: Vec3; depth: number } | null = null;
     let score = -1e9;
     for (const s of this.seats) {
       const dx = s.at[0] - here[0];
       const dz = s.at[2] - here[2];
       const d = Math.hypot(dx, s.at[1] - here[1], dz);
-      if (d < 7 || d > 230) continue;
+      if (d < 3.5 || d > 230) continue;
       const facing = (dx * fx + dz * fz) / (Math.hypot(dx, dz) || 1);
       const v = -Math.abs(Math.log(d / wanted)) * 1.6 + (ahead ? 2.2 : 0.7) * facing - s.depth * 0.05 + this.rand() * 1.1;
       if (v > score) {
