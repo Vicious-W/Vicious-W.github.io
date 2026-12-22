@@ -13,6 +13,7 @@
 
 import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget } from '../core/gl';
 import { Vec3, sub3 } from '../core/math';
+import { LANDMARKS } from '../world/atmosphereConfig';
 import { CLOUD_FIELD_GLSL, FIELD, FIELD_REACH, FIELD_SAMPLE_GLSL } from '../world/cloudField';
 import { FAR_FLICKERS, LightningSystem, MAX_VOLUMETRIC_FLASHES } from '../world/lightningSystem';
 import { VolumeTextures } from '../world/volumeTextures';
@@ -121,15 +122,29 @@ uniform sampler3D uShapeTex;
 uniform sampler3D uCurlTex;
 uniform float uTime;
 
+const vec2 EYE = vec2(${LANDMARKS.vortexCenter[0].toFixed(2)}, ${LANDMARKS.vortexCenter[2].toFixed(2)});
+
 // The cloud's finer relief, added to the field's distance (km). Smooth swells far off; close by,
 // billows and drawn-out wisps.
-float relief(vec3 q, float t, float ribbon) {
+float relief(vec3 q, float t, float ribbon, float base) {
   vec3 p = q + vec3(0.10, 0.015, 0.04) * uTime;
   p += (textureLod(uCurlTex, p / 67.0, 0.0).rgb - 0.5) * 8.0;
   vec4 a = textureLod(uShapeTex, p / vec3(34.0, 25.0, 34.0), 0.0);
   float d = (mix(a.r, 0.6 * a.g + 0.4 * a.a, ribbon) - 0.5) * 9.5;
+  if (ribbon > 0.6) {
+    // The great cyclone's wall is combed into threads that climb as they go round.
+    vec2 m = q.xz - EYE;
+    float r = length(m);
+    if (r < 118.0) {
+      float turn = atan(m.y, m.x) / 6.2831853 - 0.020 / 6.2831853 * uTime;
+      vec3 w = vec3(turn * 5.0, q.y / 21.0 - turn * 3.0, r / 46.0);
+      vec4 g = textureLod(uShapeTex, w, 0.0);
+      d += ((g.g - 0.5) * 11.0 + (g.a - 0.5) * 5.0) * smoothstep(0.6, 0.9, ribbon) * smoothstep(118.0, 96.0, r);
+    }
+  }
+  // The finer billows only matter about the cloud's face.
   float near = smoothstep(110.0, 26.0, t);
-  if (near > 0.0) {
+  if (near > 0.0 && abs(base + d - 1.5) < 6.5) {
     vec4 b = textureLod(uShapeTex, p / vec3(8.3, 6.9, 8.3) + 0.37, 0.0);
     d += (mix(0.65 * b.b + 0.35 * b.g, b.a, 0.25 + 0.55 * ribbon) - 0.5) * 3.0 * near;
     float close = smoothstep(16.0, 4.0, t);
@@ -281,20 +296,28 @@ void main() {
     if (q.y < ${n1(FIELD.bottom)}) break;
     vec4 f = fieldAt(q);
 
-    float fine = 0.14 + t * 0.0092;
+    float fine = 0.16 + t * 0.0100;
     float d = f.x;
     float ds;
     float body = 0.0;
     if (d < -7.0) {
       // Clear air: as far as the nearest cloud allows, landing at a different place every frame.
       ds = max(fine, (-d - 5.5) * (0.62 + 0.22 * rnd.y));
+    } else if (f.x > 15.0) {
+      // Deep inside there is nothing but thick cloud.
+      d = f.x;
+      body = THICK;
+      ds = max(fine * 1.6, 0.62);
     } else {
-      d += relief(q, t, f.y);
+      d += relief(q, t, f.y, f.x);
       if (d <= 0.0) {
-        ds = max(fine, -d * (0.45 + 0.25 * rnd.y));
+        ds = max(fine * 1.7, -d * (0.55 + 0.30 * rnd.y));
       } else {
         body = cloudBody(d);
-        ds = fine * (1.0 + 0.5 * smoothstep(3.0, 12.0, d) + 0.6 * smoothstep(0.5, 0.05, through));
+        // Short steps where the cloud is getting thick and still in plain view; longer in its thin
+        // hem, deep inside, and behind what already hides it.
+        ds = fine * (mix(2.3, 1.0, smoothstep(0.0, 0.10, body)) + 1.1 * smoothstep(0.6, 0.1, through));
+        ds = max(ds, 0.60 * smoothstep(3.5, 9.0, d));
       }
     }
     ds = min(ds, end - t + 0.01);
@@ -444,7 +467,7 @@ ${CLOUD_DETAIL_GLSL}
 void main() {
   vec3 q = toLocal(uProbes[int(gl_FragCoord.x)]);
   vec4 f = fieldAt(q);
-  float d = f.x + relief(q, 2.0, f.y);
+  float d = f.x + relief(q, 2.0, f.y, f.x);
   float in_ = step(${n1(FIELD.bottom)}, q.y) * step(q.y, 110.0);
   fragColor = vec4(f.x, d, cloudBody(d) / THICK * in_, f.w * in_);
 }
@@ -824,6 +847,7 @@ export class AtmospherePass {
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.probeBuffer);
     gl.readPixels(0, 0, PROBES, 1, gl.RGBA, gl.FLOAT, 0);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.probeSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
   }
