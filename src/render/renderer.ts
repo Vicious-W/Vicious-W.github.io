@@ -21,6 +21,7 @@ import {
 import { getPlanetRelInfo } from '../world/atmosphereConfig';
 import { mouthNear, otherMouth } from '../world/gate';
 import { Corona } from '../world/corona';
+import { Cracks } from '../world/cracks';
 import { FlightController } from '../world/flightController';
 import { LightningSystem } from '../world/lightningSystem';
 import { ShipTelemetry } from '../world/shipState';
@@ -28,8 +29,9 @@ import { VolumeTextures, createVolumeTextures } from '../world/volumeTextures';
 import { AbyssPass } from './abyssPass';
 import { BoltPass } from './boltPass';
 import { AtmospherePass, Probe } from './atmospherePass';
-import { CockpitPass, CockpitRenderParams } from './cockpitPass';
+import { CockpitPass, CockpitRenderParams, inCraft, lightFromOutside } from './cockpitPass';
 import { CoronaPass } from './coronaPass';
+import { CracksPass } from './cracksPass';
 import { CompositePass } from './compositePass';
 import { EntityPass } from './entityPass';
 import { GateSky } from './gateSky';
@@ -56,6 +58,7 @@ export class NightFlightRenderer {
   private entityPass: EntityPass;
   private glassWeatherPass: GlassWeatherPass;
   private coronaPass: CoronaPass;
+  private cracksPass: CracksPass;
   private cockpitPass: CockpitPass;
   private holoGlobePass: HoloGlobePass;
   private compositePass: CompositePass;
@@ -91,6 +94,7 @@ export class NightFlightRenderer {
     this.entityPass = new EntityPass(gl);
     this.glassWeatherPass = new GlassWeatherPass(gl);
     this.coronaPass = new CoronaPass(gl);
+    this.cracksPass = new CracksPass(gl);
     this.cockpitPass = new CockpitPass(gl);
     this.holoGlobePass = new HoloGlobePass(gl);
     this.compositePass = new CompositePass(gl);
@@ -178,7 +182,7 @@ export class NightFlightRenderer {
     this.compositePass.resize(w, h);
   }
 
-  renderFrame(flight: FlightController, lightning: LightningSystem, corona: Corona, telemetry: ShipTelemetry): void {
+  renderFrame(flight: FlightController, lightning: LightningSystem, corona: Corona, cracks: Cracks, telemetry: ShipTelemetry): void {
     this.resize();
     if (!this.skyRT || !this.fxRT) {
       return;
@@ -334,7 +338,19 @@ export class NightFlightRenderer {
         gl.bindVertexArray(this.emptyVao);
         if (this.hideCabin) return;
         // 2. Glass weather on outer/inner dome -> Opaque pedestal & glass Fresnel -> Floating 3D HoloGlobe!
-        this.glassWeatherPass.render(cockpitParams);
+        this.glassWeatherPass.render(cockpitParams, { sky: this.skyRT!.textures[0], clouds: this.atmosphere.colour });
+        const { pressure } = telemetry;
+        const power = pressure.imploded ? 0 : telemetry.gravityCorePower;
+        this.cracksPass.render(
+          cracks,
+          { ...localCam, tanHalfFov: TAN_HALF_FOV, aspect, height: this.height },
+          {
+            ...lightFromOutside(telemetry.altKm, telemetry.localCloudDensity, pressure.inCalmAnomalyPocket),
+            flashDir: inCraft(telemetry, telemetry.flashDir), flash: telemetry.nearFlashStrength, flashColor: telemetry.flashColor,
+            green: power, red: power * pressure.warningLevel * (pressure.inCalmAnomalyPocket ? 0 : 1),
+            gone: pressure.imploded ? Math.max(0, 1 - pressure.implosionTimer / 0.38) : 0,
+          }
+        );
         this.coronaPass.render(corona, localCam.right, localCam.up, localCam.forward, TAN_HALF_FOV, aspect, this.height);
         this.cockpitPass.render(cockpitParams);
         this.holoGlobePass.render(cockpitParams);
@@ -357,6 +373,7 @@ export class NightFlightRenderer {
     this.entityPass.dispose();
     this.glassWeatherPass.dispose();
     this.coronaPass.dispose();
+    this.cracksPass.dispose();
     this.cockpitPass.dispose();
     this.holoGlobePass.dispose();
     this.compositePass.dispose();

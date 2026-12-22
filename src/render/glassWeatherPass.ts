@@ -10,7 +10,7 @@
 //    dense micro-serrated (19x/47x) 22-column analytical Voronoi conchoidal rim shards
 
 import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
-import { clamp } from '../core/math';
+import { Vec3, clamp, normalize3, scale3, smoothstep } from '../core/math';
 import { CockpitRenderParams, GLASS_SPHERE_CENTER, GLASS_SPHERE_RADIUS, inCraft } from './cockpitPass';
 
 const GLASS_WEATHER_FRAG = `#version 300 es
@@ -31,6 +31,10 @@ uniform float uTurbulence;
 uniform float uRainIntensity;
 uniform float uBeaconIntensity;
 uniform float uFog;            // 0..1, how thick the cloud around the craft is
+uniform sampler2D uSky;        // what is outside
+uniform sampler2D uClouds;
+uniform vec3 uHeading;         // where the craft goes, in its own frame
+uniform float uIce;            // 1: grains of ice, 0: rain
 uniform float uNearFlash;
 uniform float uTotalFlash;
 uniform vec3 uFlashColor;
@@ -39,8 +43,6 @@ uniform float uGravityCorePower;
 
 uniform float uWarningLevel;
 uniform float uIntegrity;
-uniform float uImploded;
-uniform float uImplosionTimer;
 uniform float uCalmPocket;
 
 uniform float uBlackoutFlash;
@@ -92,365 +94,114 @@ float intersectGlassSphere(vec3 rd) {
   return -b + sqrt(disc);
 }
 
-// ---------------------------------------------------------------------------
-// 1. Wet Curved-Glass Rain Micro-Beads & Wind-Sheared Peripheral Slip Streaks
-// Keeps central forward sightline mostly clean dark glass (centerClear) and
-// concentrates wind-sheared wet micro-streaks naturally toward the curved dome!
-// Glints directionally on lightning & glancing angles — NEVER static snow dots!
-// ---------------------------------------------------------------------------
+// ---- wet glass ----------------------------------------------------------------------------------------
+// Drops strike the glass, sit and tremble for a moment, and are then driven off along the flow of the air,
+// from where the craft is heading to all sides, leaving a thread of water that breaks up behind them.
+// A drop is a small lens: it shows what is outside upside down, and so it is dark where the sky is light
+// and light where it is dark.
 
-vec2 evalMicroDropletSheet(
-  vec2 flowUv,
-  float cols,
-  float rows,
-  float sinFlow,
-  float slipSpeed,
-  float seedOff,
-  float activeDens,
-  float shearStretch
-) {
-  float uScaled = flowUv.x * cols;
-  float colId = mod(floor(uScaled), cols);
-  float cellX = fract(uScaled) - 0.5;
-
-  float colRnd = hash21(vec2(colId, seedOff));
-  float vShift = uTime * slipSpeed * (0.45 + 0.85 * colRnd) + colRnd * 29.7;
-  float pY = flowUv.y * rows - vShift;
-
-  vec2 id = vec2(colId, floor(pY));
-  vec2 f = vec2(cellX, fract(pY) - 0.5);
-  vec2 rnd = hash22(id + vec2(seedOff * 13.1, seedOff * 5.7));
-
-  if (rnd.x > activeDens) {
-    return vec2(0.0);
-  }
-
-  vec2 center = (rnd - 0.5) * 0.62;
-  float rad = mix(0.026, 0.056, rnd.y * rnd.y);
-  vec2 dp = f - center;
-  vec2 dScaled = vec2((dp.x * sinFlow) / rad, dp.y / (rad * (1.35 + shearStretch * 0.75)));
-  float r2 = dot(dScaled, dScaled);
-
-  float spec = 0.0;
-  float body = 0.0;
-  if (r2 < 1.1) {
-    body = smoothstep(1.0, 0.28, sqrt(r2));
-    vec2 gOff = dScaled - vec2(0.18, 0.24);
-    spec = exp(-dot(gOff, gOff) * 6.5) * 1.25 + body * 0.10;
-  }
-
-  // Wind-sheared razor-thin wet hairline streak sweeping along curved outer canopy
-  float streakLen = mix(0.18, 0.46, shearStretch);
-  if (rnd.y > 0.44 && dp.y > 0.0 && dp.y < streakLen) {
-    float tFrac = dp.y / streakLen;
-    float tw = rad * mix(0.26, 0.05, tFrac);
-    float streak = smoothstep(tw, tw * 0.14, abs(dp.x * sinFlow)) * (1.0 - tFrac) * (1.0 - tFrac);
-    spec += streak * mix(0.14, 0.34, shearStretch);
-    body = max(body, streak * 0.22);
-  }
-
-  return vec2(spec, body);
+vec3 outside(vec2 uv) {
+  uv = clamp(uv, 0.002, 0.998);
+  vec4 c = textureLod(uClouds, uv, 0.0);
+  return textureLod(uSky, uv, 0.0).rgb * c.a + c.rgb;
 }
 
-vec4 evalRainAndHail(vec3 sDir) {
+// Lanes that run away from the point the craft heads for; their number doubles as they spread.
+// xyz: how much the surface leans (x across, y along the flow) and how much water; w: a drop, not a thread.
+vec4 lanes(vec3 s, vec3 ahead, vec3 e1, vec3 e2, float lane, float size, float share, float pace, float seed) {
+  float open = acos(clamp(dot(s, ahead), -1.0, 1.0));
+  if (open < 0.10 || open > 2.75) return vec4(0.0);
+  float ring = max(sin(open), 0.12);
+  float around = atan(dot(s, e2), dot(s, e1));
+  float many = floor(TAU * exp2(floor(log2(ring / lane * 1.4142))));
+  float u = (around / TAU + 0.5) * many;
+  float id = floor(u);
+  float wide = TAU * ring / many;                // of the lane, in radians of glass
+  float x = (fract(u) - 0.5) * wide;
+  vec2 h = hash22(vec2(id + many * 3.0, seed));
+  // Cells along the lane, set off from one another.
+  float cell = lane * 6.5;
+  float v = open / cell + h.y * 17.0;
+  float k = floor(v);
+  float y = (fract(v)) * cell;
+  vec2 r = hash22(vec2(id * 1.7 + many, k + seed * 5.0));
+  // Each cell has its drop, again and again, in its own time.
+  float life = mix(0.7, 2.4, r.x) / pace;
+  float t = uTime / life + r.y * 13.0;
+  float turn = floor(t), age = fract(t);
+  vec2 q = hash22(vec2(turn + r.x * 57.0, id + k * 3.0 + seed));
+  if (q.x > share) return vec4(0.0);
+  float rad = size * mix(0.45, 1.0, q.y * q.y);
+  float sits = mix(0.15, 0.55, fract(q.x * 91.7));
+  float go = clamp((age - sits) / (1.0 - sits), 0.0, 1.0);
+  // Slides by fits and starts.
+  float run = go * go * (0.72 + 0.28 * sin(go * 21.0 + q.y * 9.0)) ;
+  float x0 = (fract(q.y * 37.3) - 0.5) * (wide - rad * 3.0) + rad * 0.5 * sin(run * 19.0 + q.x * 40.0);
+  float y0 = rad * 1.6 + run * (cell - rad * 3.4);
+  float born = smoothstep(0.0, 0.02, age), gone = smoothstep(1.0, 0.93, age);
+  float tremble = (1.0 - go) * 0.06 * sin(uTime * 61.0 + id * 7.0) * uTurbulence;
+  vec2 d = vec2(x - x0, y - y0) / (rad * vec2(1.0 + tremble, 1.0 + 0.7 * go));
+  float body = 1.0 - dot(d, d);
+  vec4 wet = vec4(0.0);
+  if (body > 0.0) wet = vec4(d * born * gone, smoothstep(0.0, 0.35, body) * born * gone, 1.0);
+  // The thread behind it: beads, drying.
+  float back = y0 - y;
+  if (go > 0.0 && back > 0.0 && y > rad) {
+    float dry = exp(-back / cell * 1.6) * gone;
+    float w = rad * 0.30 * (0.35 + 0.65 * abs(sin(y / rad * 1.35 + q.x * 30.0))) * dry;
+    float xt = x - ((fract(q.y * 37.3) - 0.5) * (wide - rad * 3.0) + rad * 0.5 * sin((y - rad * 1.6) / (cell - rad * 3.4) * 19.0 + q.x * 40.0));
+    float line = 1.0 - (xt * xt) / max(w * w, 1e-9);
+    if (line > 0.0 && wet.z < 0.1) wet = vec4(xt / w, 0.0, smoothstep(0.0, 0.5, line) * dry * 0.8, 0.0);
+  }
+  return wet;
+}
+
+vec4 evalWet(vec3 sDir, vec3 rd) {
   float rain = clamp(uRainIntensity, 0.0, 1.0);
-  if (rain < 0.005) return vec4(0.0);
-
-  // Keep central forward sightline mostly clean dark glass (~14% sparse faint droplets near center,
-  // concentrating wind-sheared droplets & streaks toward the curved outer dome!)
-  float noseAngle = acos(clamp(-sDir.z, -1.0, 1.0));
-  float centerClear = smoothstep(0.06, 0.42, noseAngle);
-  float localDens = clamp((0.06 + rain * 0.62) * mix(0.16, 1.0, centerClear), 0.0, 0.76);
-
-  // Oblique gravity-downward + slight crosswind flow
-  float crossDrift = 0.12 * sin(uTime * 0.23) + 0.15 * uTurbulence * cos(uTime * 0.43);
-  vec3 flowAxis = normalize(vec3(crossDrift, -0.66, 0.74));
-  vec3 flowRight = normalize(cross(vec3(0.0, 0.0, -1.0), flowAxis));
-  vec3 flowUp = cross(flowAxis, flowRight);
-
-  float cosFlow = clamp(dot(sDir, flowAxis), -1.0, 1.0);
-  float flowBeta = acos(cosFlow);
-  float flowAz = safeAtan(dot(sDir, flowUp), dot(sDir, flowRight));
-  float sinFlow = max(sin(flowBeta), 0.30);
-  vec2 flowUv = vec2(flowAz / TAU + 0.5, flowBeta / PI);
-  float poleFade = smoothstep(0.14, 0.38, flowBeta) * smoothstep(PI - 0.14, PI - 0.38, flowBeta);
-
-  float spd = clamp(0.45 + uSpeedKmS * 1.15 + uTurbulence * 0.45, 0.40, 2.4);
-
-  vec2 d1 = evalMicroDropletSheet(flowUv, 92.0, 44.0, sinFlow, 0.68 * spd, 1.9, localDens, centerClear);
-  vec2 d2 = evalMicroDropletSheet(flowUv + vec2(0.41, 0.23), 58.0, 28.0, sinFlow, 1.15 * spd, 8.3, localDens * 0.82, centerClear);
-
-  float rainGain = smoothstep(0.005, 0.16, rain) * mix(0.28, 1.0, pow(rain, 0.88)) * mix(0.18, 1.0, centerClear);
-  float specSum = (d1.x * 0.72 + d2.x * 1.0) * poleFade * rainGain;
-  float bodySum = clamp((d1.y * 0.50 + d2.y * 0.72) * poleFade * rainGain, 0.0, 0.38);
-
-  if (specSum < 0.0008 && bodySum < 0.0008) return vec4(0.0);
-
-  // 4x darker ambient + 5x reduced diffuse flash + directional flash lobe & glancing Fresnel weighting!
-  vec3 darkAmbient = vec3(0.0007, 0.0011, 0.0020);
-  float dirLobe = pow(clamp(dot(sDir, uFlashDir) * 0.5 + 0.5, 0.0, 1.0), 2.8);
-  float glancing = 0.22 + 0.78 * smoothstep(0.10, 0.76, noseAngle);
-
-  float cabinLive = cabinLiveFactor();
-  vec3 flashLit = uFlashColor * clamp((uNearFlash * 2.15 * dirLobe + uTotalFlash * 0.026 * dirLobe) * glancing, 0.0, 2.4);
-  vec3 beaconLit = COL_CRIMSON * (uBeaconIntensity * 0.58 * glancing * cabinLive);
-  float lowerGlass = smoothstep(0.08, -0.52, sDir.y) * smoothstep(0.20, -0.40, sDir.z);
-  vec3 consoleLit = COL_RADAR_DIM * (0.16 * lowerGlass * cabinLive);
-
-  vec3 rgb = (darkAmbient + flashLit + beaconLit + consoleLit) * specSum * 0.60;
-  float alpha = clamp(bodySum * mix(0.012, 0.038, clamp(uNearFlash * dirLobe + uBeaconIntensity * 0.4, 0.0, 1.0)), 0.0, 0.045);
-  return vec4(rgb, alpha);
+  if (rain < 0.02) return vec4(0.0);
+  vec3 ahead = uHeading;
+  vec3 e1 = normalize(cross(ahead, abs(ahead.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+  vec3 e2 = cross(e1, ahead);
+  float pace = 0.55 + 0.9 * clamp(uSpeedKmS, 0.0, 1.6);
+  float share = smoothstep(0.02, 0.9, rain);
+  // High up it is grains of ice that melt as they strike, further down real rain.
+  vec4 wet = lanes(sDir, ahead, e1, e2, 0.040, mix(0.0092, 0.0062, uIce), 0.42 * share, pace, 1.7);
+  vec4 fine = lanes(sDir, ahead, e1, e2, 0.0190, mix(0.0044, 0.0032, uIce), 0.55 * share, pace * 1.35, 8.3);
+  if (fine.z > wet.z) wet = fine;
+  vec4 mist = lanes(sDir, ahead, e1, e2, 0.0095, 0.00195, 0.50 * share, pace * 1.7, 4.9);
+  if (mist.z > wet.z) wet = mist;
+  if (wet.z < 0.01) return vec4(0.0);
+  // The way it leans, on the screen.
+  float open = acos(clamp(dot(sDir, ahead), -1.0, 1.0));
+  vec3 out_ = normalize(sDir - ahead * dot(sDir, ahead) + vec3(1e-5));
+  vec3 across = cross(ahead, out_);
+  vec3 lean = across * wet.x + (out_ * cos(open) - ahead * sin(open)) * wet.y;
+  vec2 way = vec2(dot(lean, uCamLookRight) / uAspect, dot(lean, uCamLookUp));
+  float bulge = wet.w > 0.5 ? 1.0 : 0.6;
+  vec3 seen = outside(vUv - way * (0.30 + 0.34 * dot(wet.xy, wet.xy)) * bulge);
+  float r2 = min(dot(wet.xy, wet.xy), 1.0);
+  // Its rim turns the light away; near the rim a spark of whatever shines.
+  vec3 col = seen * (1.14 - 0.66 * r2 * r2 * r2);
+  vec3 n = normalize(lean * 1.4 - sDir * 0.8);
+  float flash = pow(max(dot(n, uFlashDir) * 0.5 + 0.5, 0.0), 9.0);
+  col += uFlashColor * (uNearFlash * 0.9 + uTotalFlash * 0.012) * flash * r2;
+  float low = smoothstep(0.1, -0.6, sDir.y) * smoothstep(0.1, -0.5, sDir.z);
+  col += COL_RADAR_DIM * low * 0.10 * r2 * cabinLiveFactor();
+  col += COL_CRIMSON * uBeaconIntensity * 0.030 * r2 * max(abs(n.y), 0.0) * cabinLiveFactor();
+  float a = clamp(wet.z * 1.05, 0.0, 1.0);
+  return vec4(col * a, a);
 }
 
-// ---------------------------------------------------------------------------
-// 3. Armored Laminated-Glass Pressure Fractures
-// Dense 22-column analytical Voronoi shard cleavage perturbed with multi-frequency
-// crystalline micro-jaggedness (19x & 47x harmonics — zero ruler-straight edges!)
-// + 4 sharp jagged radial primary stress fissures lancing inward ahead of rim shards!
-// ---------------------------------------------------------------------------
-
-vec3 voronoiCleavageSeamless(vec2 p, float wrapCols, out float edgeSeed) {
-  vec2 nCell = floor(p);
-  vec2 fCell = fract(p);
-
-  float d1 = 8.0;
-  float d2 = 8.0;
-  vec2 p1 = vec2(0.0);
-  vec2 p2 = vec2(0.0);
-  vec2 id1 = vec2(0.0);
-  vec2 id2 = vec2(0.0);
-
-  for (int y = -1; y <= 1; y++) {
-    for (int x = -1; x <= 1; x++) {
-      vec2 g = vec2(float(x), float(y));
-      vec2 cid = vec2(mod(nCell.x + g.x, wrapCols), nCell.y + g.y);
-      vec2 o = hash22(cid + vec2(11.3, 4.7)) * 0.82 + 0.09;
-      vec2 rVec = g + o - fCell;
-      float d = dot(rVec, rVec);
-      if (d < d1) {
-        d2 = d1;
-        p2 = p1;
-        id2 = id1;
-        d1 = d;
-        p1 = rVec;
-        id1 = cid;
-      } else if (d < d2) {
-        d2 = d;
-        p2 = rVec;
-        id2 = cid;
-      }
-    }
-  }
-
-  vec2 diff = p2 - p1;
-  float diffLen = max(length(diff), 1e-4);
-  vec2 nBevel = diff / diffLen;
-  float dEdge = max(dot(0.5 * (p1 + p2), nBevel), 0.0);
-  edgeSeed = hash21(id1 + id2 * 1.37);
-  return vec3(dEdge, nBevel.x, nBevel.y);
-}
-
-// Piecewise-linear triangular fold in [-0.25, +0.25]: strictly straight segments + sharp angular kinks!
+// A zigzag of straight pieces, -0.25..0.25.
 float triFold(float x) {
   return abs(fract(x) - 0.5) - 0.25;
 }
 
-// Piecewise-linear trajectory of a straight-faceted quartz/sapphire radial lance-crack
-float lanceKinkAngle(float radA, float rj0, float rj1) {
-  float slopeDrift = (rj0 - 0.5) * 0.24 * (1.0 - radA);
-  float k1 = triFold(radA * 3.4 + rj1 * 5.0) * 0.16;
-  float k2 = triFold(radA * 8.2 + rj0 * 9.0) * 0.052;
-  return slopeDrift + k1 + k2;
-}
-
-vec4 evalPressureStressAndCracks(vec3 sDir) {
+// The metal ring darkens as the load on it grows.
+float evalRing(vec3 sDir) {
   float warn = clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket);
-  float damage = clamp(1.0 - uIntegrity, 0.0, 1.0);
-  float implFlash = (uImploded > 0.5) ? smoothstep(0.38, 0.0, uImplosionTimer) : 0.0;
-
-  float totalStress = max(max(warn, damage), implFlash);
-  if (totalStress < 0.005) return vec4(0.0);
-
-  // Rim distance metric: 0 at forward center, 1 at lower titanium collar & outer dome perimeter
-  float fwdAlign = clamp(-sDir.z, -1.0, 1.0);
-  float lowerRim = smoothstep(-0.08, -0.58, sDir.y);
-  float periphRim = smoothstep(0.94, 0.52, fwdAlign);
-  float rimFactor = clamp(max(lowerRim * 1.15, periphRim * 0.95), 0.0, 1.0);
-
-  // Radial primary lances shoot cleanly inward; polygonal shard crazing stays concentrated along the
-  // outer 35-45% stressed collar perimeter unless damage > 0.78 right before implosion!
-  float lanceDrive = clamp(warn * 0.44 + damage * 1.15 + implFlash * 1.6, 0.0, 1.6);
-  float reachMax = smoothstep(0.68 - lanceDrive * 0.96, 0.90 - lanceDrive * 0.96, rimFactor + 0.20 * damage + implFlash);
-
-  float shardDrive = warn * 0.26 + damage * 0.34 + smoothstep(0.78, 0.98, damage) * 0.85 + implFlash * 1.4;
-  float reachShards = smoothstep(0.98 - shardDrive * 0.78, 1.12 - shardDrive * 0.78, rimFactor + implFlash);
-
-  // Cheap dark seal-rim tension vignette kept strictly separate from crack early-out!
-  float rimTension = smoothstep(0.68, 1.0, rimFactor) * (warn * 0.30 + damage * 0.48);
-  if (reachMax <= 0.001) {
-    if (rimTension < 0.005) return vec4(0.0);
-    float rA = rimTension * 0.14;
-    return vec4(vec3(0.010, 0.008, 0.010) * rA, rA);
-  }
-
-  float ang = safeAtan(sDir.y, sDir.x);
-  float radAng = acos(fwdAlign);
-  float sinRad = max(sin(radAng), 0.12);
-
-  float crackBody = 0.0;
-  float bevelPeak = 0.0;
-  float frostBand = 0.0;
-  vec2 nBevel = vec2(1.0, 0.0);
-  float activeSeed = 0.37;
-
-  // A. 7 Asymmetric, Straight-Faceted, Acute-Forking Radial Lance-Cracks shooting across clear central glass!
-  for (int j = 0; j < 7; j++) {
-    float fj = float(j);
-    float rj0 = hash11(fj * 17.3 + 3.1);
-    float rj1 = hash11(fj * 31.7 + 9.7);
-    float rj2 = hash11(fj * 47.9 + 5.3);
-
-    float shiftJ = mix(-0.18, 0.22, rj1);
-    float lanceReach = smoothstep(
-      0.92 + shiftJ - lanceDrive * 0.96,
-      1.08 + shiftJ - lanceDrive * 0.96,
-      rimFactor + 0.20 * damage + implFlash
-    );
-    if (lanceReach <= 0.01) continue;
-
-    float basePhi = -PI + (fj + 0.18 + 0.64 * rj0) * (TAU / 7.0);
-    float phiMain = basePhi + lanceKinkAngle(radAng, rj0, rj1);
-    float dPhiM = mod(ang - phiMain + PI, TAU) - PI;
-    float signedMain = dPhiM * sinRad;
-    float absMain = abs(signedMain);
-
-    float wMain = mix(0.0011, 0.0030, clamp(damage + implFlash * 0.65, 0.0, 1.0)) * (0.30 + 0.70 * lanceReach);
-    if (absMain < 0.018) {
-      float mBody = smoothstep(wMain, wMain * 0.14, absMain) * smoothstep(0.0, 0.12, lanceReach);
-      if (mBody > crackBody) {
-        crackBody = mBody;
-        bevelPeak = smoothstep(wMain * 0.54, 0.0, absMain) * smoothstep(0.0, 0.12, lanceReach);
-        float segStep = (fract(radAng * 3.4 + rj1 * 5.0) < 0.5) ? -0.22 : 0.22;
-        nBevel = vec2((signedMain >= 0.0) ? 1.0 : -1.0, segStep);
-        activeSeed = fract(fj * 0.317 + floor(radAng * 6.8 + rj1 * 10.0) * 0.271);
-      }
-      frostBand = max(frostBand, smoothstep(wMain * 3.2, wMain * 0.35, absMain) * lanceReach * smoothstep(0.18, 0.85, lanceDrive));
-    }
-
-    // Acute 18-28 deg straight-faceted secondary splinter fork branching cleanly inward off each lance!
-    float rSplit = mix(0.46, 0.74, rj2);
-    float drIn = rSplit - radAng;
-    float forkLen = mix(0.16, 0.34, rj0) * smoothstep(0.16, 0.65, lanceReach);
-    if (drIn > 0.0 && drIn < forkLen) {
-      float phiSplit = basePhi + lanceKinkAngle(rSplit, rj0, rj1);
-      float forkSign = (rj2 > 0.5) ? 1.0 : -1.0;
-      float tanFork = mix(0.325, 0.532, rj1); // Exact tan(18 deg)..tan(28 deg) acute splinter angle!
-      float forkKink = triFold(drIn * 8.5 + rj2 * 7.0) * 0.046 * smoothstep(0.0, 0.02, drIn);
-      float phiFork = phiSplit + forkSign * (drIn * tanFork / max(sin(rSplit), 0.22)) + forkKink;
-
-      float dPhiF = mod(ang - phiFork + PI, TAU) - PI;
-      float signedFork = dPhiF * sinRad * 0.91;
-      float absFork = abs(signedFork);
-
-      if (absFork < 0.015) {
-        float uFork = clamp(drIn / max(forkLen, 0.01), 0.0, 1.0);
-        float wFork = wMain * mix(0.80, 0.24, uFork);
-        float fFade = (1.0 - uFork * 0.35) * smoothstep(1.0, 0.75, uFork);
-        float fBody = smoothstep(wFork, wFork * 0.14, absFork) * fFade;
-        if (fBody > crackBody) {
-          crackBody = fBody;
-          bevelPeak = smoothstep(wFork * 0.54, 0.0, absFork) * fFade;
-          nBevel = vec2((signedFork >= 0.0) ? 1.0 : -1.0, forkSign * tanFork);
-          activeSeed = fract(fj * 0.491 + floor(drIn * 17.0) * 0.193 + 0.41);
-        }
-        frostBand = max(frostBand, smoothstep(wFork * 2.8, wFork * 0.35, absFork) * fFade * 0.75);
-      }
-    }
-  }
-
-  // B. Straight-Faceted Crystalline Voronoi Conchoidal Rim Shards (piecewise-linear triangular fold <= 0.045!)
-  if (reachShards > 0.001) {
-    float wrapCols = 22.0;
-    float uAng01 = ang / TAU + 0.5;
-    // Piecewise-linear sharp triangular fold kinks (amplitude <= 0.040) -> razor-straight facets & sharp corners!
-    float jagU = triFold(radAng * 9.5 + uAng01 * 9.0) * 0.16 +
-                 triFold(radAng * 23.0 - uAng01 * 21.0) * 0.07;
-    float jagV = triFold(uAng01 * 15.0 + radAng * 7.5) * 0.14 +
-                 triFold(uAng01 * 33.0 - radAng * 19.0) * 0.06;
-    vec2 vUvRim = vec2(uAng01 * wrapCols + jagU, radAng * 6.8 + jagV);
-
-    float edgeSeed1;
-    vec3 vor1 = voronoiCleavageSeamless(vUvRim, wrapCols, edgeSeed1);
-    float snapThreshold = clamp(0.28 + reachShards * 0.72 + smoothstep(0.75, 1.0, damage) * 0.35 + implFlash, 0.0, 1.05);
-    float edgeSnap = smoothstep(snapThreshold, snapThreshold - 0.08, edgeSeed1);
-
-    float crackW = mix(0.014, 0.036, clamp(damage * 0.85 + implFlash * 0.75, 0.0, 1.0)) * (0.55 + 0.45 * reachShards);
-    float sBody = smoothstep(crackW, crackW * 0.14, vor1.x) * edgeSnap * smoothstep(0.0, 0.14, reachShards);
-    if (sBody > crackBody) {
-      crackBody = sBody;
-      bevelPeak = smoothstep(crackW * 0.52, 0.0, vor1.x) * edgeSnap * smoothstep(0.0, 0.14, reachShards);
-      nBevel = vor1.yz;
-      activeSeed = edgeSeed1;
-    }
-    frostBand = max(frostBand, smoothstep(crackW * 2.8, crackW * 0.35, vor1.x) * edgeSnap * reachShards * smoothstep(0.18, 0.85, shardDrive));
-
-    // Secondary fine straight-faceted crystalline micro-shards along the crushed collar under high crush/implosion
-    float subAmt = smoothstep(0.25, 0.88, damage + implFlash);
-    if (subAmt > 0.01) {
-      float edgeSeed2;
-      vec3 vor2 = voronoiCleavageSeamless(vUvRim * 2.0 + vec2(0.0, 5.1), wrapCols * 2.0, edgeSeed2);
-      float w2 = mix(0.012, 0.030, subAmt);
-      float c2 = smoothstep(w2, w2 * 0.15, vor2.x) * subAmt * reachShards;
-      if (c2 > crackBody) {
-        crackBody = c2;
-        bevelPeak = smoothstep(w2 * 0.52, 0.0, vor2.x) * subAmt * reachShards;
-        nBevel = vor2.yz;
-        activeSeed = edgeSeed2;
-      }
-      frostBand = max(frostBand, smoothstep(w2 * 2.4, w2 * 0.35, vor2.x) * subAmt * reachShards);
-    }
-  }
-
-  nBevel = normalize(nBevel + vec2(1e-5, 0.0));
-  // Rotate analytical polar bevel normal back into view-aligned (right, up) plane
-  float ca = cos(ang);
-  float sa = sin(ang);
-  vec2 nView = normalize(vec2(
-    -sa * nBevel.x + ca * nBevel.y,
-     ca * nBevel.x + sa * nBevel.y
-  ) + vec2(1e-5, 0.0));
-
-  // 1. Dark smoky occluding internal delamination shadow (physically darkens bright clouds behind glass!)
-  float delamAlpha = crackBody * mix(0.65, 0.90, clamp(damage + implFlash * 0.5, 0.0, 1.0));
-  vec3 delamCol = vec3(0.010, 0.013, 0.017) * delamAlpha;
-
-  // 2. Razor-sharp asymmetric 1px silver-white broken mineral-facet specular glints strictly where lit!
-  vec2 skyLightDir = normalize(vec2(0.32, 0.94));
-  float facetDot = dot(nView, skyLightDir);
-  float facetSparkle = 0.55 + 0.75 * fract(activeSeed * 19.7);
-  float litSilver = smoothstep(0.30, 0.72, facetDot) * bevelPeak * facetSparkle;
-
-  vec3 silverSpec = vec3(0.78, 0.86, 0.96) * (0.34 + uNearFlash * 1.55 + uTotalFlash * 0.08) +
-                    uFlashColor * (uNearFlash * 0.85);
-
-  // Subtle dark-red warning glint strictly on downward-facing cleavage bevels (extinguished during dead-cabin blackout)
-  float downDot = smoothstep(0.35, 0.78, dot(nView, vec2(0.0, -1.0))) * bevelPeak;
-  float warnBeat = 0.55 + 0.45 * sin(uTime * mix(4.2, 8.2, warn));
-  vec3 redBevel = vec3(0.45, 0.024, 0.018) * ((warn * warnBeat * 0.65 + uBeaconIntensity * 0.32) * cabinLiveFactor());
-
-  vec3 bevelCol = silverSpec * litSilver + redBevel * downDot;
-  bevelCol += vec3(1.85, 1.95, 2.15) * implFlash * (bevelPeak * 1.15 + crackBody * 0.45);
-
-  // 3. Delicate frosted optical crazing right alongside shattered seams + subtle dark seal-rim tension
-  float frostAlpha = frostBand * (0.07 + 0.14 * damage) * (1.0 - delamAlpha);
-  vec3 frostCol = (vec3(0.026, 0.034, 0.044) + uFlashColor * uNearFlash * 0.12) * frostAlpha;
-
-  float rimAlpha = rimTension * 0.14 * (1.0 - delamAlpha);
-  vec3 rimCol = vec3(0.010, 0.008, 0.010) * rimAlpha;
-
-  vec3 outRgb = delamCol + bevelCol + frostCol + rimCol;
-  float outAlpha = clamp(delamAlpha + frostAlpha + rimAlpha, 0.0, 0.92);
-  return vec4(outRgb, outAlpha);
+  float rim = clamp(max(smoothstep(-0.08, -0.58, sDir.y) * 1.15, smoothstep(0.94, 0.52, -sDir.z) * 0.95), 0.0, 1.0);
+  return smoothstep(0.68, 1.0, rim) * (warn * 0.30 + (1.0 - uIntegrity) * 0.48) * 0.14;
 }
 
 // ---------------------------------------------------------------------------
@@ -513,8 +264,8 @@ void main() {
   vec3 pGlass = rd * tGlass;
   vec3 sDir = normalize(pGlass - SPHERE_CENTER);
 
-  vec4 rain = evalRainAndHail(sDir);
-  vec4 cracks = evalPressureStressAndCracks(sDir);
+  vec4 rain = evalWet(sDir, rd);
+  float ring = evalRing(sDir);
   vec3 strikeFlash = evalHullStrikeFlash(sDir);
 
   // Ultra-restrained refractive lensing caustic whisper along outer curved glass rim near Abyssal Origin (< 5 ops)
@@ -537,11 +288,8 @@ void main() {
           * (0.0060 + 0.040 * up * up * up + 0.050 * down * down);
   }
 
-  // Premultiplied alpha composite: dark delamination occludes clouds, glints & dielectric corona add cleanly!
-  vec3 outRgb = rain.rgb * (1.0 - cracks.a) +
-                (strikeFlash + gravShimmer) * (1.0 - cracks.a * 0.40) +
-                cracks.rgb + ember;
-  float outAlpha = clamp(cracks.a + rain.a * (1.0 - cracks.a), 0.0, 0.92);
+  vec3 outRgb = rain.rgb * (1.0 - ring) + strikeFlash + gravShimmer + ember;
+  float outAlpha = clamp(ring + rain.a * (1.0 - ring), 0.0, 1.0);
 
   fragColor = vec4(clamp(outRgb, vec3(0.0), vec3(12.0)), outAlpha);
 }
@@ -560,7 +308,10 @@ export class GlassWeatherPass {
     this.vao = vao;
   }
 
-  render(params: CockpitRenderParams): void {
+  /** Where the air comes from, followed slowly. */
+  private heading: Vec3 = [0, 0, -1];
+
+  render(params: CockpitRenderParams, outside: { sky: WebGLTexture; clouds: WebGLTexture }): void {
     const tel = params.telemetry;
     const hasRain = tel.rainIntensity > 0.005;
     const inCloud = tel.localCloudDensity > 0.01;
@@ -592,6 +343,18 @@ export class GlassWeatherPass {
     gl.uniform1f(this.u.loc('uRainIntensity'), clamp(tel.rainIntensity, 0.0, 1.0));
     gl.uniform1f(this.u.loc('uBeaconIntensity'), tel.beaconIntensity);
     gl.uniform1f(this.u.loc('uFog'), clamp(tel.localCloudDensity, 0.0, 1.0));
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, outside.sky);
+    gl.uniform1i(this.u.loc('uSky'), 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, outside.clouds);
+    gl.uniform1i(this.u.loc('uClouds'), 1);
+    const speed = Math.max(tel.speedKmS, 1e-4);
+    const to = tel.speedKmS > 0.02 ? inCraft(tel, scale3(tel.vel, 1 / speed)) : ([0, 0, -1] as Vec3);
+    const k = 1 - Math.exp(-1.2 * tel.dt);
+    this.heading = normalize3([0, 1, 2].map((i) => this.heading[i] + (to[i] - this.heading[i]) * k + 1e-6) as Vec3);
+    gl.uniform3fv(this.u.loc('uHeading'), this.heading);
+    gl.uniform1f(this.u.loc('uIce'), smoothstep(-30, 20, tel.altKm));
     gl.uniform1f(this.u.loc('uNearFlash'), tel.nearFlashStrength);
     gl.uniform1f(this.u.loc('uTotalFlash'), tel.totalFlashEnergy);
     gl.uniform3fv(this.u.loc('uFlashColor'), tel.flashColor);
@@ -603,8 +366,6 @@ export class GlassWeatherPass {
 
     gl.uniform1f(this.u.loc('uWarningLevel'), clamp(tel.pressure.warningLevel, 0.0, 1.0));
     gl.uniform1f(this.u.loc('uIntegrity'), clamp(tel.pressure.integrity, 0.0, 1.0));
-    gl.uniform1f(this.u.loc('uImploded'), tel.pressure.imploded ? 1.0 : 0.0);
-    gl.uniform1f(this.u.loc('uImplosionTimer'), tel.pressure.implosionTimer);
     gl.uniform1f(this.u.loc('uCalmPocket'), tel.pressure.inCalmAnomalyPocket ? 1.0 : 0.0);
 
     gl.uniform1f(this.u.loc('uBlackoutFlash'), clamp(tel.blackoutFlash, 0.0, 1.0));

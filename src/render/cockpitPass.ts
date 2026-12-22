@@ -37,7 +37,7 @@ export function inCraft(tel: ShipTelemetry, d: Vec3): Vec3 {
 }
 
 /** The steady light that falls into the cabin at a height: the rings' and the sky's, the hollow's, the fire's. */
-function lightFromOutside(altKm: number, cloud: number, calm: boolean): { above: Vec3; below: Vec3 } {
+export function lightFromOutside(altKm: number, cloud: number, calm: boolean): { above: Vec3; below: Vec3 } {
   const at: [number, Vec3, Vec3][] = [
     // height, from above, from below
     [90000, [0.016, 0.018, 0.024], [0.010, 0.011, 0.014]],

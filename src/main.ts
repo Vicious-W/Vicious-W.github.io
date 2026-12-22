@@ -14,6 +14,7 @@ import {
   resolvePreset,
 } from './world/atmosphereConfig';
 import { Corona } from './world/corona';
+import { Cracks } from './world/cracks';
 import { ExplorationDirector } from './world/explorationDirector';
 import { FlightController } from './world/flightController';
 import { passage } from './world/gate';
@@ -117,6 +118,7 @@ function bootstrap(): void {
   const flight = new FlightController(canvas);
   const lightning = new LightningSystem();
   const corona = new Corona(GLASS_SPHERE_CENTER, GLASS_SPHERE_RADIUS);
+  const cracks = new Cracks(GLASS_SPHERE_CENTER, GLASS_SPHERE_RADIUS);
   const pressureSystem = new PressureSystem();
   const director = new ExplorationDirector();
   director.setTurns(Number(params.get('turns') ?? 0) || 0); // For checking: how often one has come through.
@@ -365,6 +367,7 @@ function bootstrap(): void {
   const rebootToPreset = (presetName: string) => {
     const p = resolvePreset(presetName) ?? PRESETS.deep;
     pressureSystem.reset();
+    cracks.renew();
     director.reset();
     hullImploded = false;
     setMapZoomed(false);
@@ -570,6 +573,7 @@ function bootstrap(): void {
     lightning.update(dt, cam.eye, cam.forward);
     const pressure = pressureSystem.update(dt, flight.altKm);
     hullImploded = pressure.imploded;
+    cracks.update(dt, pressure.warningLevel, 1 - pressure.integrity, pressure.imploded);
 
     const effectiveCorePower = hullImploded ? 0.0 : exp.gravityCorePower;
     prevCorePower = effectiveCorePower;
@@ -633,6 +637,7 @@ function bootstrap(): void {
       flashDir: lightning.flashDir,
       stElmoIntensity: charge,
       corona: { light: corona.light, events: corona.drainEvents() },
+      crackEvents: cracks.drainEvents(),
       rainIntensity: forceRain ? 0.95 : rawRain,
 
       signalDirWorld,
@@ -723,7 +728,7 @@ function bootstrap(): void {
   function present(telemetry: ShipTelemetry): void {
     const { pressure } = telemetry;
     const cam = flight.getCameraBasis();
-    renderer.renderFrame(flight, lightning, corona, telemetry);
+    renderer.renderFrame(flight, lightning, corona, cracks, telemetry);
     const ahead = flight.vel;
     renderer.probeClouds(
       [

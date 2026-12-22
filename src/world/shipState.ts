@@ -138,6 +138,8 @@ export interface ShipTelemetry {
   flashDir: Vec3;
   /** St. Elmo's fire on the glass: its light in the cabin (craft's frame), and what there is to hear of it. */
   corona: { light: { dir: Vec3; strength: number }; events: { dir: Vec3; power: number; again: boolean }[] };
+  /** Cracks that have just run through the glass (craft's frame). */
+  crackEvents: { dir: Vec3; size: number }[];
   /** Light from something close outside, falling into the cabin. */
   guest: { dir: Vec3; strength: number };
 }

@@ -6,7 +6,7 @@ import { UniformCache, createProgram } from '../core/gl';
 import { Mat4, Vec3 } from '../core/math';
 import { LightningSystem, MAX_VOLUMETRIC_FLASHES } from '../world/lightningSystem';
 
-const COUNT = 1100;
+const COUNT = 1700;
 
 const VERT = `#version 300 es
 precision highp float;
@@ -52,7 +52,7 @@ void main() {
   if (sl < 1e-9 || dot(p, uForward) < 0.002) return;
   side /= sl;
   float size = 0.0000022 * (0.6 + 1.2 * fract(aSeed.w * 91.7));        // two to four millimetres
-  float wide = max(size, length(p) * uPixel * 0.62);
+  float wide = max(size, length(p) * uPixel * 1.25);
   gl_Position = uViewProj * vec4(uCamPos + p + side * (aCorner.y * wide), 1.0);
 
   // One grain's light, spread over the length it runs in that instant.
@@ -85,7 +85,7 @@ in float vAlong;
 in vec3 vLight;
 out vec4 fragColor;
 void main() {
-  float a = exp(-vAcross * vAcross * 3.2) * smoothstep(0.0, 0.25, vAlong) * smoothstep(1.0, 0.75, vAlong);
+  float a = exp(-vAcross * vAcross * 3.2) * smoothstep(0.0, 0.45, vAlong) * smoothstep(1.0, 0.55, vAlong);
   fragColor = vec4(vLight * a, 1.0);
 }
 `;
@@ -142,11 +142,11 @@ export class MistPass {
     const box = 0.13;
     // What falls has a speed of its own; an eye takes in about a sixtieth of a second.
     const fall: Vec3 = [0.006, -0.012, 0.004];
-    const shutter = 1 / 70;
+    const shutter = 1 / 110;
     const away: Vec3 = [(fall[0] - p.camVel[0]) * shutter, (fall[1] - p.camVel[1]) * shutter, (fall[2] - p.camVel[2]) * shutter];
     // Long scratches would only be a blur across the whole glass.
     const len = Math.hypot(...away);
-    const keep = Math.min(1, 0.016 / Math.max(len, 1e-9));
+    const keep = Math.min(1, 0.0085 / Math.max(len, 1e-9));
     const wrap = (v: number) => ((v / box) % 1 + 1) % 1;
     gl.uniformMatrix4fv(this.u.loc('uViewProj'), false, p.viewProj);
     gl.uniform3fv(this.u.loc('uCamPos'), p.camPos);
