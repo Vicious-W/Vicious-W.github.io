@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- The planet's paint: its four channels, and one part of it close up. -->
+<style>body { margin: 0; background: #222; }</style>
+<canvas id="c" width="1800" height="1200"></canvas>
+<script type="module">
+import { FULLSCREEN_VERT, createProgram, createWebGL2Context } from '/src/core/gl.ts';
+import { bakePlanetPaint } from '/src/world/planetPaint.ts';
+const c = document.getElementById('c');
+const gl = createWebGL2Context(c);
+gl.bindVertexArray(gl.createVertexArray());
+const t0 = performance.now(); const tex = bakePlanetPaint(gl); { const p = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p); } window.ms = { first: Math.round(performance.now() - t0) }; const t1 = performance.now(); bakePlanetPaint(gl); { const p = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p); } window.ms.again = Math.round(performance.now() - t1);
+const prog = createProgram(gl, FULLSCREEN_VERT, `#version 300 es
+precision highp float; in vec2 vUv; out vec4 o; uniform sampler2D t; uniform vec4 r; uniform int m;
+void main() { vec4 v = texture(t, r.xy + vUv * r.zw); o = vec4(m == 0 ? v.rrr : m == 1 ? v.ggg : m == 2 ? v.bbb : m == 3 ? v.aaa
+  : mix(mix(vec3(.20,.12,.09), vec3(.62,.36,.22), v.g), vec3(.95,.90,.82), smoothstep(.35,.85,v.r)) * (.6 + .8 * v.b), 1); }`);
+gl.useProgram(prog); gl.bindTexture(gl.TEXTURE_2D, tex);
+const views = [[4, 0, 0, 1, 1], [4, .3, .3, .25, .25], [4, .6, .1, .06, .06], [0, 0, 0, 1, 1], [1, 0, 0, 1, 1], [2, .3, .3, .25, .25]];
+views.forEach(([m, x, y, w, h], i) => { gl.viewport((i % 3) * 600, 600 - Math.floor(i / 3) * 600, 596, 596); gl.uniform1i(gl.getUniformLocation(prog, 'm'), m); gl.uniform4f(gl.getUniformLocation(prog, 'r'), x, y, w, h); gl.drawArrays(gl.TRIANGLES, 0, 3); });
+const flat = document.createElement('canvas'); flat.width = c.width; flat.height = c.height; flat.getContext('2d').drawImage(c, 0, 0); c.replaceWith(flat);
+window.done = true;
+</script>

@@ -42,7 +42,6 @@ import {
   LayerPreset,
   PLANET_RADIUS_KM,
   PRESETS,
-  estimateCloudDensityCPU,
   getSphericalAltKm,
 } from './atmosphereConfig';
 
@@ -156,6 +155,10 @@ export class FlightController {
 
   altKm = 230600;
   localCloudDensity = 0;
+  /** Thin rain, ice or vapour around the craft, 0..1. */
+  localVeil = 0;
+  /** What the picture says the craft is in (from the atmosphere's probes). */
+  private surroundings = { body: 0, veil: 0 };
   turbulence = 0;
   beaconIntensity = 0;
   speedKmS = 0;
@@ -252,7 +255,7 @@ export class FlightController {
 
     this.routeIndex = this.findNextRouteIndex(this.pos);
     this.waypointHoldTimer = 0;
-    const spd = this.throttleToSpeed(this.throttle, this.altKm);
+    const spd = this.throttleToSpeed(this.throttle, this.altKm, this.autoNav);
     if (this.autoNav && this.routeIndex < AUTO_ROUTE.length) {
       const dir = normalize3(sub3(AUTO_ROUTE[this.routeIndex], this.pos));
       this.vel = [dir[0] * spd, dir[1] * spd, dir[2] * spd];
@@ -296,6 +299,11 @@ export class FlightController {
   // Trigger smooth one-key planetary horizon leveling (F key):
   // Rolls the craft cleanly around its current craftForward axis until the console sits level
   // with the planet's local horizontal plane — zero change to nose aim or inertial velocity!
+  /** The cloud the craft is really in, as drawn: 0 clear .. 1 the thick of it; and thin veils. */
+  setSurroundings(body: number, veil: number): void {
+    this.surroundings = { body, veil };
+  }
+
   triggerHorizonLevel(): void {
     this.levelingHorizon = true;
   }
@@ -393,10 +401,11 @@ export class FlightController {
 
   // Altitude-adaptive gravity drive reference speed (km/s), tuned for a cohesive ~6-minute full-journey cruise
   // across the 70,000 km gas giant with automatic precision slowdown near fine landmarks!
-  private throttleToSpeed(t: number, altKm: number): number {
+  private throttleToSpeed(t: number, altKm: number, auto = false): number {
     const aboveAtmo = Math.max(0, altKm - 102.0);
     const belowCloud = Math.max(0, -135.0 - altKm);
-    const orbitalCruise = aboveAtmo * 0.185;
+    // On its own the craft lets the giant grow slowly: about a hundred seconds down to its air.
+    const orbitalCruise = aboveAtmo * (auto ? 0.115 : 0.185);
     const deepEntryBoost = smoothstep(-132.0, -240.0, altKm) * 5.8;
     const deepSlip = belowCloud * 0.16 + deepEntryBoost;
     const atmoMax = 2.65;
@@ -659,7 +668,7 @@ export class FlightController {
     this.craftQuat = quatSlerp(this.craftQuat, targetQuat, slerpAlpha);
     this.syncBasisFromQuat();
 
-    const spd = this.throttleToSpeed(this.throttle, this.altKm);
+    const spd = this.throttleToSpeed(this.throttle, this.altKm, true);
     // Smooth arrival braking for landmark observation holds AND the final Abyssal Origin vantage.
     // Note: getLandmarkProximitySpeedCap() already scales speed smoothly from 9 km down to precision docking range,
     // so only brake sharply in the final ~3.5 * captureDist to avoid double-braking 400m early!
@@ -923,8 +932,9 @@ export class FlightController {
       }
     }
 
-    const rawDensity = estimateCloudDensityCPU(this.pos, this.elapsed);
-    this.localCloudDensity = damp(this.localCloudDensity, rawDensity, 2.5, safeDt);
+    const inClouds = this.altKm < 110 && this.altKm > -138;
+    this.localCloudDensity = damp(this.localCloudDensity, inClouds ? this.surroundings.body : 0, 3.2, safeDt);
+    this.localVeil = damp(this.localVeil, inClouds ? this.surroundings.veil : 0, 3.2, safeDt);
     const stormDepthFactor = smoothstep(98.0, 48.0, this.altKm);
     const targetTurb =
       this.localCloudDensity * 0.72 + stormDepthFactor * 0.14 + nearFlashStrength * 0.32;

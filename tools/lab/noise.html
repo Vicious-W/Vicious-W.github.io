@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- Figures of the baked noise textures (mean, spread, percentiles per channel), for choosing thresholds. -->
+<canvas id="c" width="128" height="128"></canvas>
+<script type="module">
+import { FULLSCREEN_VERT, createProgram, createWebGL2Context } from '/src/core/gl.ts';
+import { createVolumeTextures } from '/src/world/volumeTextures.ts';
+const gl = createWebGL2Context(document.getElementById('c'));
+gl.bindVertexArray(gl.createVertexArray());
+const v = createVolumeTextures(gl);
+const prog = createProgram(gl, FULLSCREEN_VERT, `#version 300 es
+precision highp float; precision highp sampler3D; in vec2 vUv; out vec4 o; uniform sampler3D t; uniform float z;
+void main() { o = texture(t, vec3(vUv, z)); }`);
+gl.useProgram(prog); gl.viewport(0, 0, 128, 128);
+const px = new Uint8Array(128 * 128 * 4);
+window.stats = {};
+for (const [name, tex] of [['shape', v.shapeTex3D], ['curl', v.curlTex3D]]) {
+  gl.bindTexture(gl.TEXTURE_3D, tex);
+  const h = [0, 1, 2, 3].map(() => new Float64Array(256)); let n = 0;
+  for (let s = 0; s < 16; s++) {
+    gl.uniform1f(gl.getUniformLocation(prog, 'z'), (s + 0.5) / 16); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.readPixels(0, 0, 128, 128, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    for (let i = 0; i < px.length; i += 4) { for (let c = 0; c < 4; c++) h[c][px[i + c]]++; n++; }
+  }
+  window.stats[name] = h.map((a) => {
+    let m = 0, q = 0; for (let i = 0; i < 256; i++) { m += a[i] * i / n; } for (let i = 0; i < 256; i++) q += a[i] * (i - m) ** 2 / n;
+    const at = (p) => { let s = 0; for (let i = 0; i < 256; i++) { s += a[i]; if (s >= p * n) return +(i / 255).toFixed(3); } };
+    return { mean: +(m / 255).toFixed(3), sd: +(Math.sqrt(q) / 255).toFixed(3), p01: at(.01), p10: at(.1), p50: at(.5), p90: at(.9), p99: at(.99) };
+  });
+}
+window.done = true;
+</script>

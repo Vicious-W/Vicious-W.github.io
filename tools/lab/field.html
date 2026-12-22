@@ -1,0 +1,57 @@
+<!doctype html>
+<!-- Maps and cuts of the cloud field, to design the lie of the land without flying through it.
+     White: cloud (greyer = deeper inside), blue: thin veil, red dots: the way down. ?t=seconds -->
+<style>body { margin: 0; background: #222; }</style>
+<canvas id="c"></canvas>
+<script type="module">
+import { FULLSCREEN_VERT, createProgram, createWebGL2Context } from '/src/core/gl.ts';
+import { createVolumeTextures } from '/src/world/volumeTextures.ts';
+import { CLOUD_FIELD_GLSL } from '/src/world/cloudField.ts';
+const time = Number(new URLSearchParams(location.search).get('t') ?? 0);
+const route = [[0, 148, 115], [4, 86, -30], [12, 62, -110], [18, 52, -165], [10, 12, -210], [65.5, 6.4, -283.5], [-14, -18, -298], [-24, -54, -355], [-26, -130, -362]];
+const W = 620, H = 400, cols = 3;
+// plan at an altitude: { h }, cut along x at a z: { z }, cut along z at an x: { x }
+const views = [{ h: 84 }, { h: 62 }, { h: 44 }, { h: 14 }, { h: -14 }, { h: -60 }, { x: 11 }, { z: -295 }, { z: -110 }];
+const c = document.getElementById('c');
+c.width = W * cols; c.height = H * Math.ceil(views.length / cols);
+const gl = createWebGL2Context(c);
+gl.bindVertexArray(gl.createVertexArray());
+const v = createVolumeTextures(gl);
+const prog = createProgram(gl, FULLSCREEN_VERT, `#version 300 es
+precision highp float; precision highp int; precision highp sampler3D;
+in vec2 vUv; out vec4 o; uniform sampler3D uShapeTex; uniform float uTime; uniform vec3 uA, uU, uV; uniform vec3 uRoute[${route.length}]; uniform float uPlane;
+${CLOUD_FIELD_GLSL}
+void main() {
+  vec3 q = uA + uU * vUv.x + uV * vUv.y;
+  vec4 f = cloudField(q);
+  vec3 sky = mix(vec3(0.05, 0.06, 0.09), vec3(0.10, 0.25, 0.45), f.w);
+  vec3 cloud = mix(vec3(0.92), vec3(0.45), clamp(f.x / 26.0, 0.0, 1.0)) * mix(vec3(1), vec3(1.0, 0.72, 0.52), f.z) * mix(vec3(1), vec3(0.8, 0.9, 1.0), f.y * 0.6);
+  vec3 col = mix(sky, cloud, smoothstep(-0.8, 0.8, f.x));
+  // isolines of the distance outside, every 10 km
+  if (f.x < 0.0) col += 0.06 * smoothstep(0.92, 1.0, abs(fract(f.x / 10.0) * 2.0 - 1.0));
+  for (int i = 0; i < ${route.length}; i++) {
+    vec3 d = uRoute[i] - q; vec3 n = normalize(cross(uU, uV));
+    float off = abs(dot(d, n)); d -= n * dot(d, n);
+    if (length(d) < 4.0) col = mix(vec3(1, 0.15, 0.1), vec3(1, 0.7, 0.2), clamp(off / 40.0, 0.0, 1.0));
+  }
+  o = vec4(col, 1);
+}`);
+gl.useProgram(prog);
+gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_3D, v.shapeTex3D);
+const u = (n) => gl.getUniformLocation(prog, n);
+gl.uniform1f(u('uTime'), time);
+gl.uniform3fv(u('uRoute'), route.flat());
+views.forEach((w, i) => {
+  gl.viewport((i % cols) * W, c.height - (Math.floor(i / cols) + 1) * H, W - 4, H - 4);
+  const s = 700; // km across
+  if (w.h !== undefined) { gl.uniform3f(u('uA'), -s / 2 + 20, w.h, 10 - 240 + (s * H / W) / 2); gl.uniform3f(u('uU'), s, 0, 0); gl.uniform3f(u('uV'), 0, 0, -s * H / W); }
+  if (w.x !== undefined) { gl.uniform3f(u('uA'), w.x, -145, 150); gl.uniform3f(u('uU'), 0, 0, -400 * W / H * 0.645); gl.uniform3f(u('uV'), 0, 258, 0); }
+  if (w.z !== undefined) { gl.uniform3f(u('uA'), 70 - 200, -145, w.z); gl.uniform3f(u('uU'), 400, 0, 0); gl.uniform3f(u('uV'), 0, 258, 0); }
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+});
+// Keep the picture readable by toDataURL.
+const flat = document.createElement('canvas'); flat.width = c.width; flat.height = c.height;
+flat.getContext('2d').drawImage(c, 0, 0);
+c.replaceWith(flat);
+window.done = true;
+</script>

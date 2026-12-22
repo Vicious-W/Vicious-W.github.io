@@ -17,7 +17,7 @@ export interface LayerPreset {
 }
 
 export const PLANET_RADIUS_KM = 70000.0;
-export const PLANET_CLOUD_TOP_R = PLANET_RADIUS_KM + 90.0;
+export const PLANET_CLOUD_TOP_R = PLANET_RADIUS_KM + 74.0;
 export const PLANET_ATMO_OUTER_R = PLANET_RADIUS_KM + 1650.0;
 export const PLANET_CENTER: Vec3 = [0.0, -PLANET_RADIUS_KM, 0.0];
 
@@ -309,34 +309,4 @@ export function getLayerName(altKm: number): string {
   if (altKm >= -12000.0) return 'Layer 4 · Supercritical Hydrogen Ocean';
   if (altKm >= -48000.0) return 'Layer 4 · Metallic Hydrogen Dynamo';
   return 'Layer 4 · Planetary Core Boundary';
-}
-
-export function estimateCloudDensityCPU(pos: Vec3, time: number): number {
-  const alt = getSphericalAltKm(pos);
-  if (alt > 106.0) return 0;
-
-  const cirrus = Math.exp(-Math.pow((alt - 97.0) / 5.5, 2)) * 0.22;
-
-  let deck1 = 0;
-  if (alt > 32.0 && alt < 95.0) {
-    const t = (alt - 33.0) / 61.0;
-    const prof = Math.sin(Math.min(1, Math.max(0, t)) * Math.PI);
-    const wave =
-      0.5 +
-      0.28 * Math.sin(pos[0] * 0.018 + time * 0.012) * Math.cos(pos[2] * 0.016 - time * 0.01) +
-      0.22 * Math.sin((pos[0] + pos[2]) * 0.032 + alt * 0.06);
-    deck1 = Math.max(0, Math.min(1, prof * (wave + 0.16)));
-  }
-
-  const dx = pos[0] - LANDMARKS.vortexCenter[0];
-  const dz = pos[2] - LANDMARKS.vortexCenter[2];
-  const rVortex = Math.hypot(dx, dz);
-  const vortex = alt > -32.0 && alt < 38.0 ? Math.exp(-Math.pow((rVortex - 32.0) / 22.0, 2)) * 0.58 : 0;
-
-  let lower = 0;
-  if (alt < -24.0) {
-    lower = Math.min(1, (-24.0 - alt) * 0.05) * (0.5 + 0.35 * Math.sin(pos[0] * 0.015 + pos[2] * 0.014));
-  }
-
-  return Math.min(1, Math.max(cirrus, deck1, vortex, lower));
 }

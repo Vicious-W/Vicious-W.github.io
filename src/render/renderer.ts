@@ -1,10 +1,9 @@
-// Orchestrates all WebGL2 render passes for Night Flight (M1 + M2):
-// 1. Full-res Star System A sky, rings, outpost planet, 70,000 km Jupiter & deep interior -> skyRT
-// 2. Half-res volumetric gas giant fluid clouds + MRT depth -> cloudRawRT
-// 3. Temporal cloud reprojection resolve -> cloudHistRT[writeIdx]
-// 4. Full-res additive 3D branching lightning bolts + near-field mist advection -> fxRT
-// 5. Linear HDR composite (hdrRT) + GlassWeatherPass -> CockpitPass -> HoloGlobePass
-// 6. 3-tier Dual-Kawase optical bloom + ACES Filmic Tone Mapping + Blue-Noise dither -> screen
+// One frame, pass by pass:
+//  1. sky, stars, rings, the planet from outside, the deep interior          -> skyRT (full)
+//  2. the clouds (atmospherePass.ts)                                         -> full resolution
+//  3. lightning channels and what drifts past close by                       -> fxRT (full, additive)
+//  4. composite in linear light, then what is out there, the glass, the cabin, the map
+//  5. bloom, tone curve, dither                                              -> screen
 
 import {
   RenderTarget,
@@ -13,9 +12,8 @@ import {
   destroyRenderTarget,
 } from '../core/gl';
 import {
-  Mat4,
+  Vec3,
   mat4FromBasis,
-  mat4Identity,
   mat4Multiply,
   mat4Perspective,
 } from '../core/math';
@@ -25,7 +23,7 @@ import { LightningSystem } from '../world/lightningSystem';
 import { ShipTelemetry } from '../world/shipState';
 import { VolumeTextures, createVolumeTextures } from '../world/volumeTextures';
 import { BoltPass } from './boltPass';
-import { CloudPass } from './cloudPass';
+import { AtmospherePass, Probe } from './atmospherePass';
 import { CockpitPass, CockpitRenderParams } from './cockpitPass';
 import { CompositePass } from './compositePass';
 import { EntityPass } from './entityPass';
@@ -44,7 +42,7 @@ export class NightFlightRenderer {
   private volumes: VolumeTextures;
 
   private skyPass: SkyPass;
-  private cloudPass: CloudPass;
+  private atmosphere: AtmospherePass;
   private boltPass: BoltPass;
   private mistPass: MistPass;
   private entityPass: EntityPass;
@@ -55,13 +53,12 @@ export class NightFlightRenderer {
 
   private skyRT: RenderTarget | null = null;
   private fxRT: RenderTarget | null = null;
-  private cloudRawRT: RenderTarget | null = null;
-  private cloudHistRT: [RenderTarget | null, RenderTarget | null] = [null, null];
 
-  private histWriteIdx = 0;
-  private prevViewProj: Mat4 = mat4Identity();
-  private resetHistory = true;
   private frameCount = 0;
+
+  /** Checking aids: leave out the cabin and its glass, or what is out there. */
+  hideCabin = false;
+  hideEntities = false;
 
   width = 1;
   height = 1;
@@ -77,7 +74,7 @@ export class NightFlightRenderer {
 
     this.volumes = createVolumeTextures(gl);
     this.skyPass = new SkyPass(gl);
-    this.cloudPass = new CloudPass(gl);
+    this.atmosphere = new AtmospherePass(gl);
     this.boltPass = new BoltPass(gl);
     this.mistPass = new MistPass(gl);
     this.entityPass = new EntityPass(gl);
@@ -90,7 +87,17 @@ export class NightFlightRenderer {
   }
 
   invalidateHistory(): void {
-    this.resetHistory = true;
+    this.atmosphere.invalidate();
+  }
+
+  /** Asks what the clouds are like at some places; the answers come a frame or two later. */
+  probeClouds(points: Vec3[], time: number): void {
+    this.atmosphere.probe(points, this.volumes, time);
+  }
+
+  /** The latest answers, once: null until new ones have come. */
+  takeCloudAnswers(): { at: Vec3; probe: Probe }[] | null {
+    return this.atmosphere.takeAnswers();
   }
 
   // Exact craft-local 3D screen-space hit-test against the 3D Radar Planetary Map (compact or zoomed).
@@ -144,32 +151,22 @@ export class NightFlightRenderer {
     this.width = w;
     this.height = h;
 
-    const aspect = w / h;
-    this.cloudWidth = Math.max(480, Math.min(1360, Math.round(w * 0.54)));
-    this.cloudHeight = Math.max(270, Math.round(this.cloudWidth / aspect));
-
     destroyRenderTarget(gl, this.skyRT);
     destroyRenderTarget(gl, this.fxRT);
-    destroyRenderTarget(gl, this.cloudRawRT);
-    destroyRenderTarget(gl, this.cloudHistRT[0]);
-    destroyRenderTarget(gl, this.cloudHistRT[1]);
 
     const rgba16f = { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT };
-    const r16f = { internalFormat: gl.R16F, format: gl.RED, type: gl.HALF_FLOAT, filter: gl.NEAREST };
 
     this.skyRT = createRenderTarget(gl, w, h, [rgba16f]);
     this.fxRT = createRenderTarget(gl, w, h, [rgba16f]);
-    this.cloudRawRT = createRenderTarget(gl, this.cloudWidth, this.cloudHeight, [rgba16f, r16f]);
-    this.cloudHistRT[0] = createRenderTarget(gl, this.cloudWidth, this.cloudHeight, [rgba16f]);
-    this.cloudHistRT[1] = createRenderTarget(gl, this.cloudWidth, this.cloudHeight, [rgba16f]);
-
+    this.atmosphere.resize(w, h);
+    this.cloudWidth = this.atmosphere.width;
+    this.cloudHeight = this.atmosphere.height;
     this.compositePass.resize(w, h);
-    this.resetHistory = true;
   }
 
   renderFrame(flight: FlightController, lightning: LightningSystem, telemetry: ShipTelemetry): void {
     this.resize();
-    if (!this.skyRT || !this.fxRT || !this.cloudRawRT || !this.cloudHistRT[0] || !this.cloudHistRT[1]) {
+    if (!this.skyRT || !this.fxRT) {
       return;
     }
 
@@ -193,61 +190,32 @@ export class NightFlightRenderer {
       shapeTex3D: this.volumes.shapeTex3D,
       camRelCenter: pRel.oc,
       cCloudTop: pRel.cCloudTop,
-      cAtmoOuter: pRel.cAtmoOuter,
       camAltKm: pRel.altKm,
       right: cam.right,
       up: cam.up,
       forward: cam.forward,
       tanHalfFov: TAN_HALF_FOV,
       aspect,
+      height: this.height,
       time: flight.elapsed,
       globalFlash: lightning.totalEnergy,
     });
 
-    // 2. Half-res Volumetric Cloud Raymarch + MRT Cloud Depth
+    // 2. The clouds: volumes that follow the craft, the march, the full-resolution resolve.
     gl.bindVertexArray(this.emptyVao);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.cloudRawRT.fbo);
-    gl.viewport(0, 0, this.cloudWidth, this.cloudHeight);
-    this.cloudPass.renderRaymarch({
+    this.atmosphere.render({
       volumes: this.volumes,
       lightning,
       camPos: cam.eye,
       camRelCenter: pRel.oc,
-      cVolCeiling: pRel.cVolCeiling,
-      camAltKm: pRel.altKm,
+      ceiling: pRel.cVolCeiling,
+      altKm: pRel.altKm,
       right: cam.right,
       up: cam.up,
       forward: cam.forward,
       tanHalfFov: TAN_HALF_FOV,
       aspect,
       time: flight.elapsed,
-      frame: this.frameCount,
-      width: this.cloudWidth,
-      height: this.cloudHeight,
-      beaconIntensity: flight.beaconIntensity,
-    });
-
-    // 3. Temporal Reprojection Resolve
-    const readIdx = 1 - this.histWriteIdx;
-    const writeRT = this.cloudHistRT[this.histWriteIdx]!;
-    const readRT = this.cloudHistRT[readIdx]!;
-
-    gl.bindVertexArray(this.emptyVao);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, writeRT.fbo);
-    gl.viewport(0, 0, this.cloudWidth, this.cloudHeight);
-    this.cloudPass.renderTemporalResolve({
-      currCloudTex: this.cloudRawRT.textures[0],
-      currDepthTex: this.cloudRawRT.textures[1],
-      prevHistoryTex: readRT.textures[0],
-      camPos: cam.eye,
-      right: cam.right,
-      up: cam.up,
-      forward: cam.forward,
-      tanHalfFov: TAN_HALF_FOV,
-      aspect,
-      prevViewProj: this.prevViewProj,
-      flashDelta: lightning.flashDelta,
-      resetHistory: this.resetHistory,
     });
 
     // 4. Full-res Additive Exterior FX: 3D Branching Lightning Bolts + Near-Field Vapor/Ice Advection
@@ -262,8 +230,8 @@ export class NightFlightRenderer {
       camPos: cam.eye,
       width: this.width,
       height: this.height,
-      cloudDepthTex: this.cloudRawRT.textures[1],
-      cloudTex: writeRT.textures[0],
+      cloudDepthTex: this.atmosphere.depth,
+      cloudTex: this.atmosphere.colour,
     });
 
     this.mistPass.render({
@@ -298,7 +266,7 @@ export class NightFlightRenderer {
     gl.bindVertexArray(this.emptyVao);
     this.compositePass.render({
       skyTex: this.skyRT.textures[0],
-      cloudTex: writeRT.textures[0],
+      cloudTex: this.atmosphere.colour,
       fxTex: this.fxRT.textures[0],
       blueNoiseTex: this.volumes.blueNoiseTex2D,
       width: this.width,
@@ -308,7 +276,7 @@ export class NightFlightRenderer {
       renderHdrOverlay: () => {
         // 1. World-space 3D anomalies & entities in Linear HDR (cloud-depth occluded, lightning backlit,
         //    Einstein gravitational lensing, pre-bloom) strictly BEFORE glass dome & cockpit hardware!
-        this.entityPass.render({
+        if (!this.hideEntities) this.entityPass.render({
           camPos: cam.eye,
           right: cam.right,
           up: cam.up,
@@ -316,14 +284,15 @@ export class NightFlightRenderer {
           tanHalfFov: TAN_HALF_FOV,
           aspect,
           time: flight.elapsed,
-          cloudDepthTex: this.cloudRawRT!.textures[1],
-          cloudTex: writeRT.textures[0],
+          cloudDepthTex: this.atmosphere.depth,
+          cloudTex: this.atmosphere.colour,
           skyTex: this.skyRT!.textures[0],
           lightning,
           entities: telemetry.worldEntities,
           blackoutIntensity: telemetry.blackoutIntensity,
         });
         gl.bindVertexArray(this.emptyVao);
+        if (this.hideCabin) return;
         // 2. Glass weather on outer/inner dome -> Opaque pedestal & glass Fresnel -> Floating 3D HoloGlobe!
         this.glassWeatherPass.render(cockpitParams);
         this.cockpitPass.render(cockpitParams);
@@ -331,9 +300,6 @@ export class NightFlightRenderer {
       },
     });
 
-    this.prevViewProj = viewProj;
-    this.histWriteIdx = readIdx;
-    this.resetHistory = false;
     this.frameCount++;
   }
 
@@ -341,11 +307,8 @@ export class NightFlightRenderer {
     const gl = this.gl;
     destroyRenderTarget(gl, this.skyRT);
     destroyRenderTarget(gl, this.fxRT);
-    destroyRenderTarget(gl, this.cloudRawRT);
-    destroyRenderTarget(gl, this.cloudHistRT[0]);
-    destroyRenderTarget(gl, this.cloudHistRT[1]);
     this.skyPass.dispose();
-    this.cloudPass.dispose();
+    this.atmosphere.dispose();
     this.boltPass.dispose();
     this.mistPass.dispose();
     this.entityPass.dispose();

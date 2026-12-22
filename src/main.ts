@@ -2,7 +2,7 @@
 // Interactive Draggable Physical Throttle Lever, URL deep-linking, and ?debug=1 telemetry.
 
 import { SoundEngine } from './audio/soundEngine';
-import { Vec3, clamp, damp, len3, normalize3, smoothstep, sub3 } from './core/math';
+import { Vec3, add3, clamp, damp, len3, normalize3, scale3, smoothstep, sub3 } from './core/math';
 import { NightFlightRenderer } from './render/renderer';
 import { PersonalLogbook } from './ui/logbook';
 import {
@@ -74,6 +74,9 @@ declare global {
   }
 }
 
+/** The first of the cloud probes are for the craft itself: where it is and where it will be. */
+const CRAFT_PROBES = 4;
+
 function formatPressure(bar: number): string {
   if (bar < 0.01) return '0.00 bar';
   if (bar < 1000) return `${bar.toFixed(1)} bar`;
@@ -106,6 +109,8 @@ function bootstrap(): void {
   }
 
   const renderer = new NightFlightRenderer(canvas);
+  renderer.hideCabin = params.get('cabin') === '0';
+  renderer.hideEntities = params.get('entities') === '0';
   const flight = new FlightController(canvas);
   const lightning = new LightningSystem();
   const pressureSystem = new PressureSystem();
@@ -148,6 +153,19 @@ function bootstrap(): void {
   }
   if (pitchParam !== null && !Number.isNaN(Number(pitchParam))) {
     flight.lookPitch = (Number(pitchParam) * Math.PI) / 180;
+  }
+
+  // Any place, for looking at it: ?at=x,altitude,z&head=degrees&tilt=degrees (nothing moves by itself).
+  const atParam = params.get('at')?.split(',').map(Number);
+  if (atParam && atParam.length === 3 && atParam.every(Number.isFinite)) {
+    const [x, alt, z] = atParam;
+    flight.applyPreset({
+      name: 'at', label: 'at',
+      pos: [x, alt + (x * x + z * z) / 140000, z],
+      yaw: (Number(params.get('head') ?? 0) * Math.PI) / 180,
+      pitch: (Number(params.get('tilt') ?? 0) * Math.PI) / 180,
+      throttle: 0, autoNav: false,
+    });
   }
 
   if (resolvedEvent) {
@@ -487,6 +505,17 @@ function bootstrap(): void {
   }
 
   function simulate(dt: number): ShipTelemetry {
+    // What the clouds are like here and around, as they were drawn a moment ago.
+    const answers = renderer.takeCloudAnswers();
+    if (answers && answers.length > CRAFT_PROBES) {
+      const near = answers.slice(0, CRAFT_PROBES).map((a) => a.probe);
+      flight.setSurroundings(
+        near.reduce((sum, p) => sum + p.body, 0) / CRAFT_PROBES,
+        near.reduce((sum, p) => sum + p.veil, 0) / CRAFT_PROBES
+      );
+      lightning.learn(answers.slice(CRAFT_PROBES).map((a) => ({ at: a.at, far: a.probe.far })), flight.pos);
+    }
+
     if (!hullImploded) {
       flight.update(dt, lightning.nearFlashStrength, prevCorePower);
     }
@@ -687,6 +716,17 @@ function bootstrap(): void {
     const { pressure } = telemetry;
     const cam = flight.getCameraBasis();
     renderer.renderFrame(flight, lightning, telemetry);
+    const ahead = flight.vel;
+    renderer.probeClouds(
+      [
+        cam.eye,
+        add3(cam.eye, scale3(ahead, 0.12)),
+        add3(cam.eye, scale3(ahead, 0.3)),
+        add3(cam.eye, scale3(ahead, 0.5)),
+        ...lightning.candidates(28, cam.eye, cam.forward),
+      ],
+      flight.elapsed
+    );
     soundEngine.update(telemetry, cam.right, cam.forward);
     logbook.update(telemetry, onRebootSafe, onRebootOrbit);
 

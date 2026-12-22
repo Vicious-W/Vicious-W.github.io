@@ -1,0 +1,845 @@
+// The giant's clouds, drawn from three volumes that follow the craft and one march through them:
+//
+//  1. field  256x256x128, 3 x 3 x 2 km: the signed distance into cloud (world/cloudField.ts). A few
+//     layers are evaluated anew every frame, so it follows the craft and turns with the storms.
+//  2. light  128x128x64: how much of the rings' light from above, and of the glow from below, reaches
+//     each place through the cloud around it.
+//  3. flash  128x128x64: for each of four lightnings, how much of its light gets there. It is worked
+//     out once, when the lightning strikes, so its light comes from inside the clouds, stops at their
+//     walls and streams through their gaps.
+//  4. march  half resolution: strides through clear air by the distance field, short steps in cloud.
+//  5. resolve  full resolution: every frame looks through a slightly different point of each pixel, and
+//     the history of them is gathered into a picture twice as fine as the march.
+
+import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget } from '../core/gl';
+import { Vec3, sub3 } from '../core/math';
+import { CLOUD_FIELD_GLSL, FIELD, FIELD_REACH, FIELD_SAMPLE_GLSL } from '../world/cloudField';
+import { FAR_FLICKERS, LightningSystem, MAX_VOLUMETRIC_FLASHES } from '../world/lightningSystem';
+import { VolumeTextures } from '../world/volumeTextures';
+
+const LIGHT = Object.freeze({ side: 128, layers: 64 });
+/** Layers made anew each frame, of the field and of the light: the whole of both in 32 frames. */
+const FIELD_LAYERS_PER_FRAME = 4;
+const LIGHT_LAYERS_PER_FRAME = 2;
+
+const n1 = (v: number) => v.toFixed(1);
+
+/** The direction the rings' light comes from (they stand almost overhead at the dive). */
+export const RING_LIGHT_GLSL = 'const vec3 RING_LIGHT = vec3(-0.3511, 0.8716, -0.3423);';
+
+// Where a layer's pixel lies in the world: the repeat of its cell that is nearest to the craft.
+const LAYER_GLSL = `
+uniform vec2 uCenter;
+uniform float uLayer;
+vec3 layerPoint(float side, float layers) {
+  vec2 cell = gl_FragCoord.xy * (${n1(FIELD.width)} / side);
+  vec2 at = cell + ${n1(FIELD.width)} * floor((uCenter - cell) / ${n1(FIELD.width)} + 0.5);
+  return vec3(at.x, ${n1(FIELD.bottom)} + (uLayer + 0.5) * (${n1(FIELD.height)} / layers), at.y);
+}
+`;
+
+const FIELD_FRAG = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler3D;
+out vec4 fragColor;
+uniform sampler3D uShapeTex;
+uniform float uTime;
+${LAYER_GLSL}
+${CLOUD_FIELD_GLSL}
+void main() { fragColor = cloudField(layerPoint(${n1(FIELD.side)}, ${n1(FIELD.layers)})); }
+`;
+
+// What a light on its way through the clouds loses per km, from the field alone.
+const HAZY_GLSL = `
+float thickness(vec3 q) {
+  vec4 f = fieldAt(q);
+  return 0.30 * smoothstep(-2.0, 5.0, f.x) + 0.012 * f.w;
+}
+`;
+
+const LIGHT_FRAG = `#version 300 es
+precision highp float;
+precision highp sampler3D;
+out vec4 fragColor;
+${FIELD_SAMPLE_GLSL}
+${LAYER_GLSL}
+${HAZY_GLSL}
+${RING_LIGHT_GLSL}
+float along(vec3 q, vec3 dir) {
+  float tau = 0.0, s = 1.5, ds = 3.4;
+  for (int i = 0; i < 9; i++) {
+    tau += thickness(q + dir * s) * ds;
+    s += ds * 1.15;
+    ds *= 1.36;
+  }
+  return tau;
+}
+void main() {
+  vec3 q = layerPoint(${n1(LIGHT.side)}, ${n1(LIGHT.layers)});
+  // Light goes round corners in cloud: it is lost far more slowly than a straight ray would lose it.
+  float rings = exp(-along(q, RING_LIGHT) * 0.30);
+  float dome = 0.0, floor_ = 0.0, round = 0.0;
+  for (int i = 0; i < 4; i++) {
+    float a = 0.4 + float(i) * 1.5708;
+    vec3 side = vec3(cos(a), 0.0, sin(a));
+    dome += exp(-along(q, normalize(side * 0.9 + vec3(0.0, 0.8, 0.0))) * 0.34);
+    floor_ += exp(-along(q, normalize(side * 0.85 - vec3(0.0, 0.9, 0.0))) * 0.30);
+    round += thickness(q + side * 10.0) + thickness(q - side.zyx * 5.0 + vec3(0.0, float(i & 1) * 8.0 - 4.0, 0.0));
+  }
+  float under = exp(-along(q, vec3(0.0, -1.0, 0.0)) * 0.26);
+  fragColor = vec4(0.62 * rings + 0.095 * dome, 0.45 * under + 0.1375 * floor_, exp(-round * 0.55), 1.0);
+}
+`;
+
+const FLASH_FRAG = `#version 300 es
+precision highp float;
+precision highp sampler3D;
+out vec4 fragColor;
+${FIELD_SAMPLE_GLSL}
+${LAYER_GLSL}
+${HAZY_GLSL}
+uniform vec3 uFrom;   // the channel's two ends, (x, altitude, z)
+uniform vec3 uTo;
+void main() {
+  vec3 q = layerPoint(${n1(LIGHT.side)}, ${n1(LIGHT.layers)});
+  vec3 ab = uTo - uFrom;
+  float k = clamp(dot(q - uFrom, ab) / max(dot(ab, ab), 1e-3), 0.0, 1.0);
+  vec3 way = uFrom + ab * k - q;
+  float len = length(way);
+  float tau = 0.0;
+  for (int i = 0; i < 12; i++) tau += thickness(q + way * ((float(i) + 0.5) / 12.0));
+  tau *= len / 12.0;
+  // The fourth root: eight bits then hold both the lit side and the last light deep in shadow.
+  fragColor = vec4(exp(-0.25 * tau));
+}
+`;
+
+/** Everything a pass needs to know how much light crosses the clouds between two points. */
+export const CLOUD_DETAIL_GLSL = `
+uniform sampler3D uShapeTex;
+uniform sampler3D uCurlTex;
+uniform float uTime;
+
+// The cloud's finer relief, added to the field's distance (km). Smooth swells far off; close by,
+// billows and drawn-out wisps.
+float relief(vec3 q, float t, float ribbon) {
+  vec3 p = q + vec3(0.10, 0.015, 0.04) * uTime;
+  p += (textureLod(uCurlTex, p / 67.0, 0.0).rgb - 0.5) * 8.0;
+  vec4 a = textureLod(uShapeTex, p / vec3(34.0, 25.0, 34.0), 0.0);
+  float d = (mix(a.r, 0.6 * a.g + 0.4 * a.a, ribbon) - 0.5) * 9.5;
+  float near = smoothstep(110.0, 26.0, t);
+  if (near > 0.0) {
+    vec4 b = textureLod(uShapeTex, p / vec3(8.3, 6.9, 8.3) + 0.37, 0.0);
+    d += (mix(0.65 * b.b + 0.35 * b.g, b.a, 0.25 + 0.55 * ribbon) - 0.5) * 3.0 * near;
+    float close = smoothstep(16.0, 4.0, t);
+    if (close > 0.0) {
+      vec4 e = textureLod(uShapeTex, p / 2.1 + 0.11, 0.0);
+      d += (0.5 * e.g + 0.5 * e.a - 0.5) * 1.1 * close;
+    }
+  }
+  return d;
+}
+
+const float THICK = 0.46;   // the most a cloud takes from a ray, per km
+float cloudBody(float d) { float b = smoothstep(0.0, 6.0, d); return THICK * b * (0.35 + 0.65 * b); }
+`;
+
+const MARCH_FRAG = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler3D;
+
+in vec2 vUv;
+layout(location = 0) out vec4 outCloud;   // rgb: light, a: what gets through
+layout(location = 1) out vec4 outDepth;   // r: distance (km) of what is seen
+
+uniform sampler3D uLight;
+uniform sampler3D uFlashVol;
+uniform sampler2D uJitterTex;
+
+uniform vec3 uCamPos;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec3 uCamForward;
+uniform vec3 uCamRelCenter;
+uniform float uCeiling;        // (distance to the centre)^2 - (radius of the clouds' top)^2, exact
+uniform float uTanHalfFov;
+uniform float uAspect;
+uniform vec2 uRes;
+uniform vec2 uJitter;
+uniform int uFrame;
+uniform float uFade;           // 0 far out in space .. 1 near and inside the clouds
+uniform float uDeep;           // 0..1 how much the glow from below has woken
+uniform int uFlashOn;
+uniform vec4 uFlashPos[${MAX_VOLUMETRIC_FLASHES}];   // xyz: (x, altitude, z), w: reach (km)
+uniform vec4 uFlashEnd[${MAX_VOLUMETRIC_FLASHES}];
+uniform vec4 uFlashCol[${MAX_VOLUMETRIC_FLASHES}];   // rgb, w: power now
+uniform vec4 uFarPos[${FAR_FLICKERS}];
+uniform vec4 uFarCol[${FAR_FLICKERS}];
+
+${FIELD_SAMPLE_GLSL}
+${CLOUD_DETAIL_GLSL}
+${RING_LIGHT_GLSL}
+
+const float TOP = 108.0;
+const float REACH = ${n1(FIELD_REACH)};
+const vec3 SKY_LIGHT = vec3(0.078, 0.090, 0.116);
+
+float hg(float c, float g) {
+  float g2 = g * g;
+  return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5);   // 1 for an even spread
+}
+
+vec3 lightAt(vec3 q) {
+  return textureLod(uLight, vec3(q.x, q.z, q.y - ${n1(FIELD.bottom)}) * FIELD_INV, 0.0).rgb;
+}
+
+// What glows below: never-ending lightning far down, seen through a hundred kilometres of cloud.
+vec3 deepGlow(float h) {
+  vec3 c = mix(vec3(0.070, 0.128, 0.150), vec3(0.200, 0.250, 0.400), smoothstep(20.0, -115.0, h));
+  return c * uDeep * (0.30 + 0.70 * smoothstep(66.0, 0.0, h));
+}
+
+// The light of the four lightnings at a point of cloud or haze. "towards" is the way to the strongest.
+vec3 flashLight(vec3 q, vec3 rd, out vec3 towards) {
+  vec4 through = textureLod(uFlashVol, vec3(q.x, q.z, q.y - ${n1(FIELD.bottom)}) * FIELD_INV, 0.0);
+  vec3 sum = vec3(0.0);
+  float most = 0.0;
+  towards = vec3(0.0, 1.0, 0.0);
+  for (int k = 0; k < ${MAX_VOLUMETRIC_FLASHES}; k++) {
+    float power = uFlashCol[k].w;
+    if (power <= 0.004) continue;
+    vec3 ab = uFlashEnd[k].xyz - uFlashPos[k].xyz;
+    vec3 to = uFlashPos[k].xyz + ab * clamp(dot(q - uFlashPos[k].xyz, ab) / max(dot(ab, ab), 1e-3), 0.0, 1.0) - q;
+    float d2 = dot(to, to);
+    float reach = uFlashPos[k].w;
+    float window = max(0.0, 1.0 - d2 / (reach * reach * 16.0));
+    if (window <= 0.0) continue;
+    float s = through[k];
+    float s2 = s * s;
+    float mu = dot(rd, to) / sqrt(d2 + 1e-4);
+    // Straight through, scattered a few times, scattered many times.
+    float got = s2 * s2 * (0.45 + 0.55 * hg(mu, 0.55)) + 0.42 * s2 * (0.7 + 0.3 * hg(mu, 0.25)) + 0.16 * s;
+    got *= power * window * window / (1.0 + d2 / (reach * reach * 0.10));
+    sum += uFlashCol[k].rgb * got;
+    if (got > most) { most = got; towards = to / sqrt(d2 + 1e-4); }
+  }
+  return sum;
+}
+
+vec3 farLight(vec3 q) {
+  vec3 sum = vec3(0.0);
+  for (int k = 0; k < ${FAR_FLICKERS}; k++) {
+    if (uFarCol[k].w <= 0.004) continue;
+    vec3 d = q - uFarPos[k].xyz;
+    d.y *= 1.5;
+    float r = uFarPos[k].w;
+    sum += uFarCol[k].rgb * uFarCol[k].w * exp(-dot(d, d) / (r * r));
+  }
+  return sum;
+}
+
+void main() {
+  outCloud = vec4(0.0, 0.0, 0.0, 1.0);
+  outDepth = vec4(REACH);
+  if (uFade <= 0.002) return;
+
+  vec2 ndc = (gl_FragCoord.xy + uJitter) / uRes * 2.0 - 1.0;
+  vec3 rd = normalize(uCamForward + uCamRight * (ndc.x * uAspect * uTanHalfFov) + uCamUp * (ndc.y * uTanHalfFov));
+  ivec2 px = ivec2(gl_FragCoord.xy) & 127;
+  vec4 rnd = fract(texelFetch(uJitterTex, px, 0) + float(uFrame & 63) * vec4(0.61803399, 0.75487767, 0.56984029, 0.41421356));
+
+  float t = 0.0;
+  float b = dot(uCamRelCenter, rd);
+  float disc = b * b - uCeiling;
+  if (uCeiling > 0.0) {
+    // Above the clouds: from where the ray goes in.
+    if (disc < 0.0 || b > 0.0) return;
+    t = uCeiling / (-b + sqrt(disc));
+  }
+  float sideways = length(rd.xz);
+  float end = REACH / max(sideways, 0.25);
+  if (t > end) return;
+
+  vec3 light = vec3(0.0);
+  float through = 1.0;
+  float depthSum = 0.0, depthWeight = 0.0;
+  t += (0.12 + t * 0.008) * rnd.x;
+
+  // The light where the last sample was looked at closely: it changes slowly along a ray, so not
+  // every step has to ask for it again.
+  vec3 sky = vec3(0.0), deep = vec3(0.0), flash = vec3(0.0), beyond = vec3(0.0), albedo = vec3(1.0), air = vec3(0.0);
+  float g0 = 0.5, g1 = 0.5, open = 1.0;
+  int inside = 0;
+  bool asked = false;
+
+  for (int i = 0; i < 84; i++) {
+    if (t > end || through < 0.015) break;
+    vec3 q = toLocal(uCamPos + rd * t);
+    if (q.y > TOP + 1.0 && rd.y > 0.0) break;
+    if (q.y < ${n1(FIELD.bottom)}) break;
+    vec4 f = fieldAt(q);
+
+    float fine = 0.14 + t * 0.0092;
+    float d = f.x;
+    float ds;
+    float body = 0.0;
+    if (d < -7.0) {
+      // Clear air: as far as the nearest cloud allows, landing at a different place every frame.
+      ds = max(fine, (-d - 5.5) * (0.62 + 0.22 * rnd.y));
+    } else {
+      d += relief(q, t, f.y);
+      if (d <= 0.0) {
+        ds = max(fine, -d * (0.45 + 0.25 * rnd.y));
+      } else {
+        body = cloudBody(d);
+        ds = fine * (1.0 + 0.5 * smoothstep(3.0, 12.0, d) + 0.6 * smoothstep(0.5, 0.05, through));
+      }
+    }
+    ds = min(ds, end - t + 0.01);
+
+    float edge = smoothstep(end, end * 0.72, t);
+    body *= edge;
+    // Thin air: haze that thickens downwards, and the veil.
+    float haze = 0.0024 * exp(-max(q.y - 70.0, 0.0) / 36.0) + 0.0060 * smoothstep(-60.0, -120.0, q.y);
+    float sigma = body + haze + f.w * 0.018 * edge;
+
+    bool cloud = body > 0.0;
+    if (cloud) inside++; else inside = 0;
+    if (!asked || (cloud ? (inside < 3 || (i & 1) == 0) : ds > 1.8)) {
+      asked = true;
+      vec3 L = lightAt(q);
+      vec3 towards = vec3(0.0, 1.0, 0.0);
+      flash = uFlashOn == 1 ? flashLight(q, rd, towards) : vec3(0.0);
+      beyond = farLight(q);
+      sky = SKY_LIGHT * L.r;
+      deep = deepGlow(q.y) * L.g;
+      open = L.b;
+      if (cloud) {
+        albedo = mix(vec3(0.94, 0.98, 1.04), vec3(1.12, 0.88, 0.70), f.z) * mix(1.0, 0.80, smoothstep(-20.0, -60.0, q.y));
+        // Relief: a face is lit if stepping towards the light leads out of the cloud.
+        g0 = 0.5 + (f.x - fieldAt(q + RING_LIGHT * 7.0).x) / 11.0;
+        g1 = uFlashOn == 1 ? 0.5 + (f.x - fieldAt(q + towards * 5.0).x) / 8.0 : 0.5;
+      }
+      // Haze scatters less of a lamp's light back, more of what lies behind it.
+      air = sky * 0.55 + deep * 0.9 + vec3(0.0030, 0.0040, 0.0060) + flash * 0.55 + beyond * 0.5;
+    }
+    vec3 lit = air;
+    if (cloud) {
+      float fineness = d - f.x;
+      float r0 = clamp(g0 + fineness * 0.045, 0.0, 1.0);
+      float r1 = clamp(g1 + fineness * 0.060, 0.0, 1.0);
+      float within = exp(-d * 0.16);
+      lit = sky * (0.30 + 0.95 * r0) * (0.45 + 0.55 * within)
+          + deep * (1.35 - 0.85 * r0) * (0.5 + 0.5 * within)
+          + vec3(0.0042, 0.0056, 0.0082) * (0.4 + 0.6 * open)
+          + flash * (0.50 + 0.80 * r1) + beyond * (0.35 + 0.65 * within);
+      lit *= albedo;
+    }
+
+    float keep = exp(-sigma * ds);
+    float got = through * (1.0 - keep);
+    light += lit * got;
+    float w = got * (cloud ? 1.0 : 0.15);
+    depthSum += t * w;
+    depthWeight += w;
+    through *= keep;
+    t += ds;
+  }
+
+  outCloud = vec4(light, through);
+  if (depthWeight > 0.002) outDepth = vec4(depthSum / depthWeight);
+  outCloud = mix(vec4(0.0, 0.0, 0.0, 1.0), outCloud, uFade);
+}
+`;
+
+const RESOLVE_FRAG = `#version 300 es
+precision highp float;
+precision highp int;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uNow;
+uniform sampler2D uNowDepth;
+uniform sampler2D uHistory;
+uniform vec2 uRes;            // of the march
+uniform vec2 uFull;           // of the history
+uniform vec2 uJitter;
+uniform vec3 uCamRight, uCamUp, uCamForward;
+uniform vec3 uPrevRight, uPrevUp, uPrevForward;
+uniform vec3 uMoved;          // the craft's way since the last frame (km)
+uniform float uTanHalfFov, uAspect;
+uniform float uRestless;      // lightning coming or going: trust the past less
+uniform int uFresh;
+
+// A sharp look-up of the history (Catmull-Rom in five taps), so repeated resampling does not blur it.
+vec4 sharp(sampler2D tex, vec2 uv, vec2 size) {
+  vec2 p = uv * size;
+  vec2 c = floor(p - 0.5) + 0.5;
+  vec2 f = p - c;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  vec2 w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w12 = w1 + w2;
+  vec2 t0 = (c - 1.0) / size, t3 = (c + 2.0) / size, t12 = (c + w2 / w12) / size;
+  vec4 s = texture(tex, vec2(t12.x, t0.y)) * (w12.x * w0.y)
+         + texture(tex, vec2(t0.x, t12.y)) * (w0.x * w12.y)
+         + texture(tex, t12) * (w12.x * w12.y)
+         + texture(tex, vec2(t3.x, t12.y)) * (w3.x * w12.y)
+         + texture(tex, vec2(t12.x, t3.y)) * (w12.x * w3.y);
+  float w = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  return max(s / w, vec4(0.0));
+}
+
+void main() {
+  vec2 at = vUv * uRes - uJitter;
+  ivec2 c = ivec2(floor(at));
+  ivec2 last = ivec2(uRes) - 1;
+  vec4 sum = vec4(0.0), m1 = vec4(0.0), m2 = vec4(0.0);
+  float weight = 0.0, best = 0.0, depth = 1e6;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    ivec2 p = clamp(c + ivec2(x, y), ivec2(0), last);
+    vec4 s = texelFetch(uNow, p, 0);
+    vec2 d = vec2(p) + 0.5 - at;
+    float w = exp(-2.6 * dot(d, d));
+    sum += s * w;
+    weight += w;
+    best = max(best, w);
+    m1 += s;
+    m2 += s * s;
+    depth = min(depth, texelFetch(uNowDepth, p, 0).r);
+  }
+  vec4 now = sum / weight;
+  if (uFresh == 1) { fragColor = now; return; }
+  m1 /= 9.0;
+  vec4 sigma = sqrt(max(m2 / 9.0 - m1 * m1, vec4(0.0)));
+
+  vec2 ndc = vUv * 2.0 - 1.0;
+  vec3 rd = normalize(uCamForward + uCamRight * (ndc.x * uAspect * uTanHalfFov) + uCamUp * (ndc.y * uTanHalfFov));
+  vec3 v = rd * depth + uMoved;
+  float z = dot(v, uPrevForward);
+  vec2 uv = vec2(dot(v, uPrevRight) / (uAspect * uTanHalfFov), dot(v, uPrevUp) / uTanHalfFov) / z * 0.5 + 0.5;
+  if (z <= 0.0 || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { fragColor = now; return; }
+
+  vec4 past = sharp(uHistory, uv, uFull);
+  vec4 room = sigma * 1.35 + 0.0012;
+  past = clamp(past, m1 - room, m1 + room);
+  float moving = length((uv - vUv) * uFull);
+  float take = mix(0.035, 0.13, best) + 0.10 * smoothstep(6.0, 60.0, moving) + uRestless;
+  fragColor = mix(past, now, clamp(take, 0.0, 0.6));
+}
+`;
+
+// What the clouds are like at a few chosen places, read back for the simulation (rain, sound, where
+// lightning may start). One pixel each.
+const PROBE_FRAG = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler3D;
+out vec4 fragColor;
+uniform vec3 uProbes[${32}];
+${FIELD_SAMPLE_GLSL}
+${CLOUD_DETAIL_GLSL}
+void main() {
+  vec3 q = toLocal(uProbes[int(gl_FragCoord.x)]);
+  vec4 f = fieldAt(q);
+  float d = f.x + relief(q, 2.0, f.y);
+  float in_ = step(${n1(FIELD.bottom)}, q.y) * step(q.y, 110.0);
+  fragColor = vec4(f.x, d, cloudBody(d) / THICK * in_, f.w * in_);
+}
+`;
+export const PROBES = 32;
+
+/** One answer of the probes. */
+export interface Probe {
+  /** Signed distance into cloud, km: the lie of the land, and with its finer relief. */
+  far: number;
+  near: number;
+  /** 0 in clear air .. 1 in the thick of it. */
+  body: number;
+  /** 0..1, thin rain, ice or vapour. */
+  veil: number;
+}
+
+export interface AtmosphereParams {
+  volumes: VolumeTextures;
+  lightning: LightningSystem;
+  camPos: Vec3;
+  camRelCenter: Vec3;
+  /** Exact (|c| - r)(|c| + r) for the top of the clouds; negative inside. */
+  ceiling: number;
+  altKm: number;
+  right: Vec3;
+  up: Vec3;
+  forward: Vec3;
+  tanHalfFov: number;
+  aspect: number;
+  time: number;
+}
+
+function volume(gl: WebGL2RenderingContext, side: number, layers: number, format: number): WebGLTexture {
+  const tex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_3D, tex);
+  gl.texStorage3D(gl.TEXTURE_3D, 1, format, side, side, layers);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+  gl.bindTexture(gl.TEXTURE_3D, null);
+  return tex;
+}
+
+/** The n-th point of an even scattering over a unit square, centred on zero. */
+function scatter(n: number): [number, number] {
+  const halton = (i: number, base: number) => {
+    let f = 1;
+    let r = 0;
+    for (; i > 0; i = Math.floor(i / base)) {
+      f /= base;
+      r += f * (i % base);
+    }
+    return r;
+  };
+  return [halton((n % 16) + 1, 2) - 0.5, halton((n % 16) + 1, 3) - 0.5];
+}
+
+export class AtmospherePass {
+  private field: WebGLTexture;
+  private light: WebGLTexture;
+  private flash: WebGLTexture;
+  private layerFbo: WebGLFramebuffer;
+  private fieldProg: WebGLProgram;
+  private lightProg: WebGLProgram;
+  private flashProg: WebGLProgram;
+  private marchProg: WebGLProgram;
+  private resolveProg: WebGLProgram;
+  private probeProg: WebGLProgram;
+  private uField: UniformCache;
+  private uLight: UniformCache;
+  private uFlash: UniformCache;
+  private uMarch: UniformCache;
+  private uResolve: UniformCache;
+  private uProbe: UniformCache;
+
+  private raw: RenderTarget | null = null;
+  private history: [RenderTarget | null, RenderTarget | null] = [null, null];
+  private write = 0;
+  private frame = 0;
+  private stale = true;
+  /** Whether the targets already say "no clouds at all". */
+  private blank = false;
+  private center: [number, number] | null = null;
+  private prev: { pos: Vec3; right: Vec3; up: Vec3; forward: Vec3 } | null = null;
+
+  private probeTarget: RenderTarget;
+  private probeBuffer: WebGLBuffer;
+  private probeSync: WebGLSync | null = null;
+  private probeData = new Float32Array(PROBES * 4);
+  private probePoints = new Float32Array(PROBES * 3);
+  private probeWaiting: Vec3[] = [];
+  private answers: { at: Vec3; probe: Probe }[] | null = null;
+
+  width = 0;
+  height = 0;
+
+  constructor(private gl: WebGL2RenderingContext) {
+    this.field = volume(gl, FIELD.side, FIELD.layers, gl.RGBA16F);
+    this.light = volume(gl, LIGHT.side, LIGHT.layers, gl.RGBA8);
+    this.flash = volume(gl, LIGHT.side, LIGHT.layers, gl.RGBA8);
+    this.layerFbo = gl.createFramebuffer()!;
+    this.fieldProg = createProgram(gl, FULLSCREEN_VERT, FIELD_FRAG, 'cloudField');
+    this.lightProg = createProgram(gl, FULLSCREEN_VERT, LIGHT_FRAG, 'cloudLight');
+    this.flashProg = createProgram(gl, FULLSCREEN_VERT, FLASH_FRAG, 'cloudFlash');
+    this.marchProg = createProgram(gl, FULLSCREEN_VERT, MARCH_FRAG, 'cloudMarch');
+    this.resolveProg = createProgram(gl, FULLSCREEN_VERT, RESOLVE_FRAG, 'cloudResolve');
+    this.probeProg = createProgram(gl, FULLSCREEN_VERT, PROBE_FRAG, 'cloudProbe');
+    this.uField = new UniformCache(gl, this.fieldProg);
+    this.uLight = new UniformCache(gl, this.lightProg);
+    this.uFlash = new UniformCache(gl, this.flashProg);
+    this.uMarch = new UniformCache(gl, this.marchProg);
+    this.uResolve = new UniformCache(gl, this.resolveProg);
+    this.uProbe = new UniformCache(gl, this.probeProg);
+    this.probeTarget = createRenderTarget(gl, PROBES, 1, [
+      { internalFormat: gl.RGBA32F, format: gl.RGBA, type: gl.FLOAT, filter: gl.NEAREST },
+    ]);
+    this.probeBuffer = gl.createBuffer()!;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.probeBuffer);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, PROBES * 16, gl.STREAM_READ);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  }
+
+  resize(fullWidth: number, fullHeight: number): void {
+    const gl = this.gl;
+    destroyRenderTarget(gl, this.raw);
+    for (const h of this.history) destroyRenderTarget(gl, h);
+    this.width = Math.ceil(fullWidth / 2);
+    this.height = Math.ceil(fullHeight / 2);
+    const colour = { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT };
+    const depth = { internalFormat: gl.R16F, format: gl.RED, type: gl.HALF_FLOAT, filter: gl.NEAREST };
+    this.raw = createRenderTarget(gl, this.width, this.height, [colour, depth]);
+    this.history = [
+      createRenderTarget(gl, fullWidth, fullHeight, [colour]),
+      createRenderTarget(gl, fullWidth, fullHeight, [colour]),
+    ];
+    this.prev = null;
+    this.blank = false;
+  }
+
+  /** After a jump: forget the picture so far, and make every layer anew. */
+  invalidate(): void {
+    this.prev = null;
+    this.stale = true;
+  }
+
+  get fieldTexture(): WebGLTexture {
+    return this.field;
+  }
+  get lightTexture(): WebGLTexture {
+    return this.light;
+  }
+  get flashTexture(): WebGLTexture {
+    return this.flash;
+  }
+  /** The finished clouds: full resolution, rgb light, a what gets through. */
+  get colour(): WebGLTexture {
+    return this.history[1 - this.write]!.textures[0];
+  }
+  /** Distance (km) of what is seen, at the march's resolution. */
+  get depth(): WebGLTexture {
+    return this.raw!.textures[1];
+  }
+
+  private bind(unit: number, target: number, tex: WebGLTexture): void {
+    this.gl.activeTexture(this.gl.TEXTURE0 + unit);
+    this.gl.bindTexture(target, tex);
+  }
+
+  private layer(tex: WebGLTexture, index: number): void {
+    const gl = this.gl;
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, tex, 0, index);
+  }
+
+  /** Keeps the volumes up with the craft, the storms and the lightning. */
+  private updateVolumes(p: AtmosphereParams): void {
+    const gl = this.gl;
+    const jumped = !this.center || Math.hypot(this.center[0] - p.camPos[0], this.center[1] - p.camPos[2]) > 40;
+    const all = this.stale || jumped;
+    this.stale = false;
+    this.center = [p.camPos[0], p.camPos[2]];
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.layerFbo);
+
+    gl.useProgram(this.fieldProg);
+    gl.viewport(0, 0, FIELD.side, FIELD.side);
+    this.bind(0, gl.TEXTURE_3D, p.volumes.shapeTex3D);
+    gl.uniform1i(this.uField.loc('uShapeTex'), 0);
+    gl.uniform1f(this.uField.loc('uTime'), p.time);
+    gl.uniform2f(this.uField.loc('uCenter'), this.center[0], this.center[1]);
+    const fieldCount = all ? FIELD.layers : FIELD_LAYERS_PER_FRAME;
+    for (let i = 0; i < fieldCount; i++) {
+      // Neighbouring layers in the same frame, so no seam shows between old and new for long.
+      const layer = (this.frame * FIELD_LAYERS_PER_FRAME + i) % FIELD.layers;
+      this.layer(this.field, layer);
+      gl.uniform1f(this.uField.loc('uLayer'), layer);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    gl.useProgram(this.lightProg);
+    gl.viewport(0, 0, LIGHT.side, LIGHT.side);
+    this.bind(0, gl.TEXTURE_3D, this.field);
+    gl.uniform1i(this.uLight.loc('uField'), 0);
+    gl.uniform2f(this.uLight.loc('uCenter'), this.center[0], this.center[1]);
+    const lightCount = all ? LIGHT.layers : LIGHT_LAYERS_PER_FRAME;
+    for (let i = 0; i < lightCount; i++) {
+      const layer = (this.frame * LIGHT_LAYERS_PER_FRAME + i) % LIGHT.layers;
+      this.layer(this.light, layer);
+      gl.uniform1f(this.uLight.loc('uLayer'), layer);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // A lightning that has just struck: where its light can go.
+    gl.useProgram(this.flashProg);
+    gl.uniform1i(this.uFlash.loc('uField'), 0);
+    gl.uniform2f(this.uFlash.loc('uCenter'), this.center[0], this.center[1]);
+    for (let k = 0; k < MAX_VOLUMETRIC_FLASHES; k++) {
+      const f = p.lightning.flashes[k];
+      if (!f.active || (f.lit && !all)) continue;
+      f.lit = true;
+      gl.colorMask(k === 0, k === 1, k === 2, k === 3);
+      gl.uniform3fv(this.uFlash.loc('uFrom'), f.pos);
+      gl.uniform3fv(this.uFlash.loc('uTo'), f.endPos);
+      for (let layer = 0; layer < LIGHT.layers; layer++) {
+        this.layer(this.flash, layer);
+        gl.uniform1f(this.uFlash.loc('uLayer'), layer);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+    }
+    gl.colorMask(true, true, true, true);
+  }
+
+  render(p: AtmosphereParams): void {
+    if (!this.raw || !this.history[0] || !this.history[1]) return;
+    const gl = this.gl;
+    // Nothing of it shows from farther out; nor below, where there are no more clouds.
+    const fade = clamp01((300 - p.altKm) / 130) * clamp01((p.altKm + 175) / 35);
+    if (fade <= 0.002) {
+      if (!this.blank) {
+        this.blank = true;
+        for (const h of this.history) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, h!.fbo);
+          gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 1]);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.raw.fbo);
+        gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 1]);
+        gl.clearBufferfv(gl.COLOR, 1, [FIELD_REACH, 0, 0, 1]);
+      }
+      this.prev = null;
+      this.stale = true;
+      return;
+    }
+
+    this.blank = false;
+    this.updateVolumes(p);
+    const [jx, jy] = scatter(this.frame);
+    const lightning = p.lightning;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.raw.fbo);
+    gl.viewport(0, 0, this.width, this.height);
+    gl.useProgram(this.marchProg);
+    const m = this.uMarch;
+    this.bind(0, gl.TEXTURE_3D, this.field);
+    this.bind(1, gl.TEXTURE_3D, p.volumes.shapeTex3D);
+    this.bind(2, gl.TEXTURE_3D, p.volumes.curlTex3D);
+    this.bind(3, gl.TEXTURE_3D, this.light);
+    this.bind(4, gl.TEXTURE_3D, this.flash);
+    this.bind(5, gl.TEXTURE_2D, p.volumes.blueNoiseTex2D);
+    gl.uniform1i(m.loc('uField'), 0);
+    gl.uniform1i(m.loc('uShapeTex'), 1);
+    gl.uniform1i(m.loc('uCurlTex'), 2);
+    gl.uniform1i(m.loc('uLight'), 3);
+    gl.uniform1i(m.loc('uFlashVol'), 4);
+    gl.uniform1i(m.loc('uJitterTex'), 5);
+    gl.uniform3fv(m.loc('uCamPos'), p.camPos);
+    gl.uniform3fv(m.loc('uCamRight'), p.right);
+    gl.uniform3fv(m.loc('uCamUp'), p.up);
+    gl.uniform3fv(m.loc('uCamForward'), p.forward);
+    gl.uniform3fv(m.loc('uCamRelCenter'), p.camRelCenter);
+    gl.uniform1f(m.loc('uCeiling'), p.ceiling);
+    gl.uniform1f(m.loc('uTanHalfFov'), p.tanHalfFov);
+    gl.uniform1f(m.loc('uAspect'), p.aspect);
+    gl.uniform2f(m.loc('uRes'), this.width, this.height);
+    gl.uniform2f(m.loc('uJitter'), jx, jy);
+    gl.uniform1i(m.loc('uFrame'), this.frame);
+    gl.uniform1f(m.loc('uFade'), fade);
+    gl.uniform1f(m.loc('uDeep'), 0.85 + 0.15 * Math.sin(p.time * 0.31) * Math.sin(p.time * 0.083 + 1.0));
+    gl.uniform1f(m.loc('uTime'), p.time);
+    gl.uniform1i(m.loc('uFlashOn'), lightning.totalEnergy > 0.004 ? 1 : 0);
+    gl.uniform4fv(m.loc('uFlashPos'), lightning.localPosData);
+    gl.uniform4fv(m.loc('uFlashEnd'), lightning.localEndData);
+    gl.uniform4fv(m.loc('uFlashCol'), lightning.colorPowerData);
+    gl.uniform4fv(m.loc('uFarPos'), lightning.farPosData);
+    gl.uniform4fv(m.loc('uFarCol'), lightning.farColorData);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    const target = this.history[this.write]!;
+    const past = this.history[1 - this.write]!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.viewport(0, 0, target.width, target.height);
+    gl.useProgram(this.resolveProg);
+    const r = this.uResolve;
+    this.bind(0, gl.TEXTURE_2D, this.raw.textures[0]);
+    this.bind(1, gl.TEXTURE_2D, this.raw.textures[1]);
+    this.bind(2, gl.TEXTURE_2D, past.textures[0]);
+    gl.uniform1i(r.loc('uNow'), 0);
+    gl.uniform1i(r.loc('uNowDepth'), 1);
+    gl.uniform1i(r.loc('uHistory'), 2);
+    gl.uniform2f(r.loc('uRes'), this.width, this.height);
+    gl.uniform2f(r.loc('uFull'), target.width, target.height);
+    gl.uniform2f(r.loc('uJitter'), jx, jy);
+    gl.uniform3fv(r.loc('uCamRight'), p.right);
+    gl.uniform3fv(r.loc('uCamUp'), p.up);
+    gl.uniform3fv(r.loc('uCamForward'), p.forward);
+    const prev = this.prev ?? { pos: p.camPos, right: p.right, up: p.up, forward: p.forward };
+    gl.uniform3fv(r.loc('uPrevRight'), prev.right);
+    gl.uniform3fv(r.loc('uPrevUp'), prev.up);
+    gl.uniform3fv(r.loc('uPrevForward'), prev.forward);
+    gl.uniform3fv(r.loc('uMoved'), sub3(p.camPos, prev.pos));
+    gl.uniform1f(r.loc('uTanHalfFov'), p.tanHalfFov);
+    gl.uniform1f(r.loc('uAspect'), p.aspect);
+    gl.uniform1f(r.loc('uRestless'), Math.min(0.35, lightning.flashDelta * 0.10));
+    gl.uniform1i(r.loc('uFresh'), this.prev ? 0 : 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    this.write = 1 - this.write;
+    this.prev = { pos: [...p.camPos], right: [...p.right], up: [...p.up], forward: [...p.forward] };
+    this.frame++;
+  }
+
+  /** The answers to the last probes, in the order they were asked; null until new ones have come. */
+  takeAnswers(): { at: Vec3; probe: Probe }[] | null {
+    const a = this.answers;
+    this.answers = null;
+    return a;
+  }
+
+  /**
+   * Asks what the clouds are like at up to 32 places (world km). The answers come a frame or two
+   * later, without making the graphics card wait.
+   */
+  probe(points: Vec3[], volumes: VolumeTextures, time: number): void {
+    const gl = this.gl;
+    if (this.probeSync) {
+      const status = gl.clientWaitSync(this.probeSync, 0, 0);
+      if (status === gl.TIMEOUT_EXPIRED) return;
+      gl.deleteSync(this.probeSync);
+      this.probeSync = null;
+      if (status !== gl.WAIT_FAILED) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.probeBuffer);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.probeData);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        const d = this.probeData;
+        this.answers = this.probeWaiting.map((at, i) => ({
+          at,
+          probe: { far: d[i * 4], near: d[i * 4 + 1], body: d[i * 4 + 2], veil: d[i * 4 + 3] },
+        }));
+      }
+    }
+    if (!this.prev || points.length === 0) return;
+    this.probeWaiting = points.slice(0, PROBES).map((p) => [...p] as Vec3);
+    this.probeWaiting.forEach((p, i) => this.probePoints.set(p, i * 3));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.probeTarget.fbo);
+    gl.viewport(0, 0, PROBES, 1);
+    gl.useProgram(this.probeProg);
+    this.bind(0, gl.TEXTURE_3D, this.field);
+    this.bind(1, gl.TEXTURE_3D, volumes.shapeTex3D);
+    this.bind(2, gl.TEXTURE_3D, volumes.curlTex3D);
+    gl.uniform1i(this.uProbe.loc('uField'), 0);
+    gl.uniform1i(this.uProbe.loc('uShapeTex'), 1);
+    gl.uniform1i(this.uProbe.loc('uCurlTex'), 2);
+    gl.uniform1f(this.uProbe.loc('uTime'), time);
+    gl.uniform3fv(this.uProbe.loc('uProbes'), this.probePoints);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.probeBuffer);
+    gl.readPixels(0, 0, PROBES, 1, gl.RGBA, gl.FLOAT, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    this.probeSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+  }
+
+  dispose(): void {
+    const gl = this.gl;
+    for (const t of [this.field, this.light, this.flash]) gl.deleteTexture(t);
+    for (const p of [this.fieldProg, this.lightProg, this.flashProg, this.marchProg, this.resolveProg, this.probeProg]) gl.deleteProgram(p);
+    destroyRenderTarget(gl, this.raw);
+    destroyRenderTarget(gl, this.probeTarget);
+    for (const h of this.history) destroyRenderTarget(gl, h);
+    gl.deleteFramebuffer(this.layerFbo);
+    gl.deleteBuffer(this.probeBuffer);
+  }
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}

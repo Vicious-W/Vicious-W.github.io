@@ -1,566 +1,505 @@
-// Full-resolution (2560x1600) Real Jupiter-Scale (R = 70,000 km) Deep Space & Orbital Renderer:
-// - Exact CPU float64 ray-sphere constants (zero precision shimmer from 230,000 km down to 1 meter!)
-// - Rich, diverse living Jovian atmosphere:
-//   * Counter-rotating multi-speed zonal jet streams & Kelvin-Helmholtz shear curls
-//   * Mineral-rich dark nocturnal bands (burnt rust-terracotta, smoked cream-ochre, umber, Juno polar steel-indigo)
-//   * 6 distinct Jovian storm systems of varied size, color, spin speed & direction:
-//     (Great Crimson-Rust Anticyclone ~18,000 km, Great Dark Entry Cyclone ~14,000 km,
-//      String of 3 Pearl-White Ovals, Amber-Ochre Turbulent Barge, Juno Polar Cyan-Slate Cyclones,
-//      plus fast shear eddies & varied night-side storm lightning clusters!)
-// - Exact 3D depth-sorted Cassini planetary rings with planet umbra shadow.
+// Everything beyond the clouds: stars, the rings, the outpost's planet, the giant seen from outside, and
+// the fluid that fills it below its clouds.
+//
+// The giant is a sphere of 70,000 km painted with a flow (world/planetPaint.ts) at three scales at once,
+// each folded into the one above it, so there is something new to see from 230,000 km down to a hundred.
+// Distances to spheres come from constants worked out in double precision, so nothing trembles.
 
 import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
 import { Vec3 } from '../core/math';
-import {
-  PLANET_ATMO_OUTER_R,
-  PLANET_CLOUD_TOP_R,
-  PLANET_RADIUS_KM,
-  PLANET_RING_NORMAL,
-} from '../world/atmosphereConfig';
+import { PLANET_CLOUD_TOP_R, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from '../world/atmosphereConfig';
+import { bakePlanetPaint } from '../world/planetPaint';
+
+const v3 = (v: readonly number[]) => `vec3(${v.map((x) => x.toFixed(5)).join(', ')})`;
 
 const SKY_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
 precision highp sampler3D;
 
 in vec2 vUv;
 out vec4 fragColor;
 
+uniform sampler2D uPaint;
 uniform sampler3D uShapeTex;
-uniform vec3 uCamRelCenter;   // Exact float64 (camPos - planetCenter)
-uniform float uCCloudTop;     // Exact float64 (|oc|-R_cloud)*(|oc|+R_cloud)
-uniform float uCAtmoOuter;    // Exact float64 (|oc|-R_atmo)*(|oc|+R_atmo)
-uniform float uCamAltKm;
-uniform vec3 uCamRight;
-uniform vec3 uCamUp;
-uniform vec3 uCamForward;
-uniform float uTanHalfFov;
-uniform float uAspect;
+uniform vec3 uCamRelCenter;   // camera from the planet's centre, exact
+uniform float uCloudTop;      // (d - r)(d + r) for the painted sphere, exact
+uniform float uAlt;           // km
+uniform vec3 uCamRight, uCamUp, uCamForward;
+uniform float uTanHalfFov, uAspect, uPixel;   // uPixel: the angle one pixel covers
 uniform float uTime;
-uniform float uGlobalFlash;
+uniform float uFlash;         // lightning going on around the craft
 
-const float PLANET_R = ${PLANET_RADIUS_KM.toFixed(1)};
-const float CLOUD_TOP_R = ${PLANET_CLOUD_TOP_R.toFixed(1)};
-const float ATMO_OUTER_R = ${PLANET_ATMO_OUTER_R.toFixed(1)};
-const vec3 RING_N = vec3(${PLANET_RING_NORMAL[0].toFixed(5)}, ${PLANET_RING_NORMAL[1].toFixed(5)}, ${PLANET_RING_NORMAL[2].toFixed(5)});
+const float R = ${PLANET_RADIUS_KM.toFixed(1)};
+const float TOP_R = ${PLANET_CLOUD_TOP_R.toFixed(1)};
+const vec3 AXIS = ${v3(PLANET_RING_NORMAL)};
+// Behind and below the dive: the craft goes down on the night side, a crescent of day at its edge.
+const vec3 SUN = normalize(vec3(-0.74, -0.34, -0.58));
+const vec3 RING_LIGHT = vec3(-0.3511, 0.8716, -0.3423);
+const float PI = 3.14159265;
+const float TAU = 6.2831853;
 
-// Grazing back-left sun keeps the dive side in brooding night while lighting a haunting crescent terminator
-// that reveals the Great Crimson Anticyclone, Pearl Ovals, and swirling Jovian bands!
-const vec3 SUN_DIR = normalize(vec3(-0.74, -0.34, -0.58));
-
-float hash13(vec3 p3) {
-  p3 = fract(p3 * 0.1031);
-  p3 += dot(p3, p3.zyx + 31.32);
-  return fract((p3.x + p3.y) * p3.z);
+vec3 hash33(vec3 p) {
+  uvec3 v = uvec3(ivec3(p) + 8192);
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return vec3(v >> 8u) / 16777215.0;
 }
 
-vec3 hash33(vec3 p3) {
-  p3 = fract(p3 * vec3(0.1031, 0.1030, 0.0973));
-  p3 += dot(p3, p3.yxz + 33.33);
-  return fract((p3.xxy + p3.yxx) * p3.zyx);
-}
-
-float noise3(vec3 p) {
-  vec3 i = floor(p);
-  vec3 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  float n000 = hash13(i + vec3(0,0,0));
-  float n100 = hash13(i + vec3(1,0,0));
-  float n010 = hash13(i + vec3(0,1,0));
-  float n110 = hash13(i + vec3(1,1,0));
-  float n001 = hash13(i + vec3(0,0,1));
-  float n101 = hash13(i + vec3(1,0,1));
-  float n011 = hash13(i + vec3(0,1,1));
-  float n111 = hash13(i + vec3(1,1,1));
-  return mix(
-    mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
-    mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
-    f.z
-  );
-}
-
-vec3 starLayer(vec3 dir, float scale, float density, float brightness) {
-  vec3 p = dir * scale;
-  vec3 id = floor(p);
-  vec3 f = fract(p) - 0.5;
-  vec3 rnd = hash33(id);
-  if (rnd.x > density) return vec3(0.0);
-
-  vec3 jitter = (rnd - 0.5) * 0.72;
-  float d = length(f - jitter);
-  float size = mix(0.025, 0.068, pow(rnd.y, 3.5));
-  float core = smoothstep(size, 0.0, d);
-  core = core * core;
-
-  vec3 col = mix(vec3(0.84, 0.90, 1.0), vec3(1.0, 0.93, 0.82), rnd.z);
-  float twinkle = 0.88 + 0.12 * sin(uTime * (1.1 + rnd.z * 2.2) + rnd.x * 62.8);
-  return col * core * brightness * (0.28 + 0.72 * pow(rnd.y, 1.8)) * twinkle;
-}
-
-// Cancellation-free ray-sphere intersection using exact float64 cExact = (|oc|-R)*(|oc|+R).
-vec2 intersectSphereExact(vec3 oc, vec3 rd, float cExact) {
+vec2 sphere(vec3 oc, vec3 rd, float c) {
   float b = dot(oc, rd);
-  float h = b * b - cExact;
+  float h = b * b - c;
   if (h < 0.0) return vec2(-1.0);
   h = sqrt(h);
   return vec2(-b - h, -b + h);
 }
 
-// Evaluate translucent Cassini-style dust rings at ray intersection (returns rgb + alpha).
-vec4 evalRings(vec3 oc, vec3 rd, out float tRingOut) {
-  tRingOut = -1.0;
-  float denom = dot(rd, RING_N);
-  if (abs(denom) < 1e-4) return vec4(0.0);
-  float tRing = -dot(oc, RING_N) / denom;
-  if (tRing <= 0.0) return vec4(0.0);
+// ---- far away -----------------------------------------------------------------------------------------
 
-  vec3 hit = oc + rd * tRing;
-  float rDist = length(hit);
-  float rInner = PLANET_R * 1.28;
-  float rOuter = PLANET_R * 2.26;
-  if (rDist <= rInner || rDist >= rOuter) return vec4(0.0);
-
-  tRingOut = tRing;
-  float u = (rDist - rInner) / (rOuter - rInner);
-
-  float n0 = noise3(vec3(u * 14.0, 1.7, 3.2));
-  float n1 = noise3(vec3(u * 44.0, 5.1, 2.3));
-  float n2 = noise3(vec3(u * 120.0, 8.4, 0.9));
-  float ringC = smoothstep(0.0, 0.17, u) * smoothstep(0.32, 0.17, u) * 0.24;
-  float ringB = smoothstep(0.15, 0.28, u) * smoothstep(0.61, 0.53, u) * (0.62 + 0.38 * n0);
-  float ringA = smoothstep(0.60, 0.66, u) * smoothstep(1.0, 0.84, u) * (0.44 + 0.36 * n0);
-  float cassini = 1.0 - 0.93 * exp(-pow((u - 0.585) / 0.025, 2.0));
-  float encke = 1.0 - 0.78 * exp(-pow((u - 0.86) / 0.008, 2.0));
-  float micro = 0.72 + 0.20 * n1 + 0.08 * n2;
-  float density = (ringC + ringB + ringA) * cassini * encke * micro;
-
-  float proj = dot(hit, SUN_DIR);
-  float perpDist = length(hit - SUN_DIR * proj);
-  float inShadow = (proj < 0.0) ? smoothstep(CLOUD_TOP_R * 0.97, CLOUD_TOP_R * 1.04, perpDist) : 1.0;
-
-  vec3 ringCol = mix(vec3(0.24, 0.24, 0.28), vec3(0.48, 0.43, 0.41), n1);
-  vec3 radiance = ringCol * density * mix(0.015, 0.50, inShadow);
-  float alpha = clamp(density * 0.76, 0.0, 0.84);
-  return vec4(radiance, alpha);
+// One star at most to a cell of the sky; every star the size of the eye's own blur, whatever its light.
+vec3 stars(vec3 d, float scale, float share, float gain) {
+  vec3 id = floor(d * scale);
+  vec3 h = hash33(id + scale);
+  if (h.x > share) return vec3(0.0);
+  vec3 k = hash33(id - scale);
+  vec3 at = normalize((id + 0.22 + 0.56 * k) / scale);
+  float blur = max(uPixel * 0.72, 0.00040);
+  float off = dot(d - at, d - at) / (blur * blur);
+  if (off > 9.0) return vec3(0.0);
+  // Few are bright: ten times fainter, ten times as many.
+  float mag = 0.045 * pow(max(1.0 - h.y, 0.004), -0.86);
+  float t = fract(h.z * 7.13 + k.x);
+  vec3 tint = t < 0.14 ? vec3(1.0, 0.72, 0.50) : t < 0.42 ? vec3(1.0, 0.93, 0.84) : t < 0.8 ? vec3(0.90, 0.94, 1.0) : vec3(0.68, 0.80, 1.0);
+  return tint * (exp(-off) * min(mag, 2.6) * gain * (0.00055 * 0.00055) / (blur * blur));
 }
 
-// Helper: evaluate an elliptical swirling Jovian storm vortex on the unit sphere!
-// Returns vec2(stormMask, swirlPattern) with zero pole pinch!
-vec2 evalJovianStorm(
-  vec3 n, vec3 centerDir, vec3 axisY,
-  float radZonal, float radMerid, float spinSpeed, float swirlTwist, float turbVal
-) {
-  // Local tangent basis aligned with zonal (east-west) & meridional (north-south) directions
-  vec3 east = normalize(cross(axisY, centerDir));
-  vec3 north = cross(centerDir, east);
-  float ang = acos(clamp(dot(n, centerDir), -1.0, 1.0));
-  if (ang > max(radZonal, radMerid) * 1.85) return vec2(0.0);
+float cloudy(vec3 p) { return textureLod(uShapeTex, p, 0.0).g; }
 
-  vec3 d = n - centerDir * dot(n, centerDir);
-  vec2 uv = vec2(dot(d, east) / radZonal, dot(d, north) / radMerid);
-  float r = length(uv);
-  float mask = smoothstep(1.35, 0.22, r);
-  if (mask <= 0.001) return vec2(0.0);
+vec3 deepSky(vec3 rd) {
+  vec3 col = vec3(0.0011, 0.0014, 0.0021);
+  // The galaxy's band: grains of light too many to tell apart, and the dust in front of them.
+  vec3 pole = normalize(vec3(0.46, 0.55, -0.70));
+  float b = dot(rd, pole);
+  float band = exp(-b * b * 14.0);
+  float grain = cloudy(rd * 0.62 + 0.2) * 0.55 + cloudy(rd * 1.9 + 0.5) * 0.30 + cloudy(rd * 5.3) * 0.15;
+  float dust = smoothstep(0.42, 0.66, cloudy(rd * 0.83 + 0.71) * 0.6 + cloudy(rd * 2.7 + 0.13) * 0.4) * exp(-b * b * 60.0);
+  col += vec3(0.026, 0.027, 0.032) * band * smoothstep(0.30, 0.74, grain) * (1.0 - 0.85 * dust);
+  float many = 0.35 + 0.65 * band;
+  col += stars(rd, 46.0, 0.10, 1.25);
+  col += stars(rd, 91.0, 0.15 * many, 0.70);
+  col += stars(rd, 167.0, 0.20 * many, 0.42);
 
-  float eyeSmooth = smoothstep(0.0, 0.14, r);
-  float theta = atan(uv.y, uv.x) + swirlTwist * exp(-r * 1.65) + uTime * spinSpeed;
-  float arms = mix(0.5, 0.5 + 0.5 * sin(theta * 3.0 + turbVal * 3.4 - r * 3.8), eyeSmooth);
-  // Subtle bright outer collar ring vs churning inner core
-  float collar = smoothstep(0.55, 0.92, r) * smoothstep(1.32, 0.92, r);
-  return vec2(mask, clamp(arms * 0.78 + collar * 0.35, 0.0, 1.0));
-}
-
-// Rich, multi-storm, counter-rotating NASA Juno-inspired nocturnal gas giant shader!
-vec3 shadeOrbitalPlanet(vec3 surfN, vec3 rd) {
-  vec3 axisY = RING_N;
-  vec3 axisX = normalize(cross(vec3(0.0, 1.0, 0.0), axisY));
-  vec3 axisZ = cross(axisX, axisY);
-
-  vec3 eqP = vec3(dot(surfN, axisX), dot(surfN, axisY), dot(surfN, axisZ));
-  float lat = asin(clamp(eqP.y, -1.0, 1.0));
-  float lon = atan(eqP.z, eqP.x);
-
-  // Counter-rotating multi-speed zonal jet streams! Different latitudes drift at opposite directions & speeds!
-  float jetDir = sin(lat * 15.0 + 0.4) * 0.0085 + sin(lat * 29.0) * 0.0042;
-  float shearLon = lon + uTime * jetDir;
-  vec3 advN = axisX * (cos(lat) * cos(shearLon)) + axisY * sin(lat) + axisZ * (cos(lat) * sin(shearLon));
-
-  // Multi-scale 3D seamless fluid eddies & Kelvin-Helmholtz wave curls along band boundaries
-  vec4 fMacro = texture(uShapeTex, fract(advN * 2.6 + vec3(uTime * 0.0005, 0.0, 0.0)));
-  vec4 fMid   = texture(uShapeTex, fract(advN * 7.2 + (fMacro.rgb - 0.5) * 0.42));
-  vec4 fFine  = texture(uShapeTex, fract(advN * 18.0 + (fMid.rgb - 0.5) * 0.28));
-
-  // Domain-warped latitude produces realistic sinuous Jovian belts, plumes & festoons
-  float shearLat = lat + (fMacro.r - 0.5) * 0.13 + (fMid.g - 0.5) * 0.055 + (fFine.b - 0.5) * 0.018;
-  float bMajor = sin(shearLat * 16.0 + fMacro.g * 1.5) * 0.5 + 0.5;
-  float bSub   = sin(shearLat * 38.0 - fMid.r * 2.4 + 0.9) * 0.5 + 0.5;
-  float bFine  = sin(shearLat * 76.0 + fFine.g * 3.1) * 0.5 + 0.5;
-  float festoon = smoothstep(0.28, 0.78, fMid.b * 0.58 + fFine.r * 0.42);
-
-  // Authentic brooding mineral Jovian band chemistry (terracotta-rust, cream-ochre, dark umber, Juno polar slate-indigo!)
-  vec3 deepUmber   = vec3(0.075, 0.058, 0.062);
-  vec3 rustBelt    = vec3(0.235, 0.115, 0.082);
-  vec3 ochreZone   = vec3(0.325, 0.275, 0.228);
-  vec3 creamPlume  = vec3(0.415, 0.375, 0.330);
-  vec3 polarIndigo = vec3(0.065, 0.115, 0.205);
-  vec3 polarCyan   = vec3(0.115, 0.195, 0.285);
-
-  // Mix equatorial rusty/ochre belts with pale cream ammonia zones & dark umber lanes
-  vec3 albedo = mix(deepUmber, rustBelt, smoothstep(0.20, 0.72, bMajor));
-  albedo = mix(albedo, ochreZone, smoothstep(0.42, 0.85, bSub) * (0.55 + 0.45 * festoon));
-  albedo = mix(albedo, creamPlume, smoothstep(0.66, 0.95, bMajor * 0.5 + bFine * 0.5) * festoon * 0.70);
-
-  // Juno-inspired high-latitude cold slate-indigo & cyan-blue polar bands!
-  float polarMask = smoothstep(0.42, 0.86, abs(eqP.y));
-  vec3 polarCol = mix(polarIndigo, polarCyan, bSub * 0.6 + fMid.g * 0.4);
-  albedo = mix(albedo, polarCol, polarMask * 0.78);
-
-  // =========================================================================
-  // DIVERSE NAMED JOVIAN STORM ECOSYSTEM (Different sizes, colors, speeds, directions!)
-  // =========================================================================
-  float stormElectricBoost = 0.0;
-
-  // 1. THE GREAT CRIMSON-RUST ANTICYCLONE (~18,000 km across — Jupiter Great Red Spot scale!)
-  // Positioned prominently on the mid-left hemisphere catching dramatic grazing terminator light!
-  vec2 grs = evalJovianStorm(
-    surfN, normalize(vec3(-0.34, 0.80, 0.49)), axisY,
-    0.20, 0.125, -0.022, 4.6, fFine.r
-  );
-  if (grs.x > 0.001) {
-    vec3 grsCore = mix(vec3(0.28, 0.085, 0.055), vec3(0.46, 0.165, 0.095), grs.y);
-    vec3 grsRim = vec3(0.38, 0.30, 0.24);
-    vec3 grsCol = mix(grsCore, grsRim, smoothstep(0.55, 0.98, grs.y) * 0.42);
-    albedo = mix(albedo, grsCol, grs.x * 0.92);
-    stormElectricBoost = max(stormElectricBoost, grs.x * 0.65);
+  // The world the team has settled on, a small crescent far behind.
+  vec3 home = normalize(vec3(0.30, 0.34, 0.89));
+  float c = dot(rd, home);
+  if (c > 0.996) {
+    vec3 e = normalize(cross(home, vec3(0.0, 1.0, 0.0)));
+    vec3 n = cross(e, home);
+    vec2 l = vec2(dot(rd, e), dot(rd, n)) / 0.0125;
+    float r2 = dot(l, l);
+    float disc = smoothstep(1.0, 1.0 - 2.0 * uPixel / 0.0125, sqrt(r2));
+    vec3 s = normalize(e * l.x + n * l.y - home * sqrt(max(0.0, 1.0 - r2)));
+    float lit = smoothstep(-0.05, 0.6, dot(s, SUN));
+    float land = cloudy(s * 0.55 + 0.3) * 0.6 + cloudy(s * 1.7) * 0.4;
+    vec3 ground = mix(vec3(0.05, 0.10, 0.17), vec3(0.30, 0.27, 0.22), smoothstep(0.48, 0.58, land));
+    ground = mix(ground, vec3(0.62), smoothstep(0.52, 0.70, cloudy(s * 1.1 + 0.6)));
+    col = mix(col, ground * lit * 0.85, disc);
+    col += vec3(0.16, 0.26, 0.42) * exp(-abs(sqrt(r2) - 1.0) * 7.0) * smoothstep(-0.3, 0.5, dot(s, SUN)) * 0.35 * step(r2, 6.0);
   }
-
-  // 2. THE GREAT DARK ENTRY SUPER-CYCLONE (~14,000 km deep obsidian-indigo maelstrom at dive target!)
-  vec2 entryCyc = evalJovianStorm(
-    surfN, normalize(vec3(0.02, 0.985, 0.14)), axisY,
-    0.16, 0.145, 0.032, -4.4, fMid.g
-  );
-  if (entryCyc.x > 0.001) {
-    vec3 cycCol = mix(vec3(0.028, 0.042, 0.078), vec3(0.11, 0.155, 0.24), entryCyc.y);
-    albedo = mix(albedo, cycCol, entryCyc.x * 0.88);
-    stormElectricBoost = max(stormElectricBoost, entryCyc.x * 0.95);
-  }
-
-  // 3. STRING OF 3 FAST-SPINNING PEARL-WHITE / IVORY OVALS (~4,500-6,500 km each!)
-  vec2 p1 = evalJovianStorm(surfN, normalize(vec3(0.24, 0.86, 0.45)), axisY, 0.075, 0.058, 0.068, 3.8, fFine.g);
-  vec2 p2 = evalJovianStorm(surfN, normalize(vec3(0.45, 0.77, 0.44)), axisY, 0.068, 0.052, 0.075, 4.1, fFine.b);
-  vec2 p3 = evalJovianStorm(surfN, normalize(vec3(-0.06, 0.86, 0.50)), axisY, 0.062, 0.048, 0.082, 3.6, fFine.r);
-  float pearlMask = max(p1.x, max(p2.x, p3.x));
-  if (pearlMask > 0.001) {
-    float pSwirl = max(p1.x * p1.y, max(p2.x * p2.y, p3.x * p3.y));
-    vec3 pearlCol = mix(vec3(0.32, 0.30, 0.28), vec3(0.52, 0.48, 0.44), pSwirl);
-    albedo = mix(albedo, pearlCol, pearlMask * 0.85);
-    stormElectricBoost = max(stormElectricBoost, pearlMask * 0.55);
-  }
-
-  // 4. ELONGATED AMBER-OCHRE TURBULENT BARGE STORM (~11,500 km fast chaotic golden-umber wedge!)
-  vec2 barge = evalJovianStorm(
-    surfN, normalize(vec3(-0.46, 0.68, 0.56)), axisY,
-    0.16, 0.068, 0.055, -5.2, fFine.b
-  );
-  if (barge.x > 0.001) {
-    vec3 bargeCol = mix(vec3(0.18, 0.11, 0.055), vec3(0.42, 0.28, 0.14), barge.y);
-    albedo = mix(albedo, bargeCol, barge.x * 0.86);
-    stormElectricBoost = max(stormElectricBoost, barge.x * 0.60);
-  }
-
-  // 5. JUNO POLAR CYAN-SLATE CYCLONE CLUSTER (~8,500 km & ~6,500 km cool deep-teal storms on upper-right!)
-  vec2 pol1 = evalJovianStorm(surfN, normalize(vec3(0.38, 0.84, -0.38)), axisY, 0.115, 0.10, -0.048, 4.9, fFine.r);
-  vec2 pol2 = evalJovianStorm(surfN, normalize(vec3(0.16, 0.90, -0.40)), axisY, 0.085, 0.078, 0.058, -4.2, fMid.r);
-  float polMask = max(pol1.x, pol2.x);
-  if (polMask > 0.001) {
-    float polSwirl = max(pol1.x * pol1.y, pol2.x * pol2.y);
-    vec3 polStormCol = mix(vec3(0.045, 0.095, 0.165), vec3(0.16, 0.28, 0.38), polSwirl);
-    albedo = mix(albedo, polStormCol, polMask * 0.86);
-    stormElectricBoost = max(stormElectricBoost, polMask * 0.80);
-  }
-
-  // 6. SCATTERED SMALLER DARK VIOLET-UMBER SHEAR EDDIES across all band boundaries!
-  float eddyMask = smoothstep(0.68, 0.92, fMid.a * 0.65 + fFine.r * 0.35) * (1.0 - polarMask * 0.5);
-  albedo = mix(albedo, vec3(0.14, 0.095, 0.135), eddyMask * 0.45);
-
-  // =========================================================================
-  // BROODING NOCTURNAL LIGHTING: Grazing Crescent Terminator + Subtle Ring-Shine
-  // =========================================================================
-  float ndl = dot(surfN, SUN_DIR);
-  float sunWrap = smoothstep(-0.12, 0.56, ndl);
-  float terminatorWarm = exp(-pow((ndl - 0.02) / 0.13, 2.0)) * 0.35;
-
-  // Ring-shine gently illuminates the dark nightside bands & storms so their varied colors remain ominously legible!
-  float ndv = max(0.0, dot(surfN, -rd));
-  float ringShine = (0.115 + 0.065 * abs(eqP.y)) * (0.50 + 0.50 * bMajor);
-
-  float limb = pow(1.0 - ndv, 3.3);
-  vec3 dayCol = albedo * (sunWrap * 1.32) + vec3(0.32, 0.22, 0.16) * terminatorWarm * albedo;
-  vec3 nightCol = albedo * ringShine * vec3(0.84, 0.88, 1.04);
-  vec3 limbScatter = vec3(0.20, 0.30, 0.48) * limb * smoothstep(-0.32, 0.28, ndl) * 0.88
-                   + vec3(0.020, 0.032, 0.054) * limb;
-
-  vec3 col = dayCol + nightCol + limbScatter;
-
-  // Cast crisp ring shadow onto the sunlit crescent!
-  float denomR = dot(SUN_DIR, RING_N);
-  if (ndl > -0.05 && abs(denomR) > 1e-4) {
-    vec3 surfP = surfN * CLOUD_TOP_R;
-    float tRS = -dot(surfP, RING_N) / denomR;
-    if (tRS > 0.0) {
-      vec3 rHit = surfP + SUN_DIR * tRS;
-      float rD = length(rHit);
-      if (rD > PLANET_R * 1.28 && rD < PLANET_R * 2.26) {
-        float ru = (rD - PLANET_R * 1.28) / (PLANET_R * 0.98);
-        float rMask = smoothstep(0.0, 0.15, ru) * smoothstep(1.0, 0.85, ru)
-                    * (1.0 - 0.85 * exp(-pow((ru - 0.585) / 0.028, 2.0)));
-        col *= (1.0 - rMask * 0.58 * sunWrap);
-      }
-    }
-  }
-
-  // =========================================================================
-  // DIVERSE CONTINENT-SIZED NIGHT-SIDE STORM LIGHTNING (Zero square borders!)
-  // =========================================================================
-  float nightMask = smoothstep(0.22, -0.06, ndl);
-  if (nightMask > 0.01) {
-    vec3 cellCoord = surfN * 28.0;
-    vec3 cellId = floor(cellCoord);
-    vec3 cellLocal = fract(cellCoord) - 0.5;
-    vec3 rnd = hash33(cellId);
-    // Concentrate electrical bursts inside active storm systems & shear belts
-    float threshold = 0.82 - stormElectricBoost * 0.34;
-    if (rnd.x > threshold) {
-      // Varied cadence: fast crackling cells vs slow massive Jovian superbolts!
-      float period = mix(1.8, 6.2, rnd.y);
-      float phase = mod(uTime + rnd.z * 43.0, period);
-      float s0 = exp(-phase * mix(16.0, 8.0, rnd.y)) * step(0.0, phase);
-      float s1 = exp(-(phase - 0.11) * 15.0) * step(0.11, phase) * 0.78;
-      float s2 = exp(-(phase - 0.24) * 17.0) * step(0.24, phase) * 0.52;
-      float pulse = max(s0, max(s1, s2));
-      if (pulse > 0.01) {
-        vec3 centerOff = (rnd - 0.5) * 0.34;
-        float distCell = length(cellLocal - centerOff);
-        float cellWin = smoothstep(0.32, 0.05, distCell);
-        if (cellWin > 0.001) {
-          float coreGlow = exp(-distCell * distCell * 54.0);
-          float wideHalo = exp(-distCell * distCell * 13.0) * 0.44;
-          float cloudDiffuse = 0.58 + 0.42 * fFine.r;
-          // Distinct electrical colors per storm type: classic blue-white, deep polar cyan, or subtle violet-blue!
-          vec3 boltBase = mix(vec3(0.30, 0.62, 1.0), vec3(0.22, 0.80, 1.0), step(0.62, rnd.z));
-          boltBase = mix(boltBase, vec3(0.56, 0.46, 1.0), step(0.84, rnd.z));
-          vec3 boltCol = mix(boltBase, vec3(0.78, 0.90, 1.0), coreGlow);
-          col += boltCol * (coreGlow * 1.45 + wideHalo) * cellWin * cloudDiffuse * pulse * nightMask * (0.72 + 0.62 * stormElectricBoost);
-        }
-      }
-    }
-  }
-
   return col;
+}
+
+// Dust and ice in a plane, in a thousand ringlets. rgb is light, a what it hides.
+vec4 rings(vec3 oc, vec3 rd, out float t) {
+  t = -1.0;
+  float d = dot(rd, AXIS);
+  if (abs(d) < 1e-4) return vec4(0.0);
+  float at = -dot(oc, AXIS) / d;
+  if (at <= 0.0) return vec4(0.0);
+  vec3 p = oc + rd * at;
+  float r = length(p) / R;
+  if (r < 1.28 || r > 2.26) return vec4(0.0);
+  t = at;
+  float u = (r - 1.28) / 0.98;
+  // Ringlets, blurred where a pixel covers several.
+  float wide = uPixel * at / (R * 0.98) / max(abs(d), 0.05);
+  float n0 = textureLod(uShapeTex, vec3(u * 1.7, 0.13, 0.31), 0.0).g;
+  float n1 = textureLod(uShapeTex, vec3(u * 9.0, 0.43, 0.61), 0.0).g;
+  float n2 = textureLod(uShapeTex, vec3(u * 43.0, 0.73, 0.21), 0.0).g;
+  n1 = mix(n1, 0.5, smoothstep(0.004, 0.02, wide));
+  n2 = mix(n2, 0.5, smoothstep(0.0008, 0.004, wide));
+  float c = smoothstep(0.0, 0.17, u) * smoothstep(0.32, 0.17, u) * 0.24;
+  float b = smoothstep(0.15, 0.28, u) * smoothstep(0.61, 0.53, u) * (0.45 + 0.72 * n0);
+  float a = smoothstep(0.60, 0.66, u) * smoothstep(1.0, 0.84, u) * (0.34 + 0.52 * n0);
+  float gaps = (1.0 - 0.95 * exp(-pow((u - 0.585) / 0.025, 2.0))) * (1.0 - 0.8 * exp(-pow((u - 0.86) / 0.008, 2.0)));
+  float dense = (c + b + a) * gaps * (0.40 + 0.74 * n1 + 0.46 * (n2 - 0.5));
+  // The planet's shadow lies across them.
+  float along = dot(p, SUN);
+  float off = length(p - SUN * along);
+  float sun = along < 0.0 ? smoothstep(TOP_R * 0.985, TOP_R * 1.03, off) : 1.0;
+  vec3 ice = mix(vec3(0.30, 0.285, 0.29), vec3(0.58, 0.52, 0.47), clamp(n1 * 0.6 + n0 * 0.5, 0.0, 1.0));
+  float through = exp(-dense * 1.7);
+  // Lit through or lit from the front, by which side the sun is on.
+  float back = pow(max(0.0, dot(rd, SUN)), 6.0);
+  vec3 col = ice * dense * mix(0.010, 0.40 + 0.7 * back, sun);
+  return vec4(col, 1.0 - through);
+}
+
+// ---- the giant's face ---------------------------------------------------------------------------------
+
+// Around a storm, what is there is wound into a spiral. Gives how much this place belongs to it.
+float storm(inout vec3 n, vec3 c, vec2 size, float wind) {
+  float k = dot(n, c);
+  if (k < 0.93) return 0.0;
+  vec3 e = normalize(cross(AXIS, c));
+  vec3 m = cross(c, e);
+  vec2 l = vec2(dot(n, e), dot(n, m)) / size;
+  float r2 = dot(l, l);
+  if (r2 > 6.0) return 0.0;
+  float turn = wind * exp(-r2 * 1.1);
+  float s = sin(turn), q = cos(turn);
+  l = vec2(q * l.x - s * l.y, s * l.x + q * l.y) * size;
+  n = normalize(c * sqrt(max(0.0, 1.0 - dot(l, l))) + e * l.x + m * l.y);
+  return exp(-r2 * r2 * 0.42);
+}
+
+vec4 paint(vec2 uv, vec2 dx, vec2 dy) { return textureGrad(uPaint, uv, dx, dy); }
+
+// The storms anyone would name from afar: red, dark, pearls, barge, polar pair.
+struct Storms { float red, dark, pearl, barge, polar; };
+
+vec3 winding(vec3 n, out Storms s) {
+  s.red = storm(n, normalize(vec3(-0.34, 0.80, 0.49)), vec2(0.150, 0.092), 5.2);
+  s.dark = storm(n, normalize(vec3(0.02, 0.985, 0.14)), vec2(0.115, 0.100), -4.6);
+  float a = storm(n, normalize(vec3(0.24, 0.86, 0.45)), vec2(0.052, 0.040), 4.2);
+  float b = storm(n, normalize(vec3(0.45, 0.77, 0.44)), vec2(0.046, 0.036), 4.4);
+  float c = storm(n, normalize(vec3(-0.06, 0.86, 0.50)), vec2(0.043, 0.034), 4.0);
+  s.barge = storm(n, normalize(vec3(-0.46, 0.68, 0.56)), vec2(0.120, 0.044), -4.8);
+  float d = storm(n, normalize(vec3(0.38, 0.84, -0.38)), vec2(0.082, 0.070), 4.9);
+  float e = storm(n, normalize(vec3(0.16, 0.90, -0.40)), vec2(0.060, 0.054), -4.4);
+  s.pearl = max(a, max(b, c));
+  s.polar = max(d, e);
+  return n;
+}
+
+const float TILES = 12.0;                    // of paint around the equator
+const float GROUND = TILES / TAU;            // tiles per radian on the ground
+
+// Where a place lies on the paint: across and along the bands, and seen from above the pole.
+vec4 onPaint(vec3 n, mat3 globe) {
+  vec3 q = n * globe;
+  return vec4(atan(q.z, q.x) * GROUND, asin(clamp(q.y, -1.0, 1.0)) * GROUND, q.xz * GROUND * 1.4 + 0.3);
+}
+vec4 step4(vec4 d) { d.x -= TILES * floor(d.x / TILES + 0.5); return d; }
+
+vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
+  vec3 ax = normalize(cross(vec3(0.0, 1.0, 0.0), AXIS));
+  mat3 globe = mat3(ax, AXIS, cross(ax, AXIS));
+  Storms s, unused;
+  vec3 n = winding(n0, s);
+  // The paint is wound up near the storms; what that does to its size under a pixel has to be known,
+  // or it would swarm with grain.
+  vec4 at = onPaint(n, globe);
+  vec4 px = step4(onPaint(winding(normalize(n0 + dX), unused), globe) - at);
+  vec4 py = step4(onPaint(winding(normalize(n0 + dY), unused), globe) - at);
+  vec4 at0 = onPaint(n0, globe);
+  vec4 px0 = step4(onPaint(normalize(n0 + dX), globe) - at0);
+  vec4 py0 = step4(onPaint(normalize(n0 + dY), globe) - at0);
+
+  float lat = at.y / GROUND;
+  float sinLat = sin(lat);
+  float polar = smoothstep(0.76, 0.90, abs(sinLat));
+  float jet = 0.21 * sin(lat * 9.0 + 0.6) + 0.09 * sin(lat * 23.0)
+            + uTime * 0.00035 * (sin(lat * 15.0 + 0.4) + 0.5 * sin(lat * 29.0));
+  vec2 uv = mix(at.xy + vec2(jet, 0.0), at.zw, step(0.5, polar));
+  vec2 dx = mix(px.xy, px.zw, step(0.5, polar)), dy = mix(py.xy, py.zw, step(0.5, polar));
+  // The finer clouds are not drawn out by the great storms: their own turmoil is quicker than that.
+  float cl = max(cos(at0.y / GROUND), 0.05);
+  vec2 uw = polar < 0.5 ? vec2(at0.x * cl, at0.y) : at0.zw;
+  vec2 wx = polar < 0.5 ? vec2(px0.x * cl, px0.y) : px0.zw, wy = polar < 0.5 ? vec2(py0.x * cl, py0.y) : py0.zw;
+
+  vec4 a = paint(uv, dx, dy);
+  // Each finer scale is folded by the one above it, so no tile of it looks like its neighbour. (By a
+  // blurred look at it: folding by its filaments would crumple the finer paint into grain.)
+  vec2 fold = (textureLod(uPaint, uv, 5.5).bg - 0.5) * 0.45;
+  vec4 b = paint(uv * 8.0 + fold, dx * 8.0, dy * 8.0);
+  // A scale comes in as its tiles grow large on the screen, so what is seen is always soft and broad,
+  // never a crowd of hairlines.
+  float pixel = max(length(wx), length(wy)) + 1e-9;     // in tiles of the first scale
+  float wb = smoothstep(0.0, 1.0, log2(1.0 / (pixel * 8.0) / 70.0) / 2.6);
+  float mid = smoothstep(0.0, 1.0, log2(1.0 / (pixel * 27.0) / 150.0) / 2.6);
+  float near = smoothstep(0.0, 1.0, log2(1.0 / (pixel * 131.0) / 150.0) / 2.6);
+  b = mix(vec4(0.5), b, wb);
+  vec4 m = vec4(0.5), c = vec4(0.5);
+  vec2 um = uw * 27.0 + (textureLod(uPaint, uw * 3.4, 5.5).bg - 0.5) * 0.45;
+  vec2 uc = uw * 131.0 + (textureLod(uPaint, uw * 16.4 + 0.4, 5.5).gb - 0.5) * 0.45;
+  const float SOFT = 1.7;
+  if (mid > 0.0) m = mix(m, paint(um, wx * 27.0 * SOFT, wy * 27.0 * SOFT), mid);
+  if (near > 0.0) c = mix(c, paint(uc, wx * 131.0 * SOFT, wy * 131.0 * SOFT), near);
+
+  float pale = a.r * 0.60 + 0.20 + (b.r - 0.5) * mix(0.40, 0.24, mid) + (m.r - 0.5) * mix(0.42, 0.26, near) + (c.r - 0.5) * 0.40;
+  float hue = a.g * 0.7 + b.g * 0.3;
+
+  // The planet's own order of colours: rust and cream about the middle, slate towards the poles.
+  float wavy = lat + (a.b - 0.5) * 0.085 + (b.b - 0.5) * 0.012;
+  float belt = sin(wavy * 16.0 + 1.0) * 0.5 + 0.5;
+  float line = sin(wavy * 41.0 + 0.9) * 0.5 + 0.5;
+  vec3 low = mix(vec3(0.072, 0.052, 0.050), vec3(0.250, 0.118, 0.078), smoothstep(0.25, 0.75, belt * 0.65 + hue * 0.45));
+  vec3 high = mix(vec3(0.340, 0.262, 0.200), vec3(0.560, 0.500, 0.430), smoothstep(0.3, 0.8, pale));
+  vec3 col = mix(low, high, smoothstep(0.32, 0.74, pale * 0.74 + belt * 0.22 + line * 0.10));
+  float cold = smoothstep(0.50, 0.92, abs(sinLat) + (a.r - 0.5) * 0.25);
+  vec3 slate = mix(vec3(0.038, 0.066, 0.110), vec3(0.250, 0.330, 0.420), smoothstep(0.30, 0.80, pale));
+  col = mix(col, slate, cold * 0.86);
+
+  col = mix(col, mix(vec3(0.20, 0.050, 0.030), vec3(0.52, 0.185, 0.100), pale), s.red * 0.88);
+  col = mix(col, mix(vec3(0.022, 0.032, 0.056), vec3(0.150, 0.200, 0.290), pale), s.dark * 0.80);
+  col = mix(col, mix(vec3(0.26, 0.24, 0.22), vec3(0.66, 0.62, 0.57), pale), s.pearl * 0.85);
+  col = mix(col, mix(vec3(0.13, 0.075, 0.036), vec3(0.42, 0.270, 0.130), pale), s.barge * 0.78);
+  col = mix(col, mix(vec3(0.030, 0.070, 0.120), vec3(0.190, 0.310, 0.400), pale), s.polar * 0.78);
+  // From close by, single clouds: white ammonia over the stained depths.
+  float cloud = smoothstep(0.24, 0.80, pale + (c.b - 0.5) * 0.2);
+  col = mix(col, mix(vec3(0.120, 0.116, 0.126), vec3(0.50, 0.52, 0.56), cloud), 0.80 * smoothstep(3200.0, 500.0, dist));
+
+  // Relief of the cloud tops: they catch the light on the side it comes from.
+  float height = a.b * 0.45 + b.b * 0.25 + m.b * 0.17 + c.b * 0.13;
+  float ndl = dot(n0, SUN);
+  vec3 from = normalize(mix(RING_LIGHT, SUN, smoothstep(-0.10, 0.10, ndl)));
+  vec3 q = n0 * globe;
+  vec3 east = normalize(vec3(-q.z, 0.0, q.x) + 1e-5);
+  vec3 lq = from * globe;
+  vec2 slope = polar < 0.5 ? vec2(dot(lq, east), dot(lq, cross(q, east))) : lq.xz;
+  slope /= max(length(slope), 0.25);
+  // Broad relief only: heights are looked up blurred.
+  const float BLUR = 6.0;
+  vec2 bx = dx * 8.0 * BLUR, by = dy * 8.0 * BLUR;
+  float bump = 0.0;
+  if (wb > 0.0) bump += wb * (1.0 - 0.6 * mid) * 2.6 * (paint(uv * 8.0 + fold - slope * 0.008, bx, by).b - paint(uv * 8.0 + fold + slope * 0.008, bx, by).b);
+  if (mid > 0.0) bump += mid * (1.0 - 0.5 * near) * 3.0 * (paint(um - slope * 0.009, wx * 27.0 * BLUR, wy * 27.0 * BLUR).b - paint(um + slope * 0.009, wx * 27.0 * BLUR, wy * 27.0 * BLUR).b);
+  if (near > 0.0) bump += near * 3.4 * (paint(uc - slope * 0.010, wx * 131.0 * BLUR, wy * 131.0 * BLUR).b - paint(uc + slope * 0.010, wx * 131.0 * BLUR, wy * 131.0 * BLUR).b);
+  float relief = clamp(1.0 + bump * 1.5, 0.30, 2.0);
+
+  float day = smoothstep(-0.10, 0.60, ndl);
+  float dusk = exp(-pow((ndl - 0.03) / 0.10, 2.0));
+  vec3 light = vec3(1.42, 1.38, 1.30) * day * mix(1.0, relief, 0.75) + vec3(0.42, 0.21, 0.10) * dusk * relief;
+  // At night the rings light it.
+  light += vec3(0.150, 0.162, 0.196) * (0.45 + 0.75 * height) * relief;
+  col *= light;
+
+  // Storms in the night: whole provinces of cloud lit from within.
+  float night = smoothstep(0.18, -0.06, ndl);
+  if (night > 0.01) {
+    float busy = max(max(s.dark, s.red * 0.7), max(s.pearl * 0.6, s.polar * 0.8));
+    vec3 glow = vec3(0.0);
+    for (int k = 0; k < 2; k++) {
+      float size = k == 0 ? 26.0 : 150.0;
+      if (k == 1 && dist > 34000.0) break;
+      vec3 g = n0 * size;
+      vec3 id = floor(g);
+      vec3 h = hash33(id + float(k) * 57.0);
+      if (h.x > (k == 0 ? 0.17 : 0.10) + 0.30 * busy) continue;
+      float period = mix(2.2, 9.0, h.y);
+      float beat = floor((uTime + h.z * 40.0) / period);
+      float phase = mod(uTime + h.z * 40.0, period);
+      vec3 j = hash33(id + beat * 13.0 + 5.0);
+      if (j.z > 0.72) continue;
+      float pulse = 0.0;
+      for (int s = 0; s < 4; s++) {
+        float at = float(s) * (0.09 + 0.13 * h.y) * (0.6 + 0.8 * fract(j.x * 7.0 + float(s) * 0.37));
+        float since = phase - at;
+        if (since > 0.0) pulse = max(pulse, exp(-since * 9.0) * (0.45 + 0.55 * fract(j.y * 11.0 + float(s) * 0.61)));
+      }
+      if (pulse < 0.01) continue;
+      vec3 off = fract(g) - (0.35 + 0.30 * j);
+      float d2 = dot(off, off);
+      float body = exp(-d2 * 46.0) * 0.9 + exp(-d2 * 260.0) * 1.6;
+      float seen = smoothstep(0.17, 0.05, d2);
+      vec3 blue = j.x < 0.6 ? vec3(0.46, 0.66, 1.0) : vec3(0.62, 0.66, 1.0);
+      glow += blue * (body * seen * pulse * (0.30 + 1.25 * mix(b.b, m.b * 0.5 + c.b * 0.5, near)));
+    }
+    col += glow * night * 1.15;
+  }
+
+  // The rings' shadow on the day.
+  float sr = dot(SUN, AXIS);
+  float ts = -dot(n0, AXIS) / sr;
+  if (ts > 0.0 && ndl > -0.05) {
+    float u = (length(n0 + SUN * ts) - 1.28) / 0.98;
+    float shade = smoothstep(0.0, 0.17, u) * smoothstep(1.0, 0.85, u) * (1.0 - 0.9 * exp(-pow((u - 0.585) / 0.028, 2.0)));
+    col *= 1.0 - 0.62 * shade * day;
+  }
+  return col;
+}
+
+// ---- the air over the clouds --------------------------------------------------------------------------
+
+// Light scattered by the haze above the cloud tops between two distances along a ray, and what it hides.
+vec4 air(vec3 oc, vec3 rd, float t0, float t1) {
+  vec3 sum = vec3(0.0);
+  float through = 1.0;
+  float span = t1 - t0;
+  // Samples crowd where the ray is lowest.
+  float low = clamp(-dot(oc, rd), t0, t1);
+  for (int i = 0; i < 12; i++) {
+    float x = (float(i) + 0.5) / 12.0 * 2.0 - 1.0;
+    float side = x < 0.0 ? low - t0 : t1 - low;
+    float t = low + sign(x) * x * x * side;
+    float dt = 2.0 * abs(x) * side * (2.0 / 12.0);
+    vec3 p = oc + rd * t;
+    float r = length(p);
+    float h = max(r - TOP_R, 0.0);
+    float dense = exp(-h / 36.0) * 0.0034 + exp(-h / 150.0) * 0.000030;
+    float mu = dot(p / r, SUN);
+    float day = smoothstep(-0.16, 0.24, mu);
+    vec3 lit = mix(vec3(0.62, 0.30, 0.15), vec3(0.36, 0.56, 0.92), smoothstep(-0.10, 0.22, mu)) * day * 0.95;
+    lit += vec3(0.026, 0.034, 0.048) + vec3(0.03, 0.05, 0.10) * uFlash;
+    float k = exp(-dense * dt);
+    sum += through * (1.0 - k) * lit;
+    through *= k;
+  }
+  return vec4(sum, through);
+}
+
+// ---- inside -------------------------------------------------------------------------------------------
+
+// What a ray meets that leaves the clouds without meeting any: more haze, lit as the clouds around are.
+vec3 backdrop(float up) {
+  vec3 above = vec3(0.017, 0.022, 0.031);
+  vec3 hollow = mix(vec3(0.022, 0.040, 0.047), vec3(0.010, 0.017, 0.022), smoothstep(-0.2, 0.3, up));
+  vec3 water = mix(vec3(0.050, 0.062, 0.098), vec3(0.018, 0.028, 0.040), smoothstep(-0.5, 0.4, up));
+  vec3 c = mix(hollow, above, smoothstep(26.0, 60.0, uAlt));
+  c = mix(water, c, smoothstep(-70.0, -10.0, uAlt));
+  return c * (1.0 + 1.5 * uFlash);
+}
+
+// Below the last clouds: hydrogen, first a dark hot fluid, then so hot that it glows, then metal.
+vec3 interior(vec3 rd, float up) {
+  float depth = max(-140.0 - uAlt, 0.0);
+  vec3 p = rd * vec3(1.3, 1.9, 1.3) + vec3(uTime * 0.011, uTime * 0.021, -uTime * 0.008);
+  float f1 = textureLod(uShapeTex, p * 0.23, 0.0).g;
+  float f2 = textureLod(uShapeTex, p * 0.61 + f1 * 0.22, 0.0).r;
+  float metal = smoothstep(9000.0, 32000.0, depth);
+  float core = smoothstep(36000.0, 56000.0, depth);
+  vec3 dark = vec3(0.004, 0.010, 0.017) + vec3(0.012, 0.028, 0.044) * f1 * f2 * 2.0;
+  vec3 dynamo = vec3(0.005, 0.007, 0.018) + vec3(0.040, 0.060, 0.140) * smoothstep(0.50, 0.80, f1 * 0.55 + f2 * 0.45);
+  vec3 c = mix(dark, dynamo, metal);
+  float below = pow(clamp(0.15 - up * 0.85, 0.0, 1.0), 2.4);
+  c += vec3(0.24, 0.045, 0.018) * below * core * (0.45 + 0.9 * f1);
+  return c;
 }
 
 void main() {
   vec2 ndc = vUv * 2.0 - 1.0;
-  vec3 rd = normalize(
-    uCamForward +
-    uCamRight * (ndc.x * uAspect * uTanHalfFov) +
-    uCamUp * (ndc.y * uTanHalfFov)
-  );
-
+  vec3 rd = normalize(uCamForward + uCamRight * (ndc.x * uAspect * uTanHalfFov) + uCamUp * (ndc.y * uTanHalfFov));
   vec3 oc = uCamRelCenter;
-  float camAlt = uCamAltKm;
+  float d0 = length(oc);
+  float up = dot(oc, rd) / d0;
 
-  float upperAtmClear = smoothstep(78.0, 122.0, camAlt);
+  // Deep down there is no sky left.
+  float clouds = smoothstep(-190.0, -135.0, uAlt);
+  vec3 inner = clouds < 1.0 ? interior(rd, up) : vec3(0.0);
+  if (clouds <= 0.0) { fragColor = vec4(inner, 1.0); return; }
 
-  vec3 col = vec3(0.0010, 0.0014, 0.0026);
-
-  if (upperAtmClear > 0.002) {
-    vec3 galDir = normalize(vec3(rd.x * 0.76 - rd.y * 0.65, rd.x * 0.65 + rd.y * 0.76, rd.z));
-    float band = exp(-abs(galDir.y) * 5.8);
-    float dust = noise3(galDir * 4.5) * 0.6 + noise3(galDir * 11.0) * 0.4;
-    float rift = smoothstep(0.30, 0.72, noise3(galDir * 8.5 + vec3(2.1, 0.4, 5.7)));
-    vec3 nebula = vec3(0.016, 0.020, 0.032) * band * dust * (0.4 + 0.6 * rift);
-
-    vec3 stars = vec3(0.0);
-    stars += starLayer(rd, 85.0,  0.08, 3.9);
-    stars += starLayer(rd, 175.0, 0.14, 1.9);
-    stars += starLayer(rd, 320.0, 0.22, 0.85);
-    stars += starLayer(rd, 540.0, 0.28, 0.36);
-
-    col += (nebula + stars) * upperAtmClear;
-
-    // Distant Star System A terrestrial outpost planet (behind you in the starfield)
-    vec3 outpostDir = normalize(vec3(0.30, 0.34, 0.89));
-    float cosOut = dot(rd, outpostDir);
-    float angularRad = 0.014;
-    if (cosOut > cos(angularRad * 4.5)) {
-      float angDist = acos(clamp(cosOut, -1.0, 1.0));
-      float disc = smoothstep(angularRad, angularRad * 0.92, angDist);
-      if (disc > 0.001) {
-        vec3 oRight = normalize(cross(outpostDir, vec3(0.0, 1.0, 0.0)));
-        vec3 oUp = cross(oRight, outpostDir);
-        vec2 local = vec2(dot(rd - outpostDir, oRight), dot(rd - outpostDir, oUp)) / angularRad;
-        float z2 = max(0.0, 1.0 - dot(local, local));
-        vec3 surfN = normalize(oRight * local.x + oUp * local.y - outpostDir * sqrt(z2));
-        float lit = smoothstep(-0.06, 0.52, dot(surfN, SUN_DIR));
-        float atmRim = pow(1.0 - sqrt(z2), 3.0) * smoothstep(-0.2, 0.35, dot(surfN, SUN_DIR));
-        float tex = noise3(surfN * 5.0) * 0.65 + noise3(surfN * 12.0) * 0.35;
-        vec3 surfCol = mix(vec3(0.14, 0.18, 0.24), vec3(0.42, 0.45, 0.48), tex);
-        vec3 planetLight = surfCol * lit * 0.62 + vec3(0.34, 0.48, 0.64) * atmRim * 0.65;
-        col = mix(col, planetLight, disc * upperAtmClear);
-      }
-      float haloFade = smoothstep(angularRad * 4.2, angularRad * 1.0, angDist);
-      float halo = exp(-angDist / (angularRad * 0.95)) * haloFade * 0.042;
-      col += vec3(0.24, 0.31, 0.42) * halo * upperAtmClear;
-    }
-
-    // Exact float64-backed ray-sphere intersections at true Jupiter R = 70,000 km!
-    vec2 hitPlanet = intersectSphereExact(oc, rd, uCCloudTop);
-    vec2 hitAtmo = intersectSphereExact(oc, rd, uCAtmoOuter);
-
-    float tPlanet = (hitPlanet.x > 0.0) ? hitPlanet.x : -1.0;
-    float tRing = -1.0;
-    vec4 ringEval = evalRings(oc, rd, tRing);
-
-    // 2a. Rear ring arc (unoccluded by planet)
-    if (tRing > 0.0 && tPlanet < 0.0) {
-      col = col * (1.0 - ringEval.a * 0.65 * upperAtmClear) + ringEval.rgb * upperAtmClear;
-    }
-
-    // 2b. Solid 70,000 km orbital Jupiter sphere FIRST (before foreground Rayleigh limb haze so the
-    //     foreground haze wraps seamlessly across the horizon with ZERO knife-edge cutoff at 150->95 km!)
-    if (tPlanet > 0.0) {
-      vec3 hitP = oc + rd * tPlanet;
-      vec3 surfN = normalize(hitP);
-      vec3 planetCol = shadeOrbitalPlanet(surfN, rd);
-      float orbitalShellVis = smoothstep(95.0, 175.0, camAlt);
-      vec3 interiorDark = vec3(0.0035, 0.006, 0.012);
-      col = mix(interiorDark, planetCol, orbitalShellVis);
-    }
-
-    // 2c. Seamless Rayleigh/haze stratospheric limb scattering (drawn OVER both sky AND planetary horizon!)
-    if (hitAtmo.y > 0.0) {
-      float t0 = max(0.0, hitAtmo.x);
-      float t1 = (tPlanet > 0.0) ? min(tPlanet, hitAtmo.y) : hitAtmo.y;
-      if (t1 > t0) {
-        vec3 closestP = oc + rd * clamp(-dot(oc, rd), t0, t1);
-        float minR = length(closestP);
-        float hNorm = clamp((minR - CLOUD_TOP_R) / (ATMO_OUTER_R - CLOUD_TOP_R), 0.0, 1.0);
-        vec3 ocDir = normalize(oc);
-        float radialCos = dot(ocDir, rd);
-        float grazing = smoothstep(0.58, -0.02, radialCos);
-        // Smoothly damp hard chord-length jump across the R+90 tangent when skimming low (< 380 km)
-        float lowEntry = smoothstep(380.0, 110.0, camAlt);
-        float rawPath = clamp((t1 - t0) / 14000.0, 0.0, 1.0);
-        // Below 380 km, fade limb glow smoothly across the horizon band rather than snapping at tPlanet
-        float horizBand = exp(-pow((radialCos + 0.035) / 0.145, 2.0));
-        float smoothPath = mix(rawPath, max(rawPath * 0.55, horizBand * 0.42), lowEntry);
-        float haloExp = exp(-hNorm * 6.8) * smoothPath * mix(grazing, 1.0, smoothstep(400.0, 2400.0, camAlt));
-
-        vec3 limbN = normalize(oc + rd * (0.5 * (t0 + t1)));
-        float sunSide = smoothstep(-0.28, 0.35, dot(limbN, SUN_DIR));
-        vec3 limbCol = mix(vec3(0.016, 0.029, 0.054), vec3(0.24, 0.38, 0.62), sunSide);
-        limbCol += vec3(0.014, 0.030, 0.065) * clamp(uGlobalFlash * 0.05, 0.0, 0.40);
-        // On planet-hitting grazing rays, gently attenuate haze toward nadir so lower clouds stay deep dark
-        float planetFade = (tPlanet > 0.0)
-          ? smoothstep(-0.42, -0.02, radialCos)
-          : 1.0;
-        col += limbCol * haloExp * 1.12 * planetFade * upperAtmClear;
-      }
-    }
-
-    // 2d. Front ring arc passing IN FRONT of the colossal dark planet!
-    if (tRing > 0.0 && tPlanet > 0.0 && tRing < tPlanet) {
-      col = col * (1.0 - ringEval.a * 0.72 * upperAtmClear) + ringEval.rgb * upperAtmClear;
-    }
+  vec2 ball = sphere(oc, rd, uCloudTop);
+  bool hits = uCloudTop > 0.0 && ball.x > 0.0;
+  vec3 col;
+  float tRing;
+  vec4 ring = rings(oc, rd, tRing);
+  if (hits) {
+    vec3 n = normalize(oc + rd * ball.x);
+    // How the ground moves under neighbouring pixels: for the paint's own filter.
+    vec3 px = uCamRight * (2.0 * uAspect * uTanHalfFov), py = uCamUp * (2.0 * uTanHalfFov);
+    float w = dot(rd, uCamForward);
+    vec3 dirX = (px - rd * dot(px, rd)) * w * vec3(1.0);
+    vec3 dirY = (py - rd * dot(py, rd)) * w;
+    float inv = -1.0 / min(dot(n, rd), -0.012);
+    vec3 dX = ball.x * (dirX + rd * dot(dirX, n) * inv) / TOP_R;
+    vec3 dY = ball.x * (dirY + rd * dot(dirY, n) * inv) / TOP_R;
+    vec2 texel = vec2(uPixel / (2.0 * uTanHalfFov)) * vec2(1.0 / uAspect, 1.0);
+    col = face(n, rd, ball.x, dX * texel.x, dY * texel.y);
+  } else {
+    col = deepSky(rd);
+    if (tRing > 0.0) col = col * (1.0 - ring.a) + ring.rgb;
   }
 
-  // 3. Deep interior atmospheric backdrop once inside the cloud layers -> supercritical H2 -> metallic H -> core edge!
-  float deepFactor = smoothstep(35.0, -45.0, camAlt);
-  vec3 deepInterior = mix(
-    vec3(0.0035, 0.0055, 0.011),
-    vec3(0.0022, 0.0062, 0.012),
-    deepFactor
-  );
-  vec3 flashAir = mix(vec3(0.007, 0.015, 0.034), vec3(0.005, 0.020, 0.032), deepFactor)
-                * clamp(uGlobalFlash * 0.05, 0.0, 0.38);
-
-  // Below -140 km: Supercritical Fluid Hydrogen Ocean -> Liquid Metallic Hydrogen Dynamo -> Core Edge!
-  float supercritBlend = smoothstep(-140.0, -1800.0, camAlt);
-  if (supercritBlend > 0.002) {
-    float metallicBlend = smoothstep(-10000.0, -32000.0, camAlt);
-    float coreProx = smoothstep(-36000.0, -56000.0, camAlt);
-
-    vec3 swirlCoord = rd * vec3(2.2, 3.8, 2.2) + vec3(uTime * 0.018, -uTime * 0.012, uTime * 0.014);
-    float f1 = texture(uShapeTex, fract(swirlCoord * 0.25)).g;
-    float f2 = texture(uShapeTex, fract(swirlCoord * 0.62 + vec3(f1 * 0.25))).r;
-
-    // Dense pressurized supercritical fluid currents (deep dark indigo-teal)
-    vec3 scCol = vec3(0.003, 0.011, 0.022) + vec3(0.008, 0.024, 0.042) * f1 * f2;
-
-    // Liquid metallic hydrogen dynamo: slow undulating magnetic current filaments in deep violet/cyan-indigo
-    float dynamoVein = smoothstep(0.58, 0.90, f1 * 0.55 + f2 * 0.45) * (0.55 + 0.45 * sin(uTime * 0.65 + rd.x * 4.0));
-    vec3 metCol = vec3(0.004, 0.006, 0.018) + vec3(0.028, 0.045, 0.115) * dynamoVein;
-
-    // Ominous deep thermal furnace nadir glow radiating from the unimaginable planetary core directly below!
-    float nadir = pow(clamp(-rd.y * 0.85 + 0.15, 0.0, 1.0), 2.4);
-    float thermalPulse = 0.78 + 0.22 * sin(uTime * 0.85 + f2 * 5.0);
-    vec3 coreFurnace = vec3(0.24, 0.045, 0.018) * nadir * coreProx * thermalPulse * (0.45 + 0.55 * f1);
-
-    vec3 abyssDeep = mix(scCol, metCol, metallicBlend) + coreFurnace;
-    deepInterior = mix(deepInterior, abyssDeep, supercritBlend);
+  // The haze over the cloud tops, thin as a hair from afar, a glowing horizon from close by.
+  float shell = TOP_R + 700.0;
+  vec2 cap = sphere(oc, rd, (d0 - shell) * (d0 + shell));
+  if (cap.y > 0.0) {
+    float t0 = max(cap.x, 0.0);
+    float t1 = hits ? ball.x : cap.y;
+    if (t1 > t0) {
+      vec4 haze = air(oc, rd, t0, t1);
+      // Down among the clouds the march draws the near air itself.
+      float mine = smoothstep(70.0, 130.0, uAlt);
+      float grazing = smoothstep(0.35, 0.0, up);
+      haze = mix(vec4(0.0, 0.0, 0.0, 1.0), haze, max(mine, grazing));
+      col = col * haze.a + haze.rgb;
+    }
   }
+  if (hits && tRing > 0.0 && tRing < ball.x) col = col * (1.0 - ring.a) + ring.rgb;
 
-  col = mix(deepInterior + flashAir, col, upperAtmClear);
-
-  fragColor = vec4(col, 1.0);
+  // Among the clouds: sky above the horizon, haze below it.
+  float among = smoothstep(150.0, 96.0, uAlt);
+  if (among > 0.0) {
+    vec3 b = backdrop(up);
+    float open = smoothstep(-0.05, 0.10, up) * smoothstep(-60.0, 20.0, uAlt);
+    col = mix(col, mix(b, col, open), among);
+  }
+  fragColor = vec4(mix(inner, col, clouds), 1.0);
 }
 `;
 
 export class SkyPass {
   private program: WebGLProgram;
   private u: UniformCache;
+  private paint: WebGLTexture;
 
   constructor(private gl: WebGL2RenderingContext) {
-    this.program = createProgram(gl, FULLSCREEN_VERT, SKY_FRAG, 'skyPass');
+    this.paint = bakePlanetPaint(gl);
+    this.program = createProgram(gl, FULLSCREEN_VERT, SKY_FRAG, 'sky');
     this.u = new UniformCache(gl, this.program);
   }
 
-  render(params: {
+  render(p: {
     shapeTex3D: WebGLTexture;
     camRelCenter: Vec3;
     cCloudTop: number;
-    cAtmoOuter: number;
     camAltKm: number;
     right: Vec3;
     up: Vec3;
     forward: Vec3;
     tanHalfFov: number;
     aspect: number;
+    height: number;
     time: number;
     globalFlash: number;
   }): void {
     const gl = this.gl;
     gl.useProgram(this.program);
-
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_3D, params.shapeTex3D);
-    gl.uniform1i(this.u.loc('uShapeTex'), 0);
-
-    gl.uniform3fv(this.u.loc('uCamRelCenter'), params.camRelCenter);
-    gl.uniform1f(this.u.loc('uCCloudTop'), params.cCloudTop);
-    gl.uniform1f(this.u.loc('uCAtmoOuter'), params.cAtmoOuter);
-    gl.uniform1f(this.u.loc('uCamAltKm'), params.camAltKm);
-    gl.uniform3fv(this.u.loc('uCamRight'), params.right);
-    gl.uniform3fv(this.u.loc('uCamUp'), params.up);
-    gl.uniform3fv(this.u.loc('uCamForward'), params.forward);
-    gl.uniform1f(this.u.loc('uTanHalfFov'), params.tanHalfFov);
-    gl.uniform1f(this.u.loc('uAspect'), params.aspect);
-    gl.uniform1f(this.u.loc('uTime'), params.time);
-    gl.uniform1f(this.u.loc('uGlobalFlash'), params.globalFlash);
+    gl.bindTexture(gl.TEXTURE_2D, this.paint);
+    gl.uniform1i(this.u.loc('uPaint'), 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_3D, p.shapeTex3D);
+    gl.uniform1i(this.u.loc('uShapeTex'), 1);
+    gl.uniform3fv(this.u.loc('uCamRelCenter'), p.camRelCenter);
+    gl.uniform1f(this.u.loc('uCloudTop'), p.cCloudTop);
+    gl.uniform1f(this.u.loc('uAlt'), p.camAltKm);
+    gl.uniform3fv(this.u.loc('uCamRight'), p.right);
+    gl.uniform3fv(this.u.loc('uCamUp'), p.up);
+    gl.uniform3fv(this.u.loc('uCamForward'), p.forward);
+    gl.uniform1f(this.u.loc('uTanHalfFov'), p.tanHalfFov);
+    gl.uniform1f(this.u.loc('uAspect'), p.aspect);
+    gl.uniform1f(this.u.loc('uPixel'), (2 * p.tanHalfFov) / p.height);
+    gl.uniform1f(this.u.loc('uTime'), p.time);
+    gl.uniform1f(this.u.loc('uFlash'), Math.min(0.4, p.globalFlash * 0.05));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
   dispose(): void {
     this.gl.deleteProgram(this.program);
+    this.gl.deleteTexture(this.paint);
   }
 }
