@@ -66,6 +66,10 @@ declare global {
       toggleLogbook: () => void;
       toggleMapZoom: () => void;
       setMapZoomScale: (s: number) => void;
+      /** Checking aids (tools/): stop the clock, step it by hand, time the graphics card. */
+      hold: (on: boolean) => void;
+      advance: (seconds: number, hz?: number, draw?: boolean) => void;
+      bench: (frames: number, hz?: number) => number[];
     };
   }
 }
@@ -432,6 +436,28 @@ function bootstrap(): void {
     setMapZoomScale: (s: number) => {
       mapZoomScaleTarget = clamp(s, 1.0, 28.0);
     },
+    hold: (on: boolean) => {
+      held = on;
+    },
+    advance: (seconds: number, hz = 60, draw = true) => {
+      const n = Math.max(1, Math.round(seconds * hz));
+      for (let i = 0; i < n; i++) {
+        const telemetry = simulate(1 / hz);
+        if (draw) present(telemetry);
+      }
+    },
+    bench: (frames: number, hz = 60) => {
+      const gl = renderer.gl;
+      const px = new Uint8Array(4);
+      const ms: number[] = [];
+      for (let i = 0; i < frames; i++) {
+        const t0 = performance.now();
+        present(simulate(1 / hz));
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); // Waits for the graphics card.
+        ms.push(performance.now() - t0);
+      }
+      return ms;
+    },
   };
   window.__NF = state;
 
@@ -440,11 +466,11 @@ function bootstrap(): void {
   let fpsAccum = 0;
   let smoothedMs = 16.6;
   let prevCorePower = 1.0;
+  let held = params.get('hold') === '1';
 
   function tick(now: number): void {
     const rawDt = (now - lastTime) * 0.001;
     lastTime = now;
-    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
     smoothedMs = smoothedMs * 0.92 + rawDt * 1000 * 0.08;
     fpsFrames++;
@@ -456,6 +482,11 @@ function bootstrap(): void {
       fpsAccum = 0;
     }
 
+    if (!held) present(simulate(Math.min(Math.max(rawDt, 0.001), 0.05)));
+    requestAnimationFrame(tick);
+  }
+
+  function simulate(dt: number): ShipTelemetry {
     if (!hullImploded) {
       flight.update(dt, lightning.nearFlashStrength, prevCorePower);
     }
@@ -603,11 +634,13 @@ function bootstrap(): void {
       worldEntities: exp.worldEntities,
     };
     latestTelemetry = telemetry;
+    report(telemetry);
+    return telemetry;
+  }
 
-    renderer.renderFrame(flight, lightning, telemetry);
-    soundEngine.update(telemetry, cam.right, cam.forward);
-    logbook.update(telemetry, onRebootSafe, onRebootOrbit);
-
+  /** Copies what the simulation just did into window.__NF, for the tools and the debug read-out. */
+  function report(telemetry: ShipTelemetry): void {
+    const { pressure } = telemetry;
     state.altKm = Number(flight.altKm.toFixed(1));
     state.layer = getLayerName(flight.altKm);
     state.autoNav = flight.autoNav;
@@ -637,17 +670,25 @@ function bootstrap(): void {
     state.logbookOpen = logbook.isOpen();
     state.mapZoomed = mapZoomed;
     state.mapZoomScale = Number(mapZoomScale.toFixed(1));
-    state.stage = exp.stage;
-    state.distortion = Number(exp.instrumentDistortion.toFixed(2));
-    state.blackout = Number(exp.blackoutIntensity.toFixed(2));
-    state.gravityCorePower = Number(effectiveCorePower.toFixed(2));
-    state.inCalmPocket = exp.inCalmAnomalyPocket;
-    state.beaconScan = Number(exp.beaconScanProgress.toFixed(2));
-    state.radioEcho = Number(exp.radioEchoActive.toFixed(2));
-    state.entityCount = exp.worldEntities.length;
-    state.entityKinds = exp.worldEntities.map((e) => e.kind);
+    state.stage = telemetry.explorationStage;
+    state.distortion = Number(telemetry.instrumentDistortion.toFixed(2));
+    state.blackout = Number(telemetry.blackoutIntensity.toFixed(2));
+    state.gravityCorePower = Number(telemetry.gravityCorePower.toFixed(2));
+    state.inCalmPocket = pressure.inCalmAnomalyPocket;
+    state.beaconScan = Number(telemetry.beaconScanProgress.toFixed(2));
+    state.radioEcho = Number(telemetry.radioEchoActive.toFixed(2));
+    state.entityCount = telemetry.worldEntities.length;
+    state.entityKinds = telemetry.worldEntities.map((e) => e.kind);
     state.resolution = `${renderer.width}x${renderer.height}`;
     state.cloudResolution = `${renderer.cloudWidth}x${renderer.cloudHeight}`;
+  }
+
+  function present(telemetry: ShipTelemetry): void {
+    const { pressure } = telemetry;
+    const cam = flight.getCameraBasis();
+    renderer.renderFrame(flight, lightning, telemetry);
+    soundEngine.update(telemetry, cam.right, cam.forward);
+    logbook.update(telemetry, onRebootSafe, onRebootOrbit);
 
     if (debugMode && debugHud) {
       const spdStr =
@@ -661,11 +702,9 @@ function bootstrap(): void {
         `RES: ${state.resolution}  CLOUD: ${state.cloudResolution}\n` +
         `ALT: ${state.altKm.toFixed(1)} km  [${state.layer}]  STAGE: ${state.stage}\n` +
         `NAV: ${state.autoNav ? 'AUTO (G)' : state.levelingHorizon ? 'LEVEL (F)' : state.braking ? 'BRAKE (X)' : '6DOF (G)'}  ROLL: ${state.horizonRollDeg.toFixed(0)}°  SPD: ${spdStr}  THR: ${Math.round(flight.throttle * 100)}%  MAP: ${mapStr}\n` +
-        `PRES: ${formatPressure(pressure.pressureBar)}${state.inCalmPocket ? ' [CALM]' : ''}  SHIELD: ${Math.round(pressure.shieldLoad * 100)}%  INT: ${Math.round(pressure.integrity * 100)}%  CORE: ${Math.round(effectiveCorePower * 100)}%\n` +
+        `PRES: ${formatPressure(pressure.pressureBar)}${state.inCalmPocket ? ' [CALM]' : ''}  SHIELD: ${Math.round(pressure.shieldLoad * 100)}%  INT: ${Math.round(pressure.integrity * 100)}%  CORE: ${Math.round(telemetry.gravityCorePower * 100)}%\n` +
         `DISTORT: ${state.distortion.toFixed(2)}  SCAN: ${Math.round(state.beaconScan * 100)}%  ENT: [${entStr}]  AUDIO: ${soundEngine.isUnlocked() ? (soundEngine.isMuted() ? 'MUTE' : 'ON') : 'IDLE'}`;
     }
-
-    requestAnimationFrame(tick);
   }
 
   requestAnimationFrame(tick);
