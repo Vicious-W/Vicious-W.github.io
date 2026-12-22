@@ -45,6 +45,7 @@ export function lightFromOutside(altKm: number, cloud: number, calm: boolean): {
     [80, [0.020, 0.027, 0.040], [0.010, 0.013, 0.018]],
     [10, [0.014, 0.020, 0.026], [0.007, 0.013, 0.016]],
     [-70, [0.010, 0.014, 0.020], [0.014, 0.018, 0.032]],
+    [-110, [0.0040, 0.0055, 0.0090], [0.0022, 0.0028, 0.0048]],
     [-160, [0.0024, 0.0032, 0.0050], [0.0012, 0.0014, 0.0022]],
     [-700, [0.0010, 0.0012, 0.0018], [0.0012, 0.0010, 0.0010]],
     [-4500, [0.0040, 0.0010, 0.0008], [0.0480, 0.0070, 0.0030]],
@@ -1102,7 +1103,7 @@ vec4 shadeGlassEnvelope(vec3 rd) {
       float dScreenR = length((hit.xz - vec2( 0.335, -0.895)) * vec2(2.6, 5.2));
       float scrRef = exp(-dScreenL * dScreenL * 1.4) + exp(-dScreenR * dScreenR * 1.4);
       vec3 scrCol = mix(COL_RADAR, COL_CRIMSON, warn * 0.45 * step(hit.x, 0.0));
-      refl += scrCol * scrRef * (0.018 * pwr);
+      refl += scrCol * scrRef * (0.009 * pwr * smoothstep(-0.05, -0.42, rRef.y) * smoothstep(3.2, 1.2, tPlane));
     }
   }
 

@@ -73,7 +73,7 @@ const AUTO_WAYPOINTS: AutoWaypoint[] = [
   },
   { pos: [10.0, 12.0, -210.0], captureDistKm: 14.0 },                                // 9: Layer 2 Inter-Deck Chasm (Leviathan / Triangle)
   {
-    pos: [65.0, 7.2, -282.5],                                                        // 10: inside the cyclone's eye, 13 km from what hangs in it
+    pos: [63.5, 6.0, -283.0],                                                        // 10: in the cyclone's eye, looking up at what hangs in it
     lookAt: LANDMARKS.cigarMonolithPos,
     captureDistKm: 1.5,
     holdSeconds: 16,
@@ -379,7 +379,7 @@ export class FlightController {
       cap = Math.min(cap, 0.011 + Math.pow(dPod, 0.94) * 0.32);
     }
     // Towards the source everything slows down: hard at first, then more and more gently.
-    if (dOrigin < 14000.0) cap = Math.min(cap, 0.35 + Math.min(dOrigin, 760) * 0.13 + Math.max(dOrigin - 760, 0) * 0.34);
+    if (dOrigin < 14000.0) cap = Math.min(cap, 0.35 + Math.min(dOrigin, 120) * 0.13 + clamp(dOrigin - 120, 0, 640) * 0.21 + Math.max(dOrigin - 760, 0) * 0.34);
     return cap;
   }
 
@@ -388,7 +388,7 @@ export class FlightController {
     const guards: Array<{ center: Vec3; minR: number }> = [
       { center: LANDMARKS.signal1Pos, minR: 0.017 },
       { center: LANDMARKS.emptyPodPos, minR: 0.0042 },
-      { center: LANDMARKS.cigarMonolithPos, minR: 4.4 },
+      { center: LANDMARKS.cigarMonolithPos, minR: 7.4 },
     ];
     for (let i = 0; i < guards.length; i++) {
       const g = guards[i];
@@ -421,9 +421,10 @@ export class FlightController {
     const belowCloud = Math.max(0, -135.0 - altKm);
     // On its own the craft lets the giant grow slowly: about a hundred seconds down to its air.
     const orbitalCruise = aboveAtmo * (auto ? 0.115 : 0.185);
-    const deepEntryBoost = smoothstep(-132.0, -240.0, altKm) * 5.8;
+    const deepEntryBoost = smoothstep(-86.0, -180.0, altKm) * 24.0;
     const deepSlip = belowCloud * 0.16 + deepEntryBoost;
-    const atmoMax = 2.65;
+    // In the great hollow it goes on faster by itself, and past the empty pod it lets itself fall.
+    const atmoMax = 2.65 + (auto ? 0.9 * smoothstep(40.0, 24.0, altKm) + 1.3 * smoothstep(-24.0, -52.0, altKm) : 0);
     const proxCap = this.getLandmarkProximitySpeedCap();
     const maxForward = Math.min(atmoMax + orbitalCruise + deepSlip, proxCap);
     if (t >= 0) {

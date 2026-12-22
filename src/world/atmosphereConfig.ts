@@ -77,7 +77,7 @@ export const LANDMARKS = {
   // Colossal 115km-wide slow-rotating rusty-indigo Jovian Mega-Cyclone bridging Layer 1 -> Layer 2!
   vortexCenter: [76.0, 4.0, -295.0] as Vec3,
   // M5 Colossal Matte-Obsidian Cigar Monolith hovering dead motionless inside the Mega-Cyclone eye
-  cigarMonolithPos: [74.0, 6.0, -292.0] as Vec3,
+  cigarMonolithPos: [76.0, 27.0, -295.0] as Vec3,
   // Counter-rotating distant dark-violet twin storm wall across the western chasm horizon
   twinStormCenter: [-105.0, -4.0, -270.0] as Vec3,
   // M5 Signal #2: Li Jun's intact empty spherical Pod-02 hovering silently in a Layer 2/3 calm wind-gap
@@ -228,9 +228,9 @@ export const EVENT_PRESETS: Record<ExplorationEventId, LayerPreset> = {
   cigar: {
     name: 'event_cigar',
     label: 'M5 · Cyclone Cigar Monolith',
-    pos: [65.0, 7.2, -282.5],
-    yaw: 0.76,
-    pitch: 0.02,
+    pos: [63.5, 6.0, -283.0],
+    yaw: 0.806,
+    pitch: 0.84,
     throttle: 0.0,
     autoNav: false,
   },

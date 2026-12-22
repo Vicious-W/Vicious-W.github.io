@@ -539,7 +539,7 @@ export class ExplorationDirector {
 
     // 3. One stranger at a time, and none while something of Li Jun's is close or the power is out.
     const dCigar = len3(sub3(LANDMARKS.cigarMonolithPos, camPos));
-    const occupied = scanning || dRelay < 4 || dPod < 9 || this.outage !== null || dCigar < 34;
+    const occupied = scanning || dRelay < 4 || dPod < 9 || this.outage !== null || dCigar < 42;
 
     const orb = this.updateOrb(dt, camPos, camVel, camForward, altKm, occupied && this.orb === null);
     if (orb.item) add(orb.item);
@@ -554,11 +554,11 @@ export class ExplorationDirector {
 
     if (dCigar < 130 && altKm > -185 && altKm < 135) {
       add({
-        kind: 'cigar', pos: [...LANDMARKS.cigarMonolithPos], forward: [...CIGAR_FORWARD], up: [...CIGAR_UP], radiusKm: 4.6,
+        kind: 'cigar', pos: [...LANDMARKS.cigarMonolithPos], forward: [...CIGAR_FORWARD], up: [...CIGAR_UP], radiusKm: 8,
         alpha: smoothstep(130, 100, dCigar), phase: time, accent: clamp(flashEnergy * 0.45, 0, 1),
       });
-      distort = Math.max(distort, 0.78 * smoothstep(48, 9, dCigar));
-      if (dCigar < 26) {
+      distort = Math.max(distort, 0.78 * smoothstep(56, 20, dCigar));
+      if (dCigar < 40) {
         this.log('uap_monolith');
         // The storm's wall lights up behind it, now and then.
         this.cigarFlash -= dt;

@@ -65,7 +65,7 @@ void main() {
   float up = dot(uUpwards, rd);
 
   // How hot it is, as light: nothing, dull red, a dark orange, then the pale violet of the metal.
-  float glow = smoothstep(420.0, 5200.0, uDepth) * mix(1.0, 0.62, smoothstep(12000.0, 30000.0, uDepth));
+  float glow = smoothstep(300.0, 4800.0, uDepth) * mix(1.0, 0.62, smoothstep(12000.0, 30000.0, uDepth));
   float metal = smoothstep(11000.0, 29000.0, uDepth);
   vec3 ember = mix(vec3(0.120, 0.0125, 0.0045), vec3(0.215, 0.058, 0.0165), smoothstep(1800.0, 11000.0, uDepth));
   vec3 pale = vec3(0.086, 0.086, 0.132);

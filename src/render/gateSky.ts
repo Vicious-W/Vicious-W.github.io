@@ -1,7 +1,7 @@
 // The sky at the source's other end, all the way round: what is seen through it. It is painted while the
 // source is near, a side at a time, and kept alive, since there is lightning on the giant's night.
 
-import { Vec3 } from '../core/math';
+import { Vec3, smoothstep } from '../core/math';
 import { PRESETS, getPlanetRelInfo } from '../world/atmosphereConfig';
 import { GATE_RADIUS_KM, Mouth, mouthPos } from '../world/gate';
 import { VolumeTextures } from '../world/volumeTextures';
@@ -54,7 +54,7 @@ export class GateSky {
   }
 
   /** Paints one more side of the sky at an end. */
-  paint(end: Mouth, sky: SkyPass, abyss: AbyssPass, volumes: VolumeTextures, time: number): void {
+  paint(end: Mouth, sky: SkyPass, abyss: AbyssPass, volumes: VolumeTextures, time: number, dist: number): void {
     const gl = this.gl;
     if (this.fbos.length === 0) this.create();
     if (this.seen !== end) {
@@ -76,7 +76,8 @@ export class GateSky {
       const rel = getPlanetRelInfo(at);
       sky.render({
         shapeTex3D: volumes.shapeTex3D, innerTex: null, camRelCenter: rel.oc, cCloudTop: rel.cCloudTop, camAltKm: rel.altKm,
-        right, up, forward, tanHalfFov: 1, aspect: 1, height: SIZE, time, globalFlash: 0, stars: 9,
+        right, up, forward, tanHalfFov: 1, aspect: 1, height: SIZE, time, globalFlash: 0, // Seen small, most stars would be lost; close to, they are as they are.
+        stars: 1 + 8 * smoothstep(1.1, 2.6, dist / GATE_RADIUS_KM),
       });
     } else {
       const m = mouthPos('below');

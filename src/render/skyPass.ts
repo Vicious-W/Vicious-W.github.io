@@ -9,6 +9,7 @@ import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
 import { Vec3 } from '../core/math';
 import { PLANET_CLOUD_TOP_R, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from '../world/atmosphereConfig';
 import { bakePlanetPaint } from '../world/planetPaint';
+import { DROWNED_GLSL } from './atmospherePass';
 
 const v3 = (v: readonly number[]) => `vec3(${v.map((x) => x.toFixed(5)).join(', ')})`;
 
@@ -366,12 +367,14 @@ vec4 air(vec3 oc, vec3 rd, float t0, float t1) {
 // ---- inside -------------------------------------------------------------------------------------------
 
 // What a ray meets that leaves the clouds without meeting any: more haze, lit as the clouds around are.
+${DROWNED_GLSL}
 vec3 backdrop(float up) {
   vec3 above = vec3(0.017, 0.022, 0.031);
   vec3 hollow = mix(vec3(0.022, 0.040, 0.047), vec3(0.010, 0.017, 0.022), smoothstep(-0.2, 0.3, up));
   vec3 water = mix(vec3(0.050, 0.062, 0.098), vec3(0.018, 0.028, 0.040), smoothstep(-0.5, 0.4, up));
   vec3 c = mix(hollow, above, smoothstep(26.0, 60.0, uAlt));
   c = mix(water, c, smoothstep(-70.0, -10.0, uAlt));
+  c *= DROWNED(uAlt - 12.0 * smoothstep(0.3, -0.6, up));
   return c * (1.0 + 1.5 * uFlash);
 }
 

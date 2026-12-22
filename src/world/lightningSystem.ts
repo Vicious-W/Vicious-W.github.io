@@ -342,7 +342,8 @@ export class LightningSystem {
       if (this.nextStrike <= 0) {
         this.strike(camPos, camForward, false);
         // They come in flurries, with pauses between.
-        this.nextStrike = this.rand() < 0.36 ? this.between(0.12, 0.55) : this.between(1.0, alt < 34 && alt > -26 ? 4.2 : 3.2);
+        const often = alt < -34 ? 1.9 : alt < 34 && alt > -26 ? 4.2 : 3.2;
+        this.nextStrike = this.rand() < (alt < -34 ? 0.5 : 0.36) ? this.between(0.12, 0.55) : this.between(alt < -34 ? 0.6 : 1.0, often);
       }
       this.nextFar -= dt;
       if (this.nextFar <= 0) {

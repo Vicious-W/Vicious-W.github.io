@@ -26,6 +26,8 @@ const LIGHT_LAYERS_PER_FRAME = 2;
 const n1 = (v: number) => v.toFixed(1);
 
 /** The direction the rings' light comes from (they stand almost overhead at the dive). */
+/** How much of the storms' light is left at a height: all of it above -50 km, next to none at -130. */
+export const DROWNED_GLSL = `float DROWNED(float h) { return exp(-pow(max(-50.0 - h, 0.0) / 26.0, 1.35)); }`;
 export const RING_LIGHT_GLSL = 'const vec3 RING_LIGHT = vec3(-0.3511, 0.8716, -0.3423);';
 
 // Where a layer's pixel lies in the world: the repeat of its cell that is nearest to the craft.
@@ -247,6 +249,7 @@ float being(vec2 p, float blur) {
 const float TOP = 108.0;
 const float REACH = ${n1(FIELD_REACH)};
 const vec3 SKY_LIGHT = vec3(0.078, 0.090, 0.116);
+${DROWNED_GLSL}
 
 float hg(float c, float g) {
   float g2 = g * g;
@@ -257,10 +260,11 @@ vec3 lightAt(vec3 q) {
   return textureLod(uLight, vec3(q.x, q.z, q.y - ${n1(FIELD.bottom)}) * FIELD_INV, 0.0).rgb;
 }
 
-// What glows below: never-ending lightning far down, seen through a hundred kilometres of cloud.
+// What glows below: never-ending lightning in the water storms, seen through all of the cloud there is.
+// Under them it goes out.
 vec3 deepGlow(float h) {
-  vec3 c = mix(vec3(0.070, 0.128, 0.150), vec3(0.200, 0.250, 0.400), smoothstep(20.0, -115.0, h));
-  return c * uDeep * (0.30 + 0.70 * smoothstep(66.0, 0.0, h));
+  vec3 c = mix(vec3(0.098, 0.176, 0.206), vec3(0.185, 0.245, 0.415), smoothstep(20.0, -100.0, h));
+  return c * uDeep * (0.30 + 0.70 * smoothstep(66.0, 0.0, h)) * DROWNED(h);
 }
 
 // The light of the four lightnings at a point of cloud or haze. "towards" is the way to the strongest.
@@ -400,7 +404,7 @@ void main() {
     float edge = smoothstep(end, end * 0.72, t);
     body *= edge;
     // Thin air: haze that thickens downwards, and the veil.
-    float haze = 0.0024 * exp(-max(q.y - 70.0, 0.0) / 36.0) + 0.0060 * smoothstep(-60.0, -120.0, q.y);
+    float haze = 0.0024 * exp(-max(q.y - 70.0, 0.0) / 36.0) + 0.0075 * smoothstep(-78.0, -126.0, q.y);
     float sigma = body + haze + f.w * 0.018 * edge;
 
     bool cloud = body > 0.0;
@@ -421,7 +425,7 @@ void main() {
         g1 = uFlashOn == 1 ? 0.5 + (f.x - fieldAt(q + towards * 5.0).x) / 8.0 : 0.5;
       }
       // Haze scatters less of a lamp's light back, more of what lies behind it.
-      air = sky * 0.55 + deep * 0.9 + vec3(0.0030, 0.0040, 0.0060) + beyond * 0.5;
+      air = sky * 0.55 + deep * 0.9 + vec3(0.0030, 0.0040, 0.0060) * DROWNED(q.y) + beyond * 0.5;
     }
     vec3 lit = air * seen + flash * (0.55 * seenFlash);
     if (cloud) {
@@ -431,7 +435,7 @@ void main() {
       float within = exp(-d * 0.16);
       lit = sky * (0.30 + 0.95 * r0) * (0.45 + 0.55 * within)
           + deep * (1.35 - 0.85 * r0) * (0.5 + 0.5 * within)
-          + vec3(0.0042, 0.0056, 0.0082) * (0.4 + 0.6 * open) + beyond * (0.35 + 0.65 * within);
+          + vec3(0.0042, 0.0056, 0.0082) * (0.4 + 0.6 * open) * DROWNED(q.y) + beyond * (0.35 + 0.65 * within);
       lit = (lit * seen + flash * ((0.50 + 0.80 * r1) * seenFlash)) * albedo;
     }
 

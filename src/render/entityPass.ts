@@ -12,7 +12,7 @@ import { FIELD, FIELD_SAMPLE_GLSL } from '../world/cloudField';
 import { Mouth, turnThrough } from '../world/gate';
 import { LightningSystem, MAX_VOLUMETRIC_FLASHES } from '../world/lightningSystem';
 import { WorldEntityKind, WorldEntityRenderItem } from '../world/shipState';
-import { RING_LIGHT_GLSL } from './atmospherePass';
+import { DROWNED_GLSL, RING_LIGHT_GLSL } from './atmospherePass';
 import { CABIN_FORM_GLSL, GLASS_SPHERE_RADIUS, SHAPES_GLSL } from './cockpitPass';
 
 const KINDS: WorldEntityKind[] = ['uap_orb', 'beacon_lijun', 'cigar', 'triangle', 'empty_pod', 'abyss_origin', 'lantern'];
@@ -77,6 +77,7 @@ uniform vec4 uFlashCol[${MAX_VOLUMETRIC_FLASHES}];
 
 ${FIELD_SAMPLE_GLSL}
 ${RING_LIGHT_GLSL}
+${DROWNED_GLSL}
 ${SHAPES_GLSL}
 
 vec3 rayDir() {
@@ -117,8 +118,8 @@ vec4 stand(vec3 col, float cover, vec3 rd, float d) {
 vec3 ambient(vec3 q, vec3 n) {
   vec3 L = textureLod(uLight, vec3(q.x, q.z, q.y - ${FIELD.bottom.toFixed(1)}) * FIELD_INV, 0.0).rgb;
   vec3 sky = vec3(0.078, 0.090, 0.116) * L.r * (0.35 + 0.65 * max(dot(n, RING_LIGHT), 0.0) + 0.35 * max(n.y, 0.0));
-  vec3 deep = mix(vec3(0.070, 0.128, 0.150), vec3(0.200, 0.250, 0.400), smoothstep(20.0, -115.0, q.y))
-            * L.g * (0.30 + 0.70 * smoothstep(66.0, 0.0, q.y)) * (0.5 - 0.5 * n.y);
+  vec3 deep = mix(vec3(0.098, 0.176, 0.206), vec3(0.185, 0.245, 0.415), smoothstep(20.0, -100.0, q.y))
+            * L.g * (0.30 + 0.70 * smoothstep(66.0, 0.0, q.y)) * DROWNED(q.y) * (0.5 - 0.5 * n.y);
   return sky + deep + vec3(0.0035, 0.0045, 0.0062);
 }
 

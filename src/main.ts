@@ -67,6 +67,8 @@ declare global {
       rotateCraft: (yawDeg: number, pitchDeg: number, rollDeg?: number) => void;
       levelHorizon: () => void;
       setThrottle: (v: number) => void;
+      /** By hand, straight on, at a speed (km/s). */
+      go: (kmS: number) => void;
       toggleLogbook: () => void;
       toggleMapZoom: () => void;
       setMapZoomScale: (s: number) => void;
@@ -456,6 +458,10 @@ function bootstrap(): void {
     },
     setThrottle: (v: number) => {
       flight.throttle = clamp(v, -0.25, 1.0);
+    },
+    go: (kmS: number) => {
+      flight.autoNav = false;
+      flight.vel = scale3(flight.craftForward, kmS);
     },
     toggleLogbook: () => logbook.toggle(),
     toggleMapZoom: () => setMapZoomed(!mapZoomed),

@@ -14,9 +14,11 @@ import {
 } from '../core/gl';
 import {
   Vec3,
+  len3,
   mat4FromBasis,
   mat4Multiply,
   mat4Perspective,
+  sub3,
 } from '../core/math';
 import { getPlanetRelInfo } from '../world/atmosphereConfig';
 import { mouthNear, otherMouth } from '../world/gate';
@@ -43,6 +45,23 @@ import { SkyPass } from './skyPass';
 const FOV_Y_DEG = 68;
 const FOV_Y_RAD = (FOV_Y_DEG * Math.PI) / 180;
 const TAN_HALF_FOV = Math.tan(FOV_Y_RAD * 0.5);
+
+/** The storms one has come down through, still at it overhead: a few strokes every few seconds. */
+function leftAbove(t: number): number {
+  const dice = (n: number) => {
+    const x = Math.sin(n * 127.1 + 11.7) * 43758.5453;
+    return x - Math.floor(x);
+  };
+  let sum = 0;
+  for (let k = Math.floor(t / 1.7) - 1; k <= Math.floor(t / 1.7); k++) {
+    if (dice(k) > 0.62) continue;
+    for (let s = 0; s < 3; s++) {
+      const since = t - (k + 0.7 * dice(k + 0.31)) * 1.7 - s * (0.06 + 0.12 * dice(k + s * 0.17));
+      if (since > 0) sum += (1 - s * 0.25) * Math.exp(-since * 11) * (0.5 + 2.5 * dice(k + 0.77));
+    }
+  }
+  return sum;
+}
 
 export class NightFlightRenderer {
   readonly gl: WebGL2RenderingContext;
@@ -204,7 +223,7 @@ export class NightFlightRenderer {
     gl.bindVertexArray(this.emptyVao);
     const farEnd = otherMouth(mouthNear(cam.eye));
     const source = telemetry.worldEntities.find((e) => e.kind === 'abyss_origin');
-    if (source) this.gateSky.paint(farEnd, this.skyPass, this.abyssPass, this.volumes, flight.elapsed);
+    if (source) this.gateSky.paint(farEnd, this.skyPass, this.abyssPass, this.volumes, flight.elapsed, len3(sub3(source.pos, cam.eye)));
     const deep = AbyssPass.reaches(cam.eye);
     if (deep) {
       this.abyssPass.render({
@@ -217,7 +236,7 @@ export class NightFlightRenderer {
         tanHalfFov: TAN_HALF_FOV,
         aspect,
         speedKmS: flight.speedKmS,
-        flash: lightning.totalEnergy,
+        flash: lightning.totalEnergy + leftAbove(flight.elapsed),
       }, telemetry.dt);
     }
 

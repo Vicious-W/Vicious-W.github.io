@@ -178,6 +178,10 @@ vec4 cloudField(vec3 q) {
   float cave = swells(vec3(qb.x, h * 1.5, qb.z) + 141.0, 430.0) + 0.45 * heap;
   water = smin(water, (0.42 - cave) * 24.0, 12.0);
   water = smin(water, (h + 128.0) * 0.8, 10.0);
+  // The well below the empty pod: the way down goes through it, and there is no floor to be seen.
+  vec2 well = at - mix(vec2(-14.0, -300.0), vec2(-24.0, -355.0), smoothstep(-16.0, -52.0, h));
+  float throat = 17.0 - 4.0 * smoothstep(-40.0, -66.0, h) + 15.0 * smoothstep(-70.0, -124.0, h);
+  water = smin(water, length(well * vec2(1.0, 0.86)) - throat + 4.6 * heap + 2.6 * knob, 8.0);
   water = smin(water, abs(dMega - eye - 38.0) - 13.0 + 30.0 * arms + 5.0 * heap, 9.0);
 
   // ---- the cyclones
