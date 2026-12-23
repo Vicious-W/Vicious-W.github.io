@@ -40,6 +40,8 @@ export interface LightningFlash {
   duration: number;
   strokes: number[];
   strokeWeights: number[];
+  /** How fast a stroke's light goes, per second. */
+  fall: number;
   /** What keeps glowing between the strokes, 0..1. */
   ember: number;
   intensity: number;
@@ -101,7 +103,7 @@ export class LightningSystem {
     for (let i = 0; i < MAX_VOLUMETRIC_FLASHES; i++) {
       this.flashes.push({
         active: false, pos: [0, 0, 0], endPos: [0, 0, 0], color: [0.6, 0.78, 1.0], radius: 40, peakPower: 0,
-        age: 0, duration: 0.5, strokes: [], strokeWeights: [], ember: 0, intensity: 0, channel: null, leader: 0,
+        age: 0, duration: 0.5, strokes: [], strokeWeights: [], fall: 13, ember: 0, intensity: 0, channel: null, leader: 0,
         glow: { trunk: 0, twigs: 0 }, lit: false,
       });
     }
@@ -201,6 +203,8 @@ export class LightningSystem {
   }
 
   private within = 0;
+  private sinceWithin = 1e3;
+  private sinceNear = 1e3;
 
   private strike(camPos: Vec3, camForward: Vec3, ahead: boolean): void {
     const here = worldToLocal(camPos);
@@ -209,27 +213,45 @@ export class LightningSystem {
     const fx = camForward[0] / fl;
     const fz = camForward[2] / fl;
 
-    if (!ahead && this.rand() < 0.62 * this.within) {
+    if (!ahead && this.sinceWithin > 1.7 && this.rand() < 0.7 * this.within) {
       // In the thick of a cloud there is no channel to be seen: the cloud itself lights up, on this side or that.
       const az = Math.atan2(fz, fx) + this.gauss() * 1.0;
       const d = this.between(5, 19);
       const from: Vec3 = [here[0] + Math.cos(az) * d, here[1] + this.between(-9, 9), here[2] + Math.sin(az) * d];
       const to: Vec3 = [from[0] + this.between(-6, 6), from[1] + this.between(-6, 6), from[2] + this.between(-6, 6)];
-      this.light(from, to, this.between(1.4, 3.8), this.between(24, 46), false, camPos, camForward);
+      const f = this.light(from, to, this.between(1.2, 3.4), this.between(24, 46), false, camPos, camForward);
+      // It is all round one, so it must not hammer: it comes up at once, wavers, and dies away slowly.
+      f.fall = this.between(3.4, 6.0);
+      f.strokes = [0];
+      f.strokeWeights = [1];
+      let at = 0, left = 1;
+      for (let n = Math.floor(this.rand() * 2.6); n > 0; n--) {
+        const gap = this.between(0.10, 0.24);
+        at += gap;
+        left = Math.min(1, left * Math.exp(-f.fall * gap) * this.between(1.05, 1.4));
+        f.strokes.push(at);
+        f.strokeWeights.push(left);
+      }
+      f.duration = at + 1.1;
+      f.ember = 0.04;
+      this.sinceWithin = 0;
+      this.sinceNear = 0;
       return;
     }
 
     // The seat to strike from: likelier ahead, and at all sorts of distances.
     const close = alt > 36 || alt < -30 ? 0.24 : 0.08; // in the thick of a storm some are right beside one
     const r = this.rand();
-    const wanted = ahead ? this.between(35, 80) : r < close ? this.between(4, 13) : r < 0.55 ? this.between(14, 48) : this.between(45, 170);
+    // In a flurry one of them may fill the sky; the rest of it goes on farther off.
+    const least = !ahead && this.sinceNear < 0.6 ? 60 : 3.5;
+    const wanted = Math.max(least, ahead ? this.between(35, 80) : r < close ? this.between(4, 13) : r < 0.55 ? this.between(14, 48) : this.between(45, 170));
     let best: { at: Vec3; depth: number } | null = null;
     let score = -1e9;
     for (const s of this.seats) {
       const dx = s.at[0] - here[0];
       const dz = s.at[2] - here[2];
       const d = Math.hypot(dx, s.at[1] - here[1], dz);
-      if (d < 3.5 || d > 230) continue;
+      if (d < least || d > 230) continue;
       const facing = (dx * fx + dz * fz) / (Math.hypot(dx, dz) || 1);
       const v = -Math.abs(Math.log(d / wanted)) * 1.6 + (ahead ? 2.2 : 0.7) * facing - s.depth * 0.05 + this.rand() * 1.1;
       if (v > score) {
@@ -263,6 +285,7 @@ export class LightningSystem {
     }
     const visible = to !== null;
     if (!to) to = [from[0] + this.between(-9, 9), from[1] + this.between(-7, 5), from[2] + this.between(-9, 9)];
+    if (len3(sub3(from, here)) < 60) this.sinceNear = 0;
     this.light(from, to, ahead ? 3.8 : this.between(1.9, 4.6), ahead ? 46 : this.between(30, 62), visible, camPos, camForward);
   }
 
@@ -275,11 +298,13 @@ export class LightningSystem {
     // The leader feels its way across first; then the strokes run through the channel it has made.
     const leader = visible ? 0.02 + 0.0018 * len3(sub3(to, from)) : 0;
     let t = leader;
-    const count = 1 + Math.floor(this.between(1, 4.6));
+    // From right beside it fills the whole view: there it wavers rather than hammers.
+    const beside = len3(sub3(localToWorld(scale3(add3(from, to), 0.5)), camPos)) < 20;
+    const count = 1 + Math.floor(this.between(1, beside ? 2.7 : 4.6));
     for (let i = 0; i < count; i++) {
       strokes.push(t);
-      weights.push(i === 0 ? this.between(0.7, 1) : this.between(0.28, 0.95));
-      t += this.between(0.045, 0.16);
+      weights.push(i === 0 ? this.between(0.7, 1) : this.between(0.28, 0.95) * (beside ? 0.6 : 1));
+      t += this.between(0.045, 0.16) * (beside ? 1.7 : 1);
     }
     slot.active = true;
     slot.lit = false;
@@ -292,6 +317,7 @@ export class LightningSystem {
     slot.duration = t + this.between(0.35, 0.75);
     slot.strokes = strokes;
     slot.strokeWeights = weights;
+    slot.fall = beside ? 7 : 13;
     slot.ember = this.rand() < 0.35 ? this.between(0.10, 0.26) : 0.03;
     slot.intensity = 0;
     slot.leader = leader;
@@ -401,6 +427,8 @@ export class LightningSystem {
   /** "within": 0 in clear air .. 1 in the thick of a cloud. */
   update(dt: number, camPos: Vec3, camForward: Vec3, within = 0): void {
     this.within = Math.max(0, Math.min(1, (within - 0.45) / 0.4));
+    this.sinceWithin += dt;
+    this.sinceNear += dt;
     const before = this.totalEnergy;
     const alt = getSphericalAltKm(camPos);
     const inReach = alt < 230 && alt > -165;
@@ -439,7 +467,7 @@ export class LightningSystem {
       let env = 0;
       for (let s = 0; s < f.strokes.length; s++) {
         const since = f.age - f.strokes[s];
-        if (since >= 0) env = Math.max(env, Math.min(1, since / 0.010) * Math.exp(-since * 13) * f.strokeWeights[s]);
+        if (since >= 0) env = Math.max(env, Math.min(1, since / 0.010) * Math.exp(-since * f.fall) * f.strokeWeights[s]);
       }
       const after = f.strokes[f.strokes.length - 1];
       const ember = f.ember * Math.max(0, 1 - Math.max(0, f.age - after) / (f.duration - after));

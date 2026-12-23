@@ -45,6 +45,7 @@
 | `node tools/play.mjs --query="event=blackout" --at=1.6,1.7` | 固定步长到某个时刻 |
 | `node tools/bench.mjs "layer=storm"` / `node tools/pace.mjs "layer=storm"` | 每帧耗时（无窗口）/ 在笔记本屏上开窗实测（会弹出窗口） |
 | `node tools/hitches.mjs` | 整段旅程逐帧计时，列出突然变慢的帧（几分钟，放后台） |
+| `node tools/flashes.mjs "layer=abyss" --seconds=40` | 整个画面每秒闪几次、多亮；一秒超过三四次就伤眼睛 |
 | `node tools/listen.mjs 名字 "layer=storm"` | 录音、频谱图、各频段响度 |
 | `node tools/forge.mjs thunder:2:1 crack:0.8` / `node tools/craft.mjs 名字 "air=.8,rough=.5"` | 单独试一个声音 |
 | `node tools/steps.mjs`、`lab.mjs` | 步进次数热图、噪声和云形的实验页 |
