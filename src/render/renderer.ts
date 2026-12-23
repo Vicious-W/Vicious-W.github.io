@@ -14,6 +14,7 @@ import {
   startPrograms,
 } from '../core/gl';
 import {
+  damp,
   Vec3,
   len3,
   mat4FromBasis,
@@ -26,7 +27,7 @@ import {
 import { PLANET_CLOUD_TOP_R, PLANET_RADIUS_KM, getPlanetRelInfo } from '../world/atmosphereConfig';
 import { mouthNear, otherMouth } from '../world/gate';
 import { RING_SUN, inRings, ringDetail } from '../world/rings';
-import { chart, keyLight } from '../world/chart';
+import { Turn, chart, keyLight } from '../world/chart';
 import { Corona } from '../world/corona';
 import { Cracks } from '../world/cracks';
 import { FlightController } from '../world/flightController';
@@ -106,7 +107,11 @@ export class NightFlightRenderer {
   private fxRT: RenderTarget | null = null;
 
   private frameCount = 0;
+  /** The clouds' colour, and what it is changing to. */
   private stain: Vec3 = [1, 1, 1];
+  private stainTo: Vec3 = [1, 1, 1];
+  /** How much of the clouds' relief shows (see chart.seam). */
+  private shown = 1;
   private dazzled = 0;
 
   /** Checking aids: leave out the cabin and its glass, or what is out there. */
@@ -151,10 +156,18 @@ export class NightFlightRenderer {
     this.abyssPass.invalidate();
   }
 
-  /** The craft is on another map (world/chart.ts): nothing drawn so far holds, and the clouds have a new colour. */
+  /** The craft is somewhere else at once: nothing drawn so far holds, and the clouds have another colour. */
   newMap(): void {
     this.invalidateHistory();
-    this.stain = chart.first ? [1, 1, 1] : this.stainHere();
+    this.stain = this.stainTo = chart.first ? [1, 1, 1] : this.stainHere();
+    this.shown = 1;
+  }
+
+  /** It is where it was, but on another map (world/chart.ts): nobody should see a difference. */
+  turnMap(turn: Turn): void {
+    this.atmosphere.turnMap(turn);
+    this.abyssPass.turnMap(turn);
+    this.stainTo = chart.first ? [1, 1, 1] : this.stainHere();
   }
 
   /** The clouds' colour as one sees it from orbit over this place, against that over the first dive. */
@@ -183,7 +196,7 @@ export class NightFlightRenderer {
     destroyRenderTarget(gl, target);
     const hue = (c: Vec3): Vec3 => scale3(c, 1 / Math.max(1e-6, 0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2]));
     // Without the colour of the light each of them is seen by.
-    const { day } = keyLight();
+    const { day } = keyLight([0, 0, 0]);
     const lit = hue([0.15 + 1.27 * day, 0.162 + 1.218 * day, 0.196 + 1.104 * day]);
     const dim = hue([0.15, 0.162, 0.196]);
     const a = hue(there).map((x, k) => x / lit[k]);
@@ -283,7 +296,10 @@ export class NightFlightRenderer {
     const viewProj = mat4Multiply(proj, view);
 
     const pRel = getPlanetRelInfo(cam.eye);
-    const key = keyLight();
+    const key = keyLight(cam.eye);
+    this.stain = this.stain.map((c, k) => damp(c, this.stainTo[k], 0.8, telemetry.dt)) as Vec3;
+    // It sinks as fast as the seam comes nearer, and rises again in its own time.
+    this.shown = Math.min(chart.seam(cam.eye, flight.vel, pRel.altKm), this.shown + telemetry.dt / 1.6);
 
     // 0. The sky at the source's other end, while the source can be seen; and the fluid below the clouds.
     gl.bindVertexArray(this.emptyVao);
@@ -364,6 +380,7 @@ export class NightFlightRenderer {
       being: this.hideEntities ? null : telemetry.being,
       key,
       stain: this.stain,
+      shown: this.shown,
     };
     if (this.frameCount === 1) this.atmosphere.rehearse(air);
     this.atmosphere.render(air);
@@ -464,7 +481,7 @@ export class NightFlightRenderer {
           cracks,
           { ...localCam, tanHalfFov: TAN_HALF_FOV, aspect, height: this.height },
           {
-            ...lightFromOutside(telemetry.altKm, telemetry.localCloudDensity, pressure.inCalmAnomalyPocket),
+            ...lightFromOutside(telemetry.pos, telemetry.altKm, telemetry.localCloudDensity, pressure.inCalmAnomalyPocket),
             flashDir: inCraft(telemetry, telemetry.flashDir), flash: telemetry.nearFlashStrength, flashColor: telemetry.flashColor,
             green: power, red: power * pressure.warningLevel * (pressure.inCalmAnomalyPocket ? 0 : 1),
             gone: pressure.imploded ? Math.max(0, 1 - pressure.implosionTimer / 0.38) : 0,
@@ -495,7 +512,7 @@ export class NightFlightRenderer {
     const bright = Math.min(1, t.nearFlashStrength + t.blackoutFlash);
     this.dazzled += (bright - this.dazzled) * (1 - Math.exp(-t.dt / (bright > this.dazzled ? 0.12 : 1.1)));
     const dim = smoothstep(46, 28, t.altKm) * smoothstep(-74, -30, t.altKm);
-    const { day } = keyLight();
+    const { day } = keyLight(t.pos);
     return 1.18 * (1 + 0.34 * dim * (1 - day)) * (1 - 0.30 * day * smoothstep(-20, 60, t.altKm)) * (1 - 0.42 * this.dazzled);
   }
 

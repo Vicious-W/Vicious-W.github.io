@@ -177,7 +177,7 @@ function bootstrap(): void {
     const [x, alt, z] = atParam;
     flight.applyPreset({
       name: 'at', label: 'at',
-      pos: [x, alt + (x * x + z * z) / 140000, z],
+      pos: [x, alt - (x * x + z * z) / 140000, z],
       yaw: (Number(params.get('head') ?? 0) * Math.PI) / 180,
       pitch: (Number(params.get('tilt') ?? 0) * Math.PI) / 180,
       throttle: 0, autoNav: false,
@@ -190,7 +190,7 @@ function bootstrap(): void {
     const up = normalize3(site);
     chart.reset();
     flight.applyPreset({ name: 'site', label: 'site', pos: [up[0] * r, up[1] * r - PLANET_RADIUS_KM, up[2] * r], yaw: 0, pitch: 0, throttle: 0, autoNav: false });
-    const turn = chart.follow(flight.pos, flight.altKm);
+    const turn = chart.follow(flight.pos, [0, 0, 0], flight.altKm);
     if (turn) flight.turnMap(turn);
     renderer.newMap();
     flight.face((headDeg * Math.PI) / 180, (tiltDeg * Math.PI) / 180);
@@ -540,6 +540,8 @@ function bootstrap(): void {
     },
   };
   window.__NF = state;
+  // For looking into things by hand while developing; not in the finished page.
+  if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(window, { __dev: { flight, renderer, director, lightning, chart } });
 
   let lastTime = performance.now();
   let fpsFrames = 0;
@@ -597,11 +599,12 @@ function bootstrap(): void {
         resetTrail(flight.pos);
         renderer.newMap();
       }
-      const turn = chart.follow(flight.pos, flight.altKm);
+      const turn = chart.follow(flight.pos, flight.vel, flight.altKm);
       if (turn) {
         flight.turnMap(turn);
-        lightning.clear();
-        renderer.newMap();
+        lightning.turnMap(turn);
+        director.turnMap(turn);
+        renderer.turnMap(turn);
       }
     }
 

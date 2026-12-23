@@ -9,7 +9,7 @@
 
 import { Vec3, add3, clamp, cross3, damp, len3, lerp, normalize3, scale3, smoothstep, sub3 } from '../core/math';
 import { LANDMARKS, PLANET_CENTER, PLANET_RADIUS_KM } from './atmosphereConfig';
-import { chart } from './chart';
+import { Turn, chart, turnPlace } from './chart';
 import { GATE_RADIUS_KM, Mouth, mouthNear, mouthPos } from './gate';
 import { localToWorld, worldToLocal } from './lightningSystem';
 import { ExplorationEventId, WorldEntityRenderItem } from './shipState';
@@ -166,6 +166,29 @@ export class ExplorationDirector {
 
   setTurns(n: number): void {
     this.turns = Math.max(0, Math.floor(n));
+  }
+
+  /** Another map under the craft: whoever is here stays beside it. */
+  turnMap(turn: Turn): void {
+    if (this.orb) {
+      const o = this.orb;
+      o.pos = turnPlace(turn, o.pos);
+      o.vel = turn(o.vel);
+      o.heading = turn(o.heading);
+    }
+    if (this.tri) {
+      const t = this.tri;
+      t.pos = turnPlace(turn, t.pos);
+      t.dir = turn(t.dir);
+      t.next = turn(t.next);
+    }
+    if (this.being) {
+      const b = this.being;
+      b.at = worldToLocal(turnPlace(turn, localToWorld(b.at)));
+      const along = turn([b.along[0], 0, b.along[1]]);
+      b.along = [along[0], along[2]];
+      b.drift = turn(b.drift);
+    }
   }
 
   /** The craft has gone through the source and come out at an end of it. */

@@ -7,6 +7,7 @@
 
 import { Vec3, add3, cross3, len3, normalize3, scale3, sub3 } from '../core/math';
 import { PLANET_RADIUS_KM, getSphericalAltKm } from './atmosphereConfig';
+import { Turn, turnPlace } from './chart';
 import { LightningAudioEvent } from './shipState';
 
 export const MAX_VOLUMETRIC_FLASHES = 4;
@@ -63,11 +64,12 @@ interface FarFlicker {
   beats: number[];
 }
 
+/** From (x, altitude, z) to the world and back: the ground falls away with the planet's curve. */
 export function localToWorld(p: Vec3): Vec3 {
-  return [p[0], p[1] + (p[0] * p[0] + p[2] * p[2]) / (2 * PLANET_RADIUS_KM), p[2]];
+  return [p[0], p[1] - (p[0] * p[0] + p[2] * p[2]) / (2 * PLANET_RADIUS_KM), p[2]];
 }
 export function worldToLocal(p: Vec3): Vec3 {
-  return [p[0], p[1] - (p[0] * p[0] + p[2] * p[2]) / (2 * PLANET_RADIUS_KM), p[2]];
+  return [p[0], p[1] + (p[0] * p[0] + p[2] * p[2]) / (2 * PLANET_RADIUS_KM), p[2]];
 }
 
 export class LightningSystem {
@@ -416,6 +418,20 @@ export class LightningSystem {
   }
 
   /** Nothing of what is going on holds any more. */
+  /** Another map under the craft: the light stays where it is. (A channel is on the graphics card already: it goes.) */
+  turnMap(turn: Turn): void {
+    const on = (p: Vec3) => worldToLocal(turnPlace(turn, localToWorld(p)));
+    for (const f of this.flashes) {
+      if (!f.active) continue;
+      f.pos = on(f.pos);
+      f.endPos = on(f.endPos);
+      f.channel = null;
+      f.lit = false;
+    }
+    for (const f of this.far) f.pos = on(f.pos);
+    this.seats.length = 0;
+  }
+
   clear(): void {
     for (const f of this.flashes) f.active = false;
     this.far.length = 0;

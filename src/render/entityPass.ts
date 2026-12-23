@@ -644,17 +644,20 @@ void main() {
     col += vec3(1.0, 0.44, 0.10) * uLantern * (exp(-q / (eye * eye)) * 1.6 * min(1.0, 0.0034 / eye) + exp(-sqrt(q) / 0.010) * 0.05);
   }
 
-  // Past it, light falls towards it: what is seen at a place comes from further in, or from across.
+  // Past it, light falls towards it: what is seen at a place comes from further in, or from across. Right in
+  // front of it there is little of that; and what lies outside the picture is not known, so it stays as it is.
   vec3 bent = vec3(0.0);
-  float reach = smoothstep(4.6, 2.2, b) * strength;
+  float reach = 0.0;
   if (cover < 1.0) {
-    float in_ = 1.02 / (b * b);
-    vec3 d = normalize(uAt.xyz + side * R * (b - in_));
-    vec2 at = vec2(dot(d, uCamRight) / uAspect, dot(d, uCamUp)) / max(dot(d, uCamForward), 0.05) / uTanHalfFov * 0.5 + 0.5;
+    float turn = 1.02 * strength * R / (dist * b * b);
+    vec3 d = rd * cos(turn) - side * sin(turn);
+    float ahead = dot(d, uCamForward);
+    vec2 at = vec2(dot(d, uCamRight) / uAspect, dot(d, uCamUp)) / max(ahead, 0.05) / uTanHalfFov * 0.5 + 0.5;
+    vec2 inside = min(at, 1.0 - at);
+    reach = smoothstep(4.6, 2.2, b) * step(0.05, ahead) * smoothstep(0.0, 0.12, min(inside.x, inside.y)) * (1.0 - cover);
     bent = textureLod(uBack, clamp(at, 0.002, 0.998), 0.0).rgb;
   }
-  float a = max(cover, reach) * here;
-  fragColor = vec4(mix(bent, col, cover) * a, a);
+  fragColor = vec4(col * cover + bent * reach, cover + reach) * here;
 }
 `;
 

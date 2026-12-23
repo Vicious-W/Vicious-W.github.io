@@ -38,9 +38,9 @@ export function inCraft(tel: ShipTelemetry, d: Vec3): Vec3 {
 }
 
 /** The steady light that falls into the cabin at a height: the rings' and the sky's, the hollow's, the fire's. */
-export function lightFromOutside(altKm: number, cloud: number, calm: boolean): { above: Vec3; below: Vec3 } {
+export function lightFromOutside(pos: Vec3, altKm: number, cloud: number, calm: boolean): { above: Vec3; below: Vec3 } {
   // By day there is the sun, and all the bright cloud.
-  const day = keyLight().day * smoothstep(-20, 60, altKm);
+  const day = keyLight(pos).day * smoothstep(-20, 60, altKm);
   const at: [number, Vec3, Vec3][] = [
     // height, from above, from below
     [90000, [0.016, 0.018, 0.024], [0.010, 0.011, 0.014]],
@@ -1121,11 +1121,11 @@ vec4 shadeGlassEnvelope(vec3 rd) {
     }
   }
 
-  // 3. Periodic crimson anti-collision strobe beacon rim kiss (extinguished during blackout)
+  // 3. The red beacon stands on the crown of the glass: around its foot the glass glows with it, and nowhere else.
   float effBeacon = uBeaconIntensity * pwr;
-  if (effBeacon > 0.005) {
-    float upperKiss = smoothstep(-0.20, 0.80, sDir.y) * 0.55 + edgeCurv * 0.40;
-    refl += COL_CRIMSON * (effBeacon * upperKiss * 0.014);
+  if (effBeacon > 0.005 && sDir.y > 0.5) {
+    float off = 1.0 - sDir.y;
+    refl += COL_CRIMSON * (effBeacon * (0.030 * exp(-off * 90.0) + 0.006 * exp(-off * 14.0)));
   }
 
   // 4. External electric lightning catching subtle curved optical glass surface
@@ -1381,7 +1381,7 @@ export class CockpitPass {
     gl.uniform3fv(this.u.loc('uFlashDir'), inCraft(tel, tel.flashDir));
     gl.uniform4f(this.u.loc('uGuest'), ...inCraft(tel, tel.guest.dir), tel.guest.strength);
     gl.uniform4f(this.u.loc('uCorona'), ...tel.corona.light.dir, tel.corona.light.strength);
-    const outside = lightFromOutside(tel.altKm, tel.localCloudDensity, tel.pressure.inCalmAnomalyPocket);
+    const outside = lightFromOutside(tel.pos, tel.altKm, tel.localCloudDensity, tel.pressure.inCalmAnomalyPocket);
     gl.uniform3fv(this.u.loc('uFromAbove'), outside.above);
     gl.uniform3fv(this.u.loc('uFromBelow'), outside.below);
     gl.uniform1f(this.u.loc('uGravityCorePower'), effectivePower);

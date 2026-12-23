@@ -12,7 +12,7 @@
 //     the history of them is gathered into a picture twice as fine as the march.
 
 import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget, early } from '../core/gl';
-import { KeyLight, chart } from '../world/chart';
+import { KeyLight, Turn, chart, turnPlace } from '../world/chart';
 import { Vec3, smoothstep, sub3 } from '../core/math';
 import { LANDMARKS } from '../world/atmosphereConfig';
 import { CLOUD_FIELD_GLSL, FIELD, FIELD_REACH, FIELD_SAMPLE_GLSL } from '../world/cloudField';
@@ -655,6 +655,8 @@ export interface AtmosphereParams {
   /** What falls on the clouds from above, and their own colour here (1, 1, 1 at the first dive). */
   key: KeyLight;
   stain: Vec3;
+  /** 0..1: how much of them is to be seen at all. */
+  shown: number;
 }
 
 /** Something vast and alive, drawn as what hides the light (world/explorationDirector.ts moves it). */
@@ -784,6 +786,13 @@ export class AtmospherePass {
     this.blank = false;
   }
 
+  /** Another map under the craft: the volumes have to be made anew, but the picture so far still holds. */
+  turnMap(turn: Turn): void {
+    const p = this.prev;
+    if (p) this.prev = { pos: turnPlace(turn, p.pos), right: turn(p.right), up: turn(p.up), forward: turn(p.forward) };
+    this.stale = true;
+  }
+
   /** After a jump: forget the picture so far, and make every layer anew. */
   invalidate(): void {
     this.prev = null;
@@ -883,7 +892,7 @@ export class AtmospherePass {
     if (!this.raws[0] || !this.raws[1] || !this.history[0] || !this.history[1]) return;
     const gl = this.gl;
     // Nothing of it shows from farther out; nor below, where there are no more clouds.
-    const fade = (p.tops.ready ? smoothstep(3300, 1500, p.altKm) : clamp01((300 - p.altKm) / 130)) * clamp01((p.altKm + 175) / 35);
+    const fade = p.shown * (p.tops.ready ? smoothstep(3300, 1500, p.altKm) : clamp01((300 - p.altKm) / 130)) * clamp01((p.altKm + 175) / 35);
     if (fade <= 0.002) {
       if (!this.blank) {
         this.blank = true;

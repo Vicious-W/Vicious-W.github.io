@@ -13,7 +13,7 @@
 import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget, early } from '../core/gl';
 import { Vec3, clamp, len3, scale3 } from '../core/math';
 import { LANDMARKS, PLANET_CENTER, getSphericalAltKm } from '../world/atmosphereConfig';
-import { chart } from '../world/chart';
+import { Turn, chart, turnPlace } from '../world/chart';
 
 /** The still place around the source, km. */
 export const CALM_RADIUS_KM = 700;
@@ -165,6 +165,11 @@ export class AbyssPass {
   /** Whether there is anything of it to see from a place. */
   static reaches(camPos: Vec3): boolean {
     return getSphericalAltKm(camPos) < -134;
+  }
+
+  turnMap(turn: Turn): void {
+    const l = this.last;
+    if (l) this.last = { eye: turnPlace(turn, l.eye), right: turn(l.right), up: turn(l.up), forward: turn(l.forward) };
   }
 
   invalidate(): void {

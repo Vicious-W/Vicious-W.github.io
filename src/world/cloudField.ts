@@ -44,7 +44,7 @@ const float PLANET_2R = 140000.0;
 const vec3 FIELD_INV = vec3(1.0 / ${f(FIELD.width, 1)}, 1.0 / ${f(FIELD.width, 1)}, 1.0 / ${f(FIELD.height, 1)});
 
 // World position (km) to (x, altitude, z): the ground falls away with the planet's curve.
-vec3 toLocal(vec3 p) { return vec3(p.x, p.y - dot(p.xz, p.xz) / PLANET_2R, p.z); }
+vec3 toLocal(vec3 p) { return vec3(p.x, p.y + dot(p.xz, p.xz) / PLANET_2R, p.z); }
 
 // x: signed distance into cloud (km), y: how smooth and streaked (0 billows .. 1 ribbons),
 // z: rust (0 ammonia white .. 1 brown), w: thin veil (0..1)

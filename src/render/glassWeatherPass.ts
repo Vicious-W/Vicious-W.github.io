@@ -47,7 +47,6 @@ uniform float uCalmPocket;
 
 uniform float uBlackoutFlash;
 uniform float uBlackoutIntensity;
-uniform float uGravityAnomalyStrength;
 
 const vec3 SPHERE_CENTER = vec3(${GLASS_SPHERE_CENTER[0].toFixed(3)}, ${GLASS_SPHERE_CENTER[1].toFixed(3)}, ${GLASS_SPHERE_CENTER[2].toFixed(3)});
 const float SPHERE_R = ${GLASS_SPHERE_RADIUS.toFixed(3)};
@@ -229,27 +228,15 @@ void main() {
   float ring = evalRing(sDir);
   vec3 strikeFlash = evalHullStrikeFlash(sDir);
 
-  // Ultra-restrained refractive lensing caustic whisper along outer curved glass rim near Abyssal Origin (< 5 ops)
-  vec3 gravShimmer = vec3(0.0);
-  if (uGravityAnomalyStrength > 0.05) {
-    float gRim = clamp(1.28 - (-sDir.z) * 1.42, 0.0, 1.0);
-    float cPhase = sin(sDir.x * 11.0 + sDir.y * 7.0 - uTime * 0.78) *
-                   cos(sDir.y * 13.0 - sDir.z * 9.0 + uTime * 0.57);
-    float cPos = max(cPhase, 0.0);
-    float gRim2 = gRim * gRim;
-    vec3 gCol = mix(vec3(0.08, 0.34, 0.50), vec3(0.18, 0.15, 0.52), 0.5 + 0.5 * sDir.y);
-    gravShimmer = gCol * (cPos * cPos * cPos * gRim2 * 0.26 + gRim2 * 0.024) * clamp(uGravityAnomalyStrength, 0.0, 1.0);
-  }
-
   // The red beacons, over and under the glass, light the cloud right around them: a soft breath of red.
   vec3 ember = vec3(0.0);
   if (uFog > 0.01) {
     float up = max(rd.y, 0.0), down = max(-rd.y, 0.0);
     ember = vec3(1.0, 0.050, 0.030) * uBeaconIntensity * uFog * cabinLiveFactor()
-          * (0.0060 + 0.040 * up * up * up + 0.050 * down * down);
+          * (0.0024 + 0.040 * up * up * up + 0.050 * down * down);
   }
 
-  vec3 outRgb = rain.rgb * (1.0 - ring) + strikeFlash + gravShimmer + ember;
+  vec3 outRgb = rain.rgb * (1.0 - ring) + strikeFlash + ember;
   float outAlpha = clamp(ring + rain.a * (1.0 - ring), 0.0, 1.0);
 
   fragColor = vec4(clamp(outRgb, vec3(0.0), vec3(12.0)), outAlpha);
@@ -281,10 +268,9 @@ export class GlassWeatherPass {
       tel.pressure.integrity < 0.995 ||
       tel.pressure.imploded;
     const hasBlackoutFlash = tel.blackoutFlash > 0.005;
-    const hasGravityAnomaly = tel.gravityAnomalyStrength > 0.02;
 
     // Zero GPU cost in clean outer space vacuum!
-    if (!hasRain && !inCloud && !hasStress && !hasBlackoutFlash && !hasGravityAnomaly) {
+    if (!hasRain && !inCloud && !hasStress && !hasBlackoutFlash) {
       return;
     }
 
@@ -331,7 +317,6 @@ export class GlassWeatherPass {
 
     gl.uniform1f(this.u.loc('uBlackoutFlash'), clamp(tel.blackoutFlash, 0.0, 1.0));
     gl.uniform1f(this.u.loc('uBlackoutIntensity'), clamp(tel.blackoutIntensity, 0.0, 1.0));
-    gl.uniform1f(this.u.loc('uGravityAnomalyStrength'), clamp(tel.gravityAnomalyStrength, 0.0, 1.0));
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

@@ -46,7 +46,7 @@ import {
   PRESETS,
   getSphericalAltKm,
 } from './atmosphereConfig';
-import { chart } from './chart';
+import { Turn, chart, turnPlace } from './chart';
 import { RING_REACH_ICE_KM, RingPlace, inRings, ringPace } from './rings';
 
 interface AutoWaypoint {
@@ -830,8 +830,8 @@ export class FlightController {
   }
 
   /** The map has changed under the craft: everything it has is turned with it. */
-  turnMap(turn: (v: Vec3) => Vec3): void {
-    this.pos = add3(PLANET_CENTER, turn(sub3(this.pos, PLANET_CENTER)));
+  turnMap(turn: Turn): void {
+    this.pos = turnPlace(turn, this.pos);
     this.vel = turn(this.vel);
     this.craftQuat = quatFromBasis(turn(this.craftRight), turn(this.craftUp), turn(this.craftForward));
     this.syncBasisFromQuat();

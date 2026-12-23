@@ -14,12 +14,20 @@
 import { Vec3, add3, cross3, dot3, len3, normalize3, scale3, smoothstep, sub3 } from '../core/math';
 import { PLANET_CENTER, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from './atmosphereConfig';
 
+/** How directions on an old map lie on a new one. */
+export type Turn = (v: Vec3) => Vec3;
+/** The same for a place. */
+export const turnPlace = (turn: Turn, p: Vec3): Vec3 => add3(PLANET_CENTER, turn(sub3(p, PLANET_CENTER)));
+
 /** Three columns: turns directions here into directions there. */
 let m: number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 let first = true;
 let shift: [number, number] = [0, 0];
 
 const POLE: Vec3 = [0, 1, 0];
+/** Where the first dive's own map begins, and from what height on it does. */
+const SEAM_KM = 2400;
+const SEAM_ALT_KM = 350;
 
 export const chart = {
   /** Whether this is the map of the first dive. */
@@ -52,6 +60,21 @@ export const chart = {
     if (first) return [p[0], p[1], p[2]];
     return add3(PLANET_CENTER, chart.out(sub3(p, PLANET_CENTER)));
   },
+  /** How far a place is from the first dive, along the ground, km. */
+  fromHome(p: Vec3): number {
+    return Math.acos(Math.min(1, dot3(normalize3(sub3(chart.where(p), PLANET_CENTER)), POLE))) * PLANET_RADIUS_KM;
+  },
+  /**
+   * How much of the clouds' relief is to be shown, 0..1. Whoever comes back to the first dive from elsewhere
+   * crosses a seam, where other clouds begin: there it sinks into the giant's painted face, and rises again.
+   */
+  seam(pos: Vec3, vel: Vec3, altKm: number): number {
+    if (first || altKm < SEAM_ALT_KM || altKm > 4600) return 1;
+    const left = chart.fromHome(pos) - SEAM_KM;
+    if (left > 1500) return 1;
+    const closing = (chart.fromHome(pos) - chart.fromHome(add3(pos, vel))) || 1e-6;
+    return closing <= 0 ? 1 : smoothstep(0.1, 1.4, left / closing);
+  },
   reset(): void {
     m = [1, 0, 0, 0, 1, 0, 0, 0, 1];
     first = true;
@@ -61,30 +84,38 @@ export const chart = {
    * Takes up another map if the craft, coming down, is far from the pole of this one. Returns how
    * directions on the old map lie on the new (to turn the craft itself), or null if all stays as it is.
    */
-  follow(pos: Vec3, altKm: number): ((v: Vec3) => Vec3) | null {
+  follow(pos: Vec3, vel: Vec3, altKm: number): Turn | null {
     if (altKm > 4600 || altKm < -260) return null;
     const rel = sub3(pos, PLANET_CENTER);
     const up = normalize3(rel);
     const away = Math.acos(Math.min(1, up[1])) * PLANET_RADIUS_KM;
-    const home = Math.acos(Math.min(1, dot3(normalize3(sub3(chart.where(pos), PLANET_CENTER)), POLE))) * PLANET_RADIUS_KM;
-    // Back at the first dive, the first map.
-    if (home < 2400 ? first : away < 2600) return null;
+    const home = chart.fromHome(pos);
+    // Back at the first dive, the first map. The clouds are then others than one flew over: from high up that is
+    // hidden (see "seam"); in the midst of them one keeps what one has until the way down is near.
+    const back_ = home < (altKm > SEAM_ALT_KM ? SEAM_KM : 700);
+    if (back_ ? first : away < 2600) return null;
     const old = m.slice();
-    if (home < 2400) chart.reset();
+    if (back_) chart.reset();
     else {
-      // The shortest turn that brings this place to the pole.
-      const axis = cross3(up, POLE);
+      // The new pole is where the craft is going to come down, or it would need yet another map by then.
+      const sinking = -dot3(vel, up);
+      const across = add3(vel, scale3(up, sinking));
+      const left = sinking > 0.5 ? Math.max(altKm - 100, 0) / sinking : 0;
+      const ahead = scale3(across, Math.min(left, 1800 / Math.max(len3(across), 1e-6)));
+      const to = normalize3(add3(scale3(up, PLANET_RADIUS_KM), ahead));
+      // The shortest turn that brings that place to the pole.
+      const axis = cross3(to, POLE);
       const s = len3(axis);
-      const a = Math.atan2(s, up[1]);
+      const a = Math.atan2(s, to[1]);
       const k = scale3(axis, 1 / Math.max(s, 1e-9));
-      const turned = (v: Vec3): Vec3 => add3(add3(scale3(v, Math.cos(a)), scale3(cross3(k, v), Math.sin(a))), scale3(k, dot3(k, v) * (1 - Math.cos(a))));
+      const turned: Turn = (v) => add3(add3(scale3(v, Math.cos(a)), scale3(cross3(k, v), Math.sin(a))), scale3(k, dot3(k, v) * (1 - Math.cos(a))));
       // New to there = old to there, after undoing the turn.
       const back = (v: Vec3): Vec3 => add3(add3(scale3(v, Math.cos(a)), scale3(cross3(k, v), -Math.sin(a))), scale3(k, dot3(k, v) * (1 - Math.cos(a))));
       const cols = ([[1, 0, 0], [0, 1, 0], [0, 0, 1]] as Vec3[]).map((e) => chart.out(back(e)));
       m = cols.flat();
       first = false;
       const arc = (a * PLANET_RADIUS_KM) / Math.max(s, 1e-9);
-      shift = [shift[0] + up[0] * arc, shift[1] + up[2] * arc];
+      shift = [shift[0] + to[0] * arc, shift[1] + to[2] * arc];
       return turned;
     }
     return (v) => {
@@ -118,10 +149,9 @@ function hazeAt(height: number): Vec3 {
   return [0, 1, 2].map((k) => HAZE[k] + day * ([0.62, 0.30, 0.15][k] * (1 - blue) + [0.36, 0.56, 0.92][k] * blue)) as Vec3;
 }
 
-/** The rings by night, the sun by day. */
-export function keyLight(): KeyLight {
-  if (first) return { dir: RINGS, colour: NIGHT, haze: HAZE, day: 0 };
-  const up = chart.out(POLE);
+/** The rings by night, the sun by day, over a place on this map. */
+export function keyLight(at: Vec3): KeyLight {
+  const up = chart.out(normalize3(sub3(at, PLANET_CENTER)));
   const height = dot3(up, SUN);
   const day = Math.min(1, Math.max(0, (height + 0.07) / 0.23));
   const dusk = Math.exp(-(((height - 0.03) / 0.09) ** 2));
@@ -130,7 +160,7 @@ export function keyLight(): KeyLight {
   const lift = (v: Vec3, least: number): Vec3 => normalize3([v[0], Math.max(v[1], least), v[2]]);
   const ring = lift(chart.in(normalize3(sub3(scale3(normalize3(add3(flat, [1e-4, 0, 0])), 1.75), up))), 0.5);
   const sun = lift(chart.in(SUN), 0.14);
-  const dir = normalize3(add3(scale3(ring, 1 - day), scale3(sun, day)));
+  const dir = first ? RINGS : normalize3(add3(scale3(ring, 1 - day), scale3(sun, day)));
   const colour: Vec3 = [NIGHT[0] + 1.02 * day * day + 0.30 * dusk, NIGHT[1] + 0.97 * day * day + 0.15 * dusk, NIGHT[2] + 0.9 * day * day + 0.07 * dusk];
   return { dir, colour, haze: hazeAt(height), day };
 }
