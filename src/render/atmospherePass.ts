@@ -211,7 +211,7 @@ uniform float uByPaint;        // from above, the far clouds take its colours
 uniform vec4 uHaze;            // what the air far off shines with; w: how far this holds (over the clouds)
 
 // Close by the clouds are what the volumes say; farther off, and from orbit, what the map of their tops says.
-float byTops(vec3 q) { return max(uByTops, smoothstep(285.0, 350.0, length(q.xz - uCamPos.xz))); }
+float byTops(vec3 q) { return uReach < 400.0 ? 0.0 : max(uByTops, smoothstep(285.0, 350.0, length(q.xz - uCamPos.xz))); }
 vec4 shapeAt(vec3 q, float far, float foot) {
   if (far <= 0.0) return fieldAt(q);
   vec4 g = fieldFromTops(q, foot);
@@ -438,7 +438,7 @@ void main() {
 
     bool cloud = body > 0.0;
     if (cloud) inside++; else inside = 0;
-    if (cloud ? (inside < 3 || (i & 1) == 0) : t + ds - asked > 1.8) {
+    if (cloud ? (inside < 3 || (i & 1) == 0) : t + ds - asked > (uFlashOn == 1 ? 1.8 : 4.5)) {
       asked = t;
       // A long stride through clear air is lit as some place along it is, another one every time: asked
       // where it sets out, every change in the number of strides would show as a line across the sky.
