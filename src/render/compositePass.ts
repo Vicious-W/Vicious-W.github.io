@@ -103,16 +103,40 @@ void main() {
 }
 `;
 
+// Looks once, for the whole picture, whether the sun is to be seen where it stands, and how much of it: clouds,
+// rings, the planet and the cabin have been drawn over it by now.
+const FINAL_VERT = `#version 300 es
+precision highp float;
+out vec2 vUv;
+flat out vec3 vSun;
+uniform sampler2D uHdrTex;
+uniform vec3 uSunAt;            // where on the picture; z: how much of its flux makes one
+void main() {
+  vec2 pos = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  vUv = pos;
+  gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
+  vSun = vec3(0.0);
+  if (uSunAt.z > 0.0) {
+    vec2 px = 1.0 / vec2(textureSize(uHdrTex, 0));
+    for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) vSun += max(textureLod(uHdrTex, uSunAt.xy + vec2(x, y) * px, 0.0).rgb - 1.5, 0.0);
+    vSun = min(vSun * uSunAt.z, vec3(1.2));
+  }
+}
+`;
+
 // Step 3: Final ACES Filmic Tone Mapping + Subtle Optical Vignette + Blue-Noise Triangular Dither
 const FINAL_TONEMAP_FRAG = `#version 300 es
 precision highp float;
 
 in vec2 vUv;
+flat in vec3 vSun;
 out vec4 fragColor;
 
 uniform sampler2D uHdrTex;
 uniform sampler2D uBloomTex;
 uniform sampler2D uBlueNoiseTex;
+uniform vec3 uSunAt;
+uniform vec2 uView;             // how wide and how high the view is, as tangents
 uniform int uFrame;
 uniform float uNearFlash;
 uniform float uExposure;
@@ -177,6 +201,17 @@ void main() {
 
   // Optical camera flare bloom strictly around electric lightning cores & bright backlit rims
   vec3 col = hdr + bloom * 0.28;
+  if (vSun.r > 0.001) {
+    // It dazzles: the eye scatters it over everything, less and less the farther from it, in fine rays close by.
+    vec3 a = normalize(vec3((vUv * 2.0 - 1.0) * uView, 1.0)), b = normalize(vec3((uSunAt.xy * 2.0 - 1.0) * uView, 1.0));
+    float d2 = 2.0 * (1.0 - min(dot(a, b), 1.0));
+    vec2 to = (vUv - uSunAt.xy) * uView;
+    float way = atan(to.y, to.x);
+    float rays = 0.74 + 0.30 * sin(way * 17.0 + 1.3 * sin(way * 5.0)) * sin(way * 29.0 + 2.0)
+      + (0.38 + 0.20 * sin(way * 2.0 + 1.0)) * pow(0.5 + 0.5 * cos(way * 6.0 + 0.7 + 0.25 * sin(way * 3.0)), 30.0);
+    float near = exp(-d2 * 260.0);
+    col += vSun * (0.00080 / (d2 + 0.00016)) * mix(1.0, rays, near);
+  }
   if (uBroken >= 0.0) {
     vec2 size = vec2(textureSize(uHdrTex, 0));
     col = breaking(col, size.x / size.y);
@@ -231,7 +266,7 @@ export class CompositePass {
     this.prefilterProg = createProgram(gl, FULLSCREEN_VERT, BLOOM_PREFILTER_FRAG, 'bloomPrefilter');
     this.downProg = createProgram(gl, FULLSCREEN_VERT, KAWASE_DOWN_FRAG, 'kawaseDown');
     this.upProg = createProgram(gl, FULLSCREEN_VERT, KAWASE_UP_FRAG, 'kawaseUp');
-    this.finalProg = createProgram(gl, FULLSCREEN_VERT, FINAL_TONEMAP_FRAG, 'finalTonemap');
+    this.finalProg = createProgram(gl, FINAL_VERT, FINAL_TONEMAP_FRAG, 'finalTonemap');
 
     this.uComp = new UniformCache(gl, this.compProg);
     this.uPre = new UniformCache(gl, this.prefilterProg);
@@ -276,6 +311,10 @@ export class CompositePass {
     exposure: number;
     /** Seconds since the glass gave way, or below zero. */
     broken: number;
+    /** Where the sun stands on the picture (0..1 each way), and what makes its light there one; 0: out of view. */
+    sunAt: [number, number, number];
+    /** How wide and high the view is, as tangents of half the angle. */
+    view: [number, number];
     renderHdrOverlay?: () => void;
   }): void {
     if (!this.hdrRT || !this.bloomDown[0] || !this.bloomDown[1] || !this.bloomDown[2] || !this.bloomUp[0] || !this.bloomUp[1]) {
@@ -373,6 +412,8 @@ export class CompositePass {
     gl.uniform1f(this.uFinal.loc('uNearFlash'), params.nearFlash);
     gl.uniform1f(this.uFinal.loc('uExposure'), params.exposure);
     gl.uniform1f(this.uFinal.loc('uBroken'), params.broken);
+    gl.uniform3f(this.uFinal.loc('uSunAt'), ...params.sunAt);
+    gl.uniform2f(this.uFinal.loc('uView'), ...params.view);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -394,4 +435,4 @@ early(FULLSCREEN_VERT, SCENE_COMPOSITE_FRAG);
 early(FULLSCREEN_VERT, BLOOM_PREFILTER_FRAG);
 early(FULLSCREEN_VERT, KAWASE_DOWN_FRAG);
 early(FULLSCREEN_VERT, KAWASE_UP_FRAG);
-early(FULLSCREEN_VERT, FINAL_TONEMAP_FRAG);
+early(FINAL_VERT, FINAL_TONEMAP_FRAG);

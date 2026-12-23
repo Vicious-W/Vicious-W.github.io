@@ -5,7 +5,7 @@
 // Aesthetic: utilitarian aerospace / deep-submersible hardware (matte anodized titanium & carbon composite,
 // planar chamfered facets, recessed bezels, crisp 1-2px P31 radar phosphor green, zero cartoon/plastic look).
 
-import { NIGHT, keyLight } from '../world/chart';
+import { NIGHT, keyLight, sunFrom } from '../world/chart';
 import { FULLSCREEN_VERT, UniformCache, createProgram, early } from '../core/gl';
 import { Vec3, clamp, cross3, dot3, lerp, normalize3, smoothstep } from '../core/math';
 import { PLANET_RADIUS_KM } from '../world/atmosphereConfig';
@@ -403,6 +403,7 @@ uniform float uInstrumentDistortion; // 0..1 UAP / Abyssal proximity analog avio
 uniform float uBlackoutIntensity;    // 0..1 direct lightning-strike dead-cabin blackout
 uniform vec3 uFlashDir;       // where the lightning is, in the craft's frame
 uniform vec4 uGuest;          // a light close outside: where, how strong
+uniform vec3 uSun, uSunLight; // the sun: towards it, and what of it gets here
 uniform vec4 uCorona;         // the same, for St. Elmo's fire on the glass
 uniform vec3 uFromAbove, uFromBelow;  // what falls in from outside all the time
 uniform float uBeaconScanProgress;   // 0..1 passive Li Jun relay / Pod-02 capture lock progress
@@ -1009,6 +1010,15 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
          * vec3(1.0, 0.975, 0.93) * uGuest.w * ao;
   }
 
+  // The sun itself, hard and from one side; what stands before it throws a shadow.
+  float facing = dot(n, uSun);
+  if (uSunLight.r > 0.004 && facing > 0.0) {
+    float clear = 1.0;
+    for (float t = 0.012; t < 0.62; t *= 1.55) clear = min(clear, smoothstep(0.0, 0.035 * t + 0.0012, mapInterior(p + n * 0.003 + uSun * t).x));
+    vec3 hS = normalize(uSun + v);
+    col += (albedo * facing * 0.95 + f0 * pow(max(dot(n, hS), 0.0), specPow) * specScale * 2.0) * uSunLight * clear;
+  }
+
   if (uCorona.w > 0.002) {
     vec3 hC = normalize(uCorona.xyz + v);
     col += (albedo * max(dot(n, uCorona.xyz), 0.0) * 1.2 + f0 * pow(max(dot(n, hC), 0.0), specPow) * specScale * 1.6)
@@ -1536,6 +1546,9 @@ export class CockpitPass {
     gl.uniform4f(this.u.loc('uGuest'), ...inCraft(tel, tel.guest.dir), tel.guest.strength);
     gl.uniform4f(this.u.loc('uCorona'), ...tel.corona.light.dir, tel.corona.light.strength);
     const outside = lightFromOutside(tel.pos, tel.altKm, tel.localCloudDensity, tel.pressure.inCalmAnomalyPocket);
+    const sun = sunFrom(tel.pos, tel.altKm, tel.localCloudDensity);
+    gl.uniform3fv(this.u.loc('uSun'), inCraft(tel, sun.dir));
+    gl.uniform3fv(this.u.loc('uSunLight'), sun.light);
     gl.uniform3fv(this.u.loc('uFromAbove'), outside.above);
     gl.uniform3fv(this.u.loc('uFromBelow'), outside.below);
     gl.uniform1f(this.u.loc('uGravityCorePower'), effectivePower);

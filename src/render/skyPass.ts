@@ -88,14 +88,25 @@ float cloudy(vec3 p) { return textureLod(uShapeTex, p, 0.0).g; }
 
 vec3 deepSky(vec3 rd) {
   vec3 col = vec3(0.0011, 0.0014, 0.0021);
-  // The galaxy's band: grains of light too many to tell apart, and the dust in front of them.
+  // The galaxy, seen from inside: a band of stars too many to tell apart, wider and warmer towards its middle, with
+  // dark lanes of dust drawn out along it. It is made of grains, or it looks like a cloud.
   vec3 pole = normalize(vec3(0.46, 0.55, -0.70));
   float b = dot(rd, pole);
-  float band = exp(-b * b * 14.0);
-  float grain = cloudy(rd * 0.62 + 0.2) * 0.55 + cloudy(rd * 1.9 + 0.5) * 0.30 + cloudy(rd * 5.3) * 0.15;
-  float dust = smoothstep(0.42, 0.66, cloudy(rd * 0.83 + 0.71) * 0.6 + cloudy(rd * 2.7 + 0.13) * 0.4) * exp(-b * b * 60.0);
-  col += vec3(0.026, 0.027, 0.032) * band * smoothstep(0.30, 0.74, grain) * (1.0 - 0.85 * dust);
-  float many = 0.35 + 0.65 * band;
+  if (abs(b) < 0.62) {
+    vec3 middle = normalize(cross(pole, vec3(0.30, 1.0, 0.15)));
+    float core = exp(-1.9 * dot(rd - middle, rd - middle));
+    float band = exp(-b * b * mix(30.0, 15.0, core));
+    vec3 u = rd + pole * (b * 2.2);                         // what there is in it lies along it
+    float n1 = cloudy(u * 0.86 + 0.71), n2 = cloudy(u * 2.3 + 0.13), n3 = cloudy(u * 6.1 + 0.4);
+    float lanes = smoothstep(0.075, 0.0, abs(n1 * 0.60 + n2 * 0.28 + n3 * 0.12 - 0.50 + 0.55 * b));
+    float dust = clamp(0.85 * lanes + 0.9 * smoothstep(0.51, 0.60, n1 * 0.5 + n2 * 0.35 + n3 * 0.15), 0.0, 1.0) * exp(-b * b * 80.0);
+    float light = band * (0.40 + 0.60 * core) * (0.72 + 0.56 * (cloudy(u * 1.6 + 0.33) - 0.5) + 0.5 * (n3 - 0.5)) * (1.0 - 0.90 * dust);
+    float shown = min(uStars, 1.0);
+    col += mix(vec3(0.0135, 0.0150, 0.0190), vec3(0.0240, 0.0205, 0.0165), core) * max(light, 0.0) * shown;
+    float grains = band * (0.35 + 0.65 * core) * (1.0 - 0.94 * dust);
+    col += stars(rd, 263.0, 0.62 * grains, 0.30 * shown) + stars(rd, 397.0, 0.75 * grains, 0.17 * shown);
+  }
+  float many = 0.35 + 0.65 * exp(-b * b * 14.0);
   col += stars(rd, 46.0, 0.10, 1.25 * uStars);
   col += stars(rd, 91.0, 0.15 * many, 0.70 * uStars);
   col += stars(rd, 167.0, 0.20 * many, 0.42 * uStars);
@@ -119,6 +130,16 @@ vec3 deepSky(vec3 rd) {
     col += vec3(0.16, 0.26, 0.42) * exp(-abs(sqrt(r2) - 1.0) * 7.0) * smoothstep(-0.3, 0.5, dot(s, SUN)) * 0.35 * step(r2, 6.0);
   }
   return col;
+}
+
+// The star of this system: small out here, and brighter than anything can be shown. Never less than a pixel or
+// so across, and then the paler for it, so that what it gives is always the same. What dazzles about it is
+// added at the very end (compositePass.ts).
+vec3 star(vec3 rd) {
+  float r = max(0.00115, 1.15 * uPixel);
+  float d2 = 2.0 * (1.0 - min(dot(rd, SUN), 1.0)) / (r * r);
+  if (d2 > 9.0) return vec3(0.0);
+  return vec3(1.0, 0.955, 0.89) * 420.0 * (0.00115 * 0.00115) / (r * r) * smoothstep(1.9, 0.25, d2);
 }
 
 // Dust and ice in a plane, in a thousand ringlets. rgb is light, a what it hides.
@@ -588,7 +609,7 @@ void main() {
 
   vec2 ball = sphere(oc, rd, uCloudTop);
   bool hits = uCloudTop > 0.0 && ball.x > 0.0;
-  vec3 col;
+  vec3 col, bright = vec3(0.0);
   float tRing;
   vec4 ring = rings(oc, rd, tRing);
   float shell = TOP_R + 700.0;
@@ -610,6 +631,7 @@ void main() {
   } else {
     col = deepSky(rd);
     if (tRing > 0.0 && !before) col = col * (1.0 - ring.a) + ring.rgb;
+    bright = star(rd) * (tRing > 0.0 ? 1.0 - ring.a : 1.0);
   }
 
   // The haze over the cloud tops, thin as a hair from afar, a glowing horizon from close by.
@@ -623,6 +645,8 @@ void main() {
       float grazing = smoothstep(0.35, 0.0, up);
       haze = mix(vec4(0.0, 0.0, 0.0, 1.0), haze, max(mine, grazing));
       col = col * haze.a + haze.rgb;
+      // Through much air it turns red before it goes.
+      bright *= pow(vec3(max(haze.a, 1e-4)), vec3(0.45, 1.25, 2.6));
     }
   }
   if (before) col = col * (1.0 - ring.a) + ring.rgb;
@@ -634,6 +658,8 @@ void main() {
     float open = smoothstep(-0.05, 0.10, up) * smoothstep(-60.0, 20.0, uAlt);
     col = mix(col, mix(b, col, open), among);
   }
+  // Among the clouds there is a horizon to it.
+  col += bright * mix(1.0, smoothstep(-0.05, 0.02, up), among);
   fragColor = vec4(mix(inner, col, clouds), 1.0);
 }
 `;

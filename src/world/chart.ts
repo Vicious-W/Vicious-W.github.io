@@ -138,7 +138,7 @@ export const chart = {
 
 // ---- what falls on the clouds from above, by where on the planet the map lies ---------------------------
 
-const SUN: Vec3 = normalize3([-0.74, -0.34, -0.58]);
+export const SUN: Vec3 = normalize3([-0.74, -0.34, -0.58]);
 /** The rings' light at the first dive. */
 const RINGS: Vec3 = [-0.3511, 0.8716, -0.3423];
 /** What falls on the clouds by night, from the rings and the sky. */
@@ -159,6 +159,22 @@ function hazeAt(height: number): Vec3 {
   const day = 0.95 * smoothstep(-0.16, 0.24, height);
   const blue = smoothstep(-0.10, 0.22, height);
   return [0, 1, 2].map((k) => HAZE[k] + day * ([0.62, 0.30, 0.15][k] * (1 - blue) + [0.36, 0.56, 0.92][k] * blue)) as Vec3;
+}
+
+/**
+ * The sun from a place on this map: towards it, and how much of it gets there, colour and all. The planet
+ * hides it, and the air along its rim lets the red through longest. "cloud": how much of it is around one.
+ */
+export function sunFrom(pos: Vec3, altKm: number, cloud: number): { dir: Vec3; light: Vec3 } {
+  const dir = chart.in(SUN);
+  const rel = sub3(pos, PLANET_CENTER);
+  const b = dot3(rel, dir);
+  // How high over the ground the line to it passes, at its lowest.
+  const low = b > 0 ? len3(rel) - PLANET_RADIUS_KM : Math.sqrt(Math.max(0, dot3(rel, rel) - b * b)) - PLANET_RADIUS_KM;
+  const through = b > 0 ? smoothstep(58, 100, low) : smoothstep(80, 230, low);
+  const own = through * (1 - Math.min(1, cloud * 1.4)) * smoothstep(40, 96, altKm);
+  const red = 1 - smoothstep(110, 420, low) * (b > 0 ? smoothstep(-0.02, 0.16, b / len3(rel)) : 1);
+  return { dir, light: [own, own * (0.96 - 0.52 * red), own * (0.90 - 0.72 * red)] };
 }
 
 /** The rings by night, the sun by day, over a place on this map. */

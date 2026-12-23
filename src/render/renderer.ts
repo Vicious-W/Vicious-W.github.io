@@ -17,6 +17,7 @@ import {
   Vec3,
   add3,
   damp,
+  dot3,
   len3,
   mat4FromBasis,
   mat4Multiply,
@@ -29,7 +30,7 @@ import {
 import { PLANET_CLOUD_TOP_R, PLANET_RADIUS_KM, getPlanetRelInfo } from '../world/atmosphereConfig';
 import { mouthNear, otherMouth } from '../world/gate';
 import { RING_SUN, inRings, ringDetail } from '../world/rings';
-import { Turn, chart, keyLight } from '../world/chart';
+import { SUN, Turn, chart, keyLight, sunFrom } from '../world/chart';
 import { Corona } from '../world/corona';
 import { Cracks } from '../world/cracks';
 import { FlightController } from '../world/flightController';
@@ -119,6 +120,8 @@ export class NightFlightRenderer {
   /** How much of the clouds' relief shows (see chart.seam). */
   private shown = 1;
   private dazzled = 0;
+  /** How much of the stars the eye makes out: by day, or with the sun before it, next to nothing. */
+  private starlight = 1;
 
   /** Checking aids: leave out the cabin and its glass, or what is out there. */
   hideCabin = false;
@@ -374,6 +377,7 @@ export class NightFlightRenderer {
       height: this.height,
       time: flight.elapsed,
       globalFlash: lightning.totalEnergy,
+      stars: this.starsSeen(cam.forward, telemetry),
       ring: { at: ringDetail(ring), ice: amongIce ? RING_REACH_KM : 0 },
     });
 
@@ -464,6 +468,8 @@ export class NightFlightRenderer {
       nearFlash: lightning.nearFlashStrength,
       exposure: this.look(telemetry),
       broken: telemetry.pressure.imploded ? telemetry.pressure.implosionTimer : -1,
+      sunAt: this.sunAt(cam, aspect),
+      view: [TAN_HALF_FOV * aspect, TAN_HALF_FOV],
       renderHdrOverlay: () => {
         // 1. World-space 3D anomalies & entities in Linear HDR (cloud-depth occluded, lightning backlit,
         //    Einstein gravitational lensing, pre-bloom) strictly BEFORE glass dome & cockpit hardware!
@@ -525,6 +531,26 @@ export class NightFlightRenderer {
     return kinds.map((kind) => ({
       kind, pos: [0, 1, 2].map((i) => eye[i] + ahead[i] * 8) as Vec3, forward: [0, 0, -1], up: [0, 1, 0], radiusKm: 0.05, alpha: 0.005, phase: 0, accent: 0,
     }));
+  }
+
+  /** The eye gets used to the light of what lies before it, within a second or so. */
+  private starsSeen(forward: Vec3, t: ShipTelemetry): number {
+    const sun = sunFrom(t.pos, t.altKm, t.localCloudDensity);
+    const facing = smoothstep(0.30, 0.86, dot3(sun.dir, forward)) * sun.light[0];
+    const day = keyLight(t.pos).day * smoothstep(90000, 9000, t.altKm) * smoothstep(-60, 40, t.altKm);
+    const to = (1 - 0.93 * day) * (1 - 0.80 * facing);
+    this.starlight += (to - this.starlight) * (1 - Math.exp(-t.dt / (to < this.starlight ? 0.35 : 1.3)));
+    return this.starlight;
+  }
+
+  /** Where the sun stands on the picture, and what makes the light that is found there one (skyPass.ts, "star"). */
+  private sunAt(cam: { right: Vec3; up: Vec3; forward: Vec3 }, aspect: number): [number, number, number] {
+    const d = chart.in(SUN), z = dot3(d, cam.forward);
+    if (z < 0.1) return [0, 0, 0];
+    const x = dot3(d, cam.right) / (z * TAN_HALF_FOV * aspect) * 0.5 + 0.5, y = dot3(d, cam.up) / (z * TAN_HALF_FOV) * 0.5 + 0.5;
+    const rim = Math.min(x, 1 - x, y, 1 - y);
+    const pixel = (2 * TAN_HALF_FOV) / this.height;
+    return rim < 0 ? [0, 0, 0] : [x, y, (pixel * pixel * z ** 3) / 1.877e-3 * smoothstep(0, 0.03, rim)];
   }
 
   /** The eye: it opens a little in the dim hollow, and after a flash close by it sees less for a moment. */
