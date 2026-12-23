@@ -732,7 +732,8 @@ vec3 evalRightScreen(vec3 p, float tHit) {
 
   // Pinpoint Signal Bearing Pip (hunts erratically / loses bearing when UAP distortion is active!)
   float sigU = clamp(mix(clamp(uSignalAzimuth / 1.65, -1.0, 1.0) * 0.80, huntAz, smoothstep(0.18, 0.78, dist)), -0.82, 0.82);
-  float sigV = 0.46 + clamp(mix(clamp(uSignalElev / 1.25, -1.0, 1.0) * 0.24, huntEl, smoothstep(0.18, 0.78, dist)), -0.26, 0.26);
+  float rises = sign(uSignalElev) * pow(min(abs(uSignalElev) / 1.35, 1.0), 0.62) * 0.25;   // a little above the line is to show
+  float sigV = 0.46 + clamp(mix(rises, huntEl, smoothstep(0.18, 0.78, dist)), -0.26, 0.26);
   vec2 qSig = q - vec2(sigU * 2.41, sigV);
   float rSig = length(qSig);
   float isBehind = max(smoothstep(1.50, 1.72, abs(uSignalAzimuth)), unlockDrop);
@@ -747,7 +748,9 @@ vec3 evalRightScreen(vec3 p, float tHit) {
   float phaseRingR = mix(0.08 + uSignalPulse * 0.14, mix(0.18, 0.072, scan), step(0.02, scan));
   float phaseRing = smoothstep(px * 1.1, px * 0.2, abs(rSig - phaseRingR)) *
                     mix((1.0 - uSignalPulse) * 0.55, 0.85, step(0.02, scan));
-  em += COL_RADAR * (sigCore * 1.35 + phaseRing) * pulse;
+  // It stands on the line, or hangs from it: so one reads above and below as easily as left and right.
+  float stem = smoothstep(px * 1.0, px * 0.2, abs(qSig.x)) * step(min(0.46, sigV), uv.y) * step(uv.y, max(0.46, sigV)) * smoothstep(0.055, 0.075, rSig);
+  em += COL_RADAR * (sigCore * 1.35 + phaseRing + 0.75 * stem) * pulse;
 
   // 3. LOWER PANEL (v in [-0.76..-0.12]): Drive Output Hairline Ruler + Tiny Recessed Auto-Nav LED
   float thrU = clamp((uv.x + 0.84) / 1.24, 0.0, 1.0);
@@ -1075,6 +1078,20 @@ vec3 evalCollimatedHud(vec3 rd) {
                     step(0.0055, abs(bf.y)) * step(abs(bf.y), 0.0115);
       hud += COL_RADAR * clamp(hTick + vTick, 0.0, 1.0) * 0.28;
     }
+  }
+
+  // 1a. Its mark may lie beyond the rim of the view, or behind the console: then a fine line beside the nose shows
+  // which way to turn, the longer the farther.
+  float ahead = -uSignalLocal.z;
+  float unseen = max(smoothstep(0.84, 0.76, ahead), smoothstep(-0.32, -0.38, uSignalLocal.y));
+  if (unseen > 0.01 && cosFwd > 0.98) {
+    vec2 bf = rd.xy / max(cosFwd, 0.1) + hudJit;
+    vec2 to = normalize(uSignalLocal.xy + vec2(0.0, 1e-4));
+    float along = dot(bf, to), off = abs(dot(bf, vec2(-to.y, to.x)));
+    float reach = 0.046 + 0.052 * acos(clamp(ahead, -1.0, 1.0)) / PI;
+    float shaft = smoothstep(pxAng * 1.2, pxAng * 0.2, off) * step(0.030, along) * step(along, reach);
+    float barb = smoothstep(pxAng * 1.2, pxAng * 0.2, abs(off - (reach - along) * 0.62) * 0.85) * step(reach - 0.0095, along) * step(along, reach + 0.0004);
+    hud += COL_RADAR * max(shaft, barb) * (0.34 + 0.40 * uSignalPulse) * unseen * lockKeep;
   }
 
   // 1b. Whisper-thin Collimated Peripheral Artificial Horizon / Bank Indicator (planetary roll awareness!)

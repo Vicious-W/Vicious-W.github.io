@@ -673,7 +673,8 @@ function bootstrap(): void {
       lightning.nearFlashStrength,
       lightning.totalEnergy,
       flight.reading,
-      hullImploded
+      hullImploded,
+      { right: flight.craftRight, up: flight.craftUp, forward: flight.craftForward }
     );
     memory?.keep({ written: logbook.written, read: !logbook.hasNews(), ...director.known, sky });
     flight.pods = exp.worldEntities.filter((e) => e.kind === 'empty_pod').map((e) => e.pos);

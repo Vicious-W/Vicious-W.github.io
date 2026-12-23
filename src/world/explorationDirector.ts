@@ -7,7 +7,7 @@
 // Through the source one comes out where the voyage began, with the signal calling again from below. What
 // has changed by then is little: a lamp goes ahead that was not there, and Li Jun's pod is no longer alone.
 
-import { Vec3, add3, clamp, cross3, damp, len3, lerp, normalize3, scale3, smoothstep, sub3 } from '../core/math';
+import { add3, clamp, cross3, damp, dot3, len3, lerp, normalize3, scale3, smoothstep, sub3, Vec3 } from '../core/math';
 import { LANDMARKS, PLANET_CENTER, PLANET_RADIUS_KM } from './atmosphereConfig';
 import { Turn, chart, turnPlace } from './chart';
 import { GATE_RADIUS_KM, Mouth, mouthNear, mouthPos } from './gate';
@@ -116,6 +116,8 @@ type Orb = {
   heading: Vec3;
   alpha: number;
   stay: number;
+  /** For how long one has looked at it, s. */
+  seen: number;
 };
 
 export class ExplorationDirector {
@@ -139,11 +141,11 @@ export class ExplorationDirector {
   /** It does not come this time: it is there already, beside the relay. */
   private orbWaits = false;
 
-  private being: { step: number; age: number; next: number; at: Vec3; along: [number, number]; drift: Vec3; size: number; presence: number; time: number } | null = null;
+  private being: { seen: number; step: number; age: number; next: number; at: Vec3; along: [number, number]; drift: Vec3; size: number; presence: number; time: number } | null = null;
   private beingWait = 0;
   private beingGlow = 0;
 
-  private tri: { age: number; pos: Vec3; dir: Vec3; next: Vec3; turnAt: number; gone: number } | null = null;
+  private tri: { seen: number; age: number; pos: Vec3; dir: Vec3; next: Vec3; turnAt: number; gone: number } | null = null;
   private triWait = 0;
 
   private cigarFlash = 4;
@@ -270,6 +272,23 @@ export class ExplorationDirector {
     }
   }
 
+  /** Where the eye is, where it looks, and how the craft lies around it. */
+  private eye: Vec3 = [0, 0, 0];
+  private look: Vec3 = [0, 0, -1];
+  private craft: { right: Vec3; up: Vec3; forward: Vec3 } = { right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1] };
+  /** How long some things have been before one's eyes, s. Nothing is written down of what was never seen. */
+  private seenFor = { hull: 0, own: 0, source: 0 };
+
+  /** Whether a place is in plain view: not at the rim of sight, nor behind the console, nor under the floor. */
+  private sees(p: Vec3, within = 0.62): boolean {
+    const d = sub3(p, this.eye), n = len3(d);
+    if (n < 1e-6) return true;
+    if (dot3(d, this.look) / n < Math.cos(within)) return false;
+    const { right, up, forward } = this.craft;
+    const rises = Math.asin(clamp(dot3(d, up) / n, -1, 1)), aside = Math.abs(Math.atan2(dot3(d, right), dot3(d, forward)));
+    return rises > (aside < 0.80 ? -0.36 : -0.80);
+  }
+
   private rand(): number {
     let x = this.seedState | 0;
     x ^= x << 13;
@@ -310,7 +329,7 @@ export class ExplorationDirector {
     this.reset();
     this.showcase = id;
     const f = flat(forward);
-    if (id === 'orb') this.orb = { state: 'beside', age: 0, pos: [...camPos], vel: [0, 0, 0], seat: [0.022, 0.0125, 0.0025], heading: f, alpha: 1, stay: 60 };
+    if (id === 'orb') this.orb = { state: 'beside', age: 0, pos: [...camPos], vel: [0, 0, 0], seat: [0.022, 0.0125, 0.0025], heading: f, alpha: 1, stay: 60, seen: 0 };
     if (id === 'beacon') this.scan = 0.16;
     if (id === 'leviathan') {
       this.stage = 1;
@@ -358,7 +377,7 @@ export class ExplorationDirector {
     const fromRelay = len3(sub3(chart.place(LANDMARKS.signal1Pos), cam));
     if (!this.orb && this.orbWaits && fromRelay < 42 && altKm > 30 && this.showcase === null) {
       this.orbWaits = false;
-      this.orb = { state: 'there', age: 0, pos: chart.place(add3(LANDMARKS.signal1Pos, [0.019, 0.006, -0.012])), vel: [0, 0, 0], seat: [0, 0, 0], heading: flat(forward), alpha: 0, stay: this.between(6, 9) };
+      this.orb = { state: 'there', age: 0, pos: chart.place(add3(LANDMARKS.signal1Pos, [0.019, 0.006, -0.012])), vel: [0, 0, 0], seat: [0, 0, 0], heading: flat(forward), alpha: 0, stay: this.between(6, 9), seen: 0 };
     }
     if (!this.orb && altKm < 82 && altKm > 30 && (this.showcase === null || this.showcase === 'orb') && !busy) {
       if (!this.waiting) this.orbWait -= dt * (1 + 0.7 * Math.max(0, len3(vel) - 3.3));
@@ -366,11 +385,12 @@ export class ExplorationDirector {
         const f = steep(len3(vel) > 0.05 ? vel : forward);
         const side = this.rand() < 0.75 ? 1 : -1;
         const start = add3(cam, add3(scale3(f, 5.5), add3(scale3(turned(flat(f), Math.PI / 2), 1.6 * side), [0, 0.5, 0])));
-        this.orb = { state: 'coming', age: 0, pos: start, vel: [...vel], seat: [this.between(0.021, 0.026), side * this.between(0.0085, 0.0105), this.between(0.001, 0.004)], heading: f, alpha: 0, stay: this.between(13, 18) };
+        this.orb = { state: 'coming', age: 0, pos: start, vel: [...vel], seat: [this.between(0.021, 0.026), side * this.between(0.0085, 0.0105), this.between(0.001, 0.004)], heading: f, alpha: 0, stay: this.between(13, 18), seen: 0 };
       }
     }
     const o = this.orb;
     if (!o) return { item: null, near: 0 };
+    if (o.alpha > 0.5 && len3(sub3(o.pos, cam)) < 0.5 && this.sees(o.pos, 0.8)) o.seen += dt;
     const keeps = o.state === 'beside' || o.state === 'there';
     if (!(this.waiting && keeps)) o.age += dt;
     const wanted = len3(vel) > 0.02 ? steep(vel) : o.heading;
@@ -415,7 +435,7 @@ export class ExplorationDirector {
       const along = Math.exp(-(o.age < 2.6 ? 5 : 0.6) * dt);
       o.vel = [lerp(own[0], o.vel[0], along), 0, lerp(own[2], o.vel[2], along)];
       o.pos = add3(o.pos, scale3([o.vel[0], own[1] - fall, o.vel[2]], dt));
-      if (o.age > 2.4) this.log('uap_orb');
+      if (o.age > 2.4 && o.seen > 1) this.log('uap_orb');
       if (o.age > 6) o.alpha = clamp(1 - (o.age - 6) / 2.5, 0, 1);
       if (o.age > 8.5) {
         this.orb = null;
@@ -443,7 +463,7 @@ export class ExplorationDirector {
       if (!(shown || (this.showcase === null && inHollow && open && !busy))) return { flash: null };
       if (!this.waiting) this.beingWait -= dt;
       if (this.beingWait > 0) return { flash: null };
-      this.being = { step: -1, age: 0, next: 0, at: [0, 0, 0], along: [1, 0], drift: [0, 0, 0], size: 1, presence: 0, time: this.between(0, 400) };
+      this.being = { seen: 0, step: -1, age: 0, next: 0, at: [0, 0, 0], along: [1, 0], drift: [0, 0, 0], size: 1, presence: 0, time: this.between(0, 400) };
     }
     const b = this.being;
     b.age += dt;
@@ -458,7 +478,7 @@ export class ExplorationDirector {
       b.step++;
       if (b.step >= (shown ? 1e9 : 3) || (!shown && !inHollow)) {
         // No instrument has anything on it. What there is about it one has written oneself.
-        if (b.step >= 3) this.log('nothing_recorded');
+        if (b.step >= 3 && b.seen > 0.8) this.log('nothing_recorded');
         this.being = null;
         this.beingWait = this.between(170, 300);
         return { flash: null };
@@ -479,6 +499,7 @@ export class ExplorationDirector {
       // The light is behind it, and a little to the side.
       flash = localToWorld(add3(b.at, add3(scale3(dir, 26), add3(scale3(across, this.between(-14, 14)), [0, this.between(-8, 4), 0]))));
     }
+    if (b.step >= 0 && b.age < 2.5 && this.sees(localToWorld(b.at), 0.8)) b.seen += dt;
     // Between the flashes it is as good as not there.
     b.presence = clamp(smoothstep(0.0, 0.05, b.age) * (1 - 0.45 * smoothstep(2.5, 5, b.age)), 0, 1);
     this.beingGlow = Math.max(this.beingGlow * Math.exp(-0.42 * dt), clamp(energy / 3.5, 0, 1) * (b.age < 2 ? 1 : 0));
@@ -497,9 +518,10 @@ export class ExplorationDirector {
       const f = flat(forward);
       const side = this.rand() < 0.5 ? -1 : 1;
       const right = turned(f, Math.PI / 2);
-      const pos = add3(cam, add3(scale3(f, 5.6), add3(scale3(right, -4.4 * side), [0, 2.7, 0])));
+      // Where one looks, however steeply one is going down: overhead nobody would ever know of it.
+      const pos = add3(cam, add3(scale3(steep(forward), 5.6), add3(scale3(right, -4.4 * side), [0, 2.0, 0])));
       const dir = normalize3(add3(scale3(right, side), scale3(f, 0.16)));
-      this.tri = { age: 0, pos: add3(pos, scale3(vel, 0.0)), dir, next: normalize3(add3(scale3(f, 0.98), [0, 0.34, 0])), turnAt: this.between(11, 14), gone: 0 };
+      this.tri = { seen: 0, age: 0, pos: add3(pos, scale3(vel, 0.0)), dir, next: normalize3(add3(scale3(f, 0.98), [0, 0.34, 0])), turnAt: this.between(11, 14), gone: 0 };
     }
     const t = this.tri;
     if (!this.waiting) t.age += dt;
@@ -516,7 +538,8 @@ export class ExplorationDirector {
       this.triWait = this.showcase === 'triangle' ? 3 : this.between(260, 460);
       return { item: null, near: 0 };
     }
-    if (t.gone > 1.2) this.log('uap_monolith');
+    if (t.age > 2.5 && this.sees(t.pos, 0.75)) t.seen += dt;
+    if (t.gone > 1.2 && t.seen > 1.5) this.log('uap_monolith');
     const level = flat(t.dir);
     return {
       item: {
@@ -565,10 +588,14 @@ export class ExplorationDirector {
     nearFlash: number,
     flashEnergy: number,
     reading = false,
-    broken = false
+    broken = false,
+    craft = this.craft
   ): ExplorationUpdateResult {
     const dt = clamp(dtRaw, 0, 0.1);
     this.waiting = reading || broken;
+    this.eye = camPos;
+    this.look = camForward;
+    this.craft = craft;
     this.clock += dt;
     const time = this.clock;
     let flashAt: Vec3 | null = null;
@@ -626,8 +653,8 @@ export class ExplorationDirector {
         chirpDir = normalize3(sub3(RELAY, camPos));
       }
       if (dRelay < 65) humanBeaconPos = [...RELAY];
-      // It is read from beside it, not from afar: whoever comes by hand is to see it, too.
-      if (dRelay < 0.14 && !this.relayRead) {
+      // It is read from beside it, and while one looks at it: the notebook is not to know before one does.
+      if (dRelay < 0.14 && !this.relayRead && this.sees(RELAY)) {
         scanning = true;
         this.scan = clamp(this.scan + dt / 4.2, 0, 1);
         if (this.scan >= 1) {
@@ -660,7 +687,7 @@ export class ExplorationDirector {
         chirpDir = normalize3(sub3(POD, camPos));
       }
       if (dPod < 8) humanBeaconPos = [...POD];
-      if (dPod < 0.045 && !this.podRead) {
+      if (dPod < 0.045 && !this.podRead && this.sees(POD)) {
         scanning = true;
         this.scan = clamp(this.scan + dt / 5, 0, 1);
         if (this.scan >= 1) {
@@ -668,9 +695,13 @@ export class ExplorationDirector {
           this.found.add('pod');
           this.scanHold = 1.35;
           this.log('empty_pod');
-          if (this.turns > 0) this.log('own_pod');
           if (this.stage < 2) this.stage = 2;
         }
+      }
+      // The other one is written down when one has looked at it, after his.
+      if (this.turns > 0 && this.podRead && dPod < 0.3) {
+        if (this.sees(add3(POD, LATER_PODS[0].at), 0.5)) this.seenFor.own += dt;
+        if (this.seenFor.own > 2.5) this.log('own_pod');
       }
     }
     if (!scanning) {
@@ -702,7 +733,8 @@ export class ExplorationDirector {
         alpha: smoothstep(47, 37, dCigar), phase: time, accent: clamp(flashEnergy * 0.45, 0, 1),
       });
       distort = Math.max(distort, 0.78 * smoothstep(56, 20, dCigar));
-      if (dCigar < 26) this.log('uap_monolith');
+      if (dCigar < 32 && this.sees(HULL, 0.75)) this.seenFor.hull += dt;
+      if (this.seenFor.hull > 2 && dCigar < 26) this.log('uap_monolith');
       if (dCigar < 40) {
         // The storm's wall lights up behind it, now and then.
         this.cigarFlash -= dt;
@@ -743,10 +775,9 @@ export class ExplorationDirector {
     if (calm) {
       anomaly = clamp(0.22 * smoothstep(750, 120, dOrigin) + 0.78 * smoothstep(95, 4.5, dOrigin), 0, 1);
       distort = Math.max(distort, lerp(0.45, 0.82, smoothstep(180, 5, dOrigin)));
-      if (dOrigin < 46) {
-        this.log('abyss_source');
-        this.stage = 3;
-      }
+      if (dOrigin < 46) this.stage = 3;
+      if (dOrigin < 60 && this.sees(SOURCE)) this.seenFor.source += dt;
+      if (this.seenFor.source > 2 && dOrigin < 46) this.log('abyss_source');
     }
     const mouth = mouthPos(mouthNear(camPos));
     const dMouth = len3(sub3(mouth, camPos));
