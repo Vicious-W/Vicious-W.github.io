@@ -403,6 +403,7 @@ void main() {
   vec3 painted = uByPaint > 0.0 ? textureLod(uBehind, (gl_FragCoord.xy + uJitter) / uRes, 0.0).rgb : vec3(0.0);
   int inside = 0;
   float asked = -1e3;           // how far along that was
+  float longest = mix(40.0, 8.0, smoothstep(0.12, 0.40, uKeyLight.g));
 
   for (int i = 0; i < 84; i++) {
     if (t > end || through < 0.015) break;
@@ -418,8 +419,10 @@ void main() {
     float ds;
     float body = 0.0;
     if (d < -7.0) {
-      // Clear air: as far as the nearest cloud allows, landing at a different place every frame.
-      ds = max(fine, (-d - 5.5) * (0.62 + 0.22 * rnd.y) * (1.0 + 0.7 * far));
+      // Clear air: as far as the nearest cloud allows, landing at a different place every frame. From far off
+      // a cloud is nearer than the field makes it out: a long stride now and then steps across its rim. By
+      // night nobody sees it, by day the shade would look as if strewn with sand.
+      ds = max(fine, min((-d - 5.5) * (0.62 + 0.22 * rnd.y), longest + 4.0 * rnd.y) * (1.0 + 0.7 * far));
     } else if (f.x > 15.0 && t > 18.0) {
       // Deep inside, and not near, there is nothing but thick cloud.
       d = f.x;
