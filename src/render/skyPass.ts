@@ -264,7 +264,7 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
   // From close by, single clouds: white ammonia over the stained depths.
   float cloud = smoothstep(0.24, 0.80, pale + (c.b - 0.5) * 0.2);
   // They keep something of the colour the place has from afar.
-  vec3 own = clamp(col / max(dot(col, vec3(0.32, 0.58, 0.10)), 1e-3), 0.3, 2.4);
+  vec3 own = clamp(col / max(dot(col, vec3(0.32, 0.58, 0.10)), 1e-3), 0.3, 2.4) / vec3(1.09, 0.97, 0.97);
   col = mix(col, mix(vec3(0.120, 0.116, 0.126), vec3(0.50, 0.52, 0.56), cloud) * mix(vec3(1.0), own, 0.8), 0.80 * smoothstep(3200.0, 500.0, dist));
 
   // Relief of the cloud tops: they catch the light on the side it comes from.
@@ -283,7 +283,39 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
   if (wb > 0.0) bump += wb * (1.0 - 0.6 * mid) * 2.6 * (paint(uv * 8.0 + fold - slope * 0.008, bx, by).b - paint(uv * 8.0 + fold + slope * 0.008, bx, by).b);
   if (mid > 0.0) bump += mid * (1.0 - 0.5 * near) * 3.0 * (paint(um - slope * 0.009, wx * 27.0 * BLUR, wy * 27.0 * BLUR).b - paint(um + slope * 0.009, wx * 27.0 * BLUR, wy * 27.0 * BLUR).b);
   if (near > 0.0) bump += near * 3.4 * (paint(uc - slope * 0.010, wx * 131.0 * BLUR, wy * 131.0 * BLUR).b - paint(uc + slope * 0.010, wx * 131.0 * BLUR, wy * 131.0 * BLUR).b);
-  float relief = clamp(1.0 + bump * 1.5, 0.30, 2.0);
+  // From low orbit single heaps of cloud stand out, and the light picks out their sides. They stand where
+  // the bright cloud is, and go as soon as a pixel would hold several of them.
+  float foot = dist * uPixel / max(-dot(n0, rd), 0.08);
+  float heaps1 = smoothstep(4.6, 1.3, foot), heaps2 = smoothstep(2.4, 0.8, foot), heaps3 = smoothstep(0.75, 0.25, foot);
+  float heaps = 0.0;
+  if (heaps1 > 0.0) {
+    vec3 P = n0 * TOP_R;
+    // Drawn out a little along the wind, and carried by the larger swirls.
+    vec3 flow = east * (c.g - 0.5) * 26.0 + cross(q, east) * (c.b - 0.5) * 22.0;
+    P += globe * flow;
+    vec3 along = normalize(from - n0 * dot(from, n0) + 1e-4);
+    float stand = smoothstep(0.30, 0.62, pale + (m.b - 0.5) * 0.5);
+    // Two sizes, turned against each other: neither is seen to repeat.
+    const mat3 AWRY = mat3(0.80, 0.36, -0.48, -0.60, 0.48, -0.64, 0.00, 0.80, 0.60);
+    vec3 P1 = P / 430.0, P2 = AWRY * P / 677.0 + 0.23, a1 = along * 16.0 / 430.0, a2 = AWRY * along * 24.0 / 677.0;
+    float h1 = textureLod(uShapeTex, P1, 0.0).r * 0.5 + textureLod(uShapeTex, P2, 0.0).r * 0.5;
+    float s1 = h1 - textureLod(uShapeTex, P1 + a1, 0.0).r * 0.5 - textureLod(uShapeTex, P2 + a2, 0.0).r * 0.5;
+    heaps = (h1 - 0.5) * 1.3 * heaps1;
+    float side = s1 * 4.4 * heaps1;
+    if (heaps2 > 0.0) {
+      float h2 = textureLod(uShapeTex, P / 131.0 + 0.31, 0.0).r;
+      heaps += (h2 - 0.5) * 0.55 * heaps2;
+      side += (h2 - textureLod(uShapeTex, (P + along * 5.0) / 131.0 + 0.31, 0.0).r) * 2.3 * heaps2;
+      if (heaps3 > 0.0) {
+        float h3 = textureLod(uShapeTex, P / 41.0 + 0.67, 0.0).r;
+        heaps += (h3 - 0.5) * 0.28 * heaps3;
+        side += (h3 - textureLod(uShapeTex, (P + along * 1.6) / 41.0 + 0.67, 0.0).r) * 1.4 * heaps3;
+      }
+    }
+    bump = bump * (1.0 - 0.45 * heaps1) + side * mix(0.35, 1.0, stand);
+    col *= 1.0 + heaps * mix(0.7, 1.5, stand);
+  }
+  float relief = clamp(1.0 + bump * 1.5, 0.24, 2.3);
 
   float day = smoothstep(-0.10, 0.60, ndl);
   float dusk = exp(-pow((ndl - 0.03) / 0.10, 2.0));
@@ -297,31 +329,34 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
   if (night > 0.01) {
     float busy = max(max(s.dark, s.red * 0.7), max(s.pearl * 0.6, s.polar * 0.8));
     vec3 glow = vec3(0.0);
-    for (int k = 0; k < 2; k++) {
-      float size = k == 0 ? 26.0 : 150.0;
-      if (k == 1 && dist > 34000.0) break;
-      vec3 g = n0 * size;
+    for (int k = 0; k < 3; k++) {
+      float size = k == 0 ? 26.0 : k == 1 ? 150.0 : 540.0;
+      if (k == 1 && dist > 34000.0 || k == 2 && dist > 1700.0) break;
+      // Half a cell up: over the first dive the ground then runs through the middle of its cells.
+      vec3 g = n0 * size + vec3(0.0, 0.5, 0.0);
       vec3 id = floor(g);
       vec3 h = hash33(id + float(k) * 57.0);
-      if (h.x > (k == 0 ? 0.17 : 0.10) + 0.30 * busy) continue;
+      if (h.x > (k == 0 ? 0.17 : k == 1 ? 0.15 : 0.12) + 0.30 * busy) continue;
       float period = mix(2.2, 9.0, h.y);
       float beat = floor((uTime + h.z * 40.0) / period);
       float phase = mod(uTime + h.z * 40.0, period);
       vec3 j = hash33(id + beat * 13.0 + 5.0);
       if (j.z > 0.72) continue;
       float pulse = 0.0;
-      for (int s = 0; s < 4; s++) {
+      for (int s = 0; s < 6; s++) {
         float at = float(s) * (0.09 + 0.13 * h.y) * (0.6 + 0.8 * fract(j.x * 7.0 + float(s) * 0.37));
         float since = phase - at;
-        if (since > 0.0) pulse = max(pulse, exp(-since * 9.0) * (0.45 + 0.55 * fract(j.y * 11.0 + float(s) * 0.61)));
+        if (since > 0.0) pulse = max(pulse, exp(-since * 7.0) * (0.45 + 0.55 * fract(j.y * 11.0 + float(s) * 0.61)));
       }
       if (pulse < 0.01) continue;
-      vec3 off = fract(g) - (0.35 + 0.30 * j);
+      // The light finds its way along the cloud, not in a circle.
+      vec3 off = fract(g) - (0.35 + 0.30 * j) + (k == 0 ? vec3(b.b, b.g, a.b) : vec3(m.b, m.g, b.b) * 0.6 + vec3(c.b, c.g, m.r) * 0.4) * 0.62 - 0.31;
       float d2 = dot(off, off);
-      float body = exp(-d2 * 46.0) * 0.9 + exp(-d2 * 260.0) * 1.6;
-      float seen = smoothstep(0.17, 0.05, d2);
+      // The stroke itself, the cloud it stands in, and all the cloud around, faintly.
+      float body = exp(-d2 * 260.0) * 0.42 + exp(-d2 * 52.0) * 0.62 + exp(-d2 * 16.0) * 0.44;
+      float seen = smoothstep(0.21, 0.09, d2);
       vec3 blue = j.x < 0.6 ? vec3(0.46, 0.66, 1.0) : vec3(0.62, 0.66, 1.0);
-      glow += blue * (body * seen * pulse * (0.30 + 1.25 * mix(b.b, m.b * 0.5 + c.b * 0.5, near)));
+      glow += blue * (body * seen * pulse * (0.10 + 1.9 * pow(clamp(mix(b.r, m.r * 0.5 + c.r * 0.5, near) + 0.12, 0.0, 1.0), 2.0)) * clamp(1.0 + 2.2 * heaps, 0.2, 2.5));
     }
     col += glow * night * 1.15;
   }
