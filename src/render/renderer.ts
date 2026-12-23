@@ -372,8 +372,10 @@ export class NightFlightRenderer {
       forward: cam.forward,
       pixel: (2 * TAN_HALF_FOV) / this.height,
       time: flight.elapsed,
-      density: telemetry.rainIntensity,
+      // Under the last clouds it is black; only what sinks past close by shows that one is moving.
+      density: Math.max(telemetry.rainIntensity, 0.42 * smoothstep(-112, -165, flight.altKm) * smoothstep(-2400, -900, flight.altKm)),
       beacon: flight.beaconIntensity * telemetry.gravityCorePower,
+      cabin: 0.55 * telemetry.gravityCorePower * smoothstep(-90, -160, flight.altKm),
       lamp: { dir: cam.forward, level: 0 },
       lightning,
     });
@@ -405,6 +407,7 @@ export class NightFlightRenderer {
       frame: this.frameCount,
       nearFlash: lightning.nearFlashStrength,
       exposure: this.look(telemetry),
+      broken: telemetry.pressure.imploded ? telemetry.pressure.implosionTimer : -1,
       renderHdrOverlay: () => {
         // 1. World-space 3D anomalies & entities in Linear HDR (cloud-depth occluded, lightning backlit,
         //    Einstein gravitational lensing, pre-bloom) strictly BEFORE glass dome & cockpit hardware!

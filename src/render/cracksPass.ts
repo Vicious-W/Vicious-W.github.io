@@ -3,7 +3,7 @@
 
 import { UniformCache, createProgram, early } from '../core/gl';
 import { Vec3 } from '../core/math';
-import { CRACK_WORDS, Cracks, MAX_CRACK_PIECES } from '../world/cracks';
+import { CRACK_WORDS, Cracks, MAX_CRACK_PIECES, STEP } from '../world/cracks';
 
 const VERT = `#version 300 es
 precision highp float;
@@ -39,7 +39,7 @@ void main() {
   vWide = abs(across) / length(p);
   p += side * (aCorner.y - 0.5) * 2.0 * hair * (across < 0.0 ? -1.0 : 1.0);
   vP = p;
-  vAt = vec2(aInner0.w + aCorner.x * 0.021, aCorner.y);
+  vAt = vec2(aInner0.w + aCorner.x * ${STEP.toFixed(4)}, aCorner.y);
   vMore = vec4(aOuter0.w, aOuter1.w, aInner1.w, aInner0.w);
   vec3 q = vec3(dot(p, uRight), dot(p, uUp), dot(p, uForward));
   gl_Position = vec4(q.xy / uLens, 0.0, q.z);

@@ -58,13 +58,6 @@ const float TAU = 6.28318530;
 const vec3 COL_CRIMSON = vec3(1.18, 0.038, 0.022);
 const vec3 COL_RADAR_DIM = vec3(0.030, 0.24, 0.105);
 
-float hash11(float p) {
-  p = fract(p * 0.1031);
-  p *= p + 33.33;
-  p *= p + p;
-  return fract(p);
-}
-
 float hash21(vec2 p) {
   p = fract(p * vec2(234.34, 435.345));
   p += dot(p, p + 34.23);
@@ -192,11 +185,6 @@ vec4 evalWet(vec3 sDir, vec3 rd) {
   return vec4(col * a, a);
 }
 
-// A zigzag of straight pieces, -0.25..0.25.
-float triFold(float x) {
-  return abs(fract(x) - 0.5) - 0.25;
-}
-
 // The metal ring darkens as the load on it grows.
 float evalRing(vec3 sDir) {
   float warn = clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket);
@@ -221,35 +209,8 @@ vec3 evalHullStrikeFlash(vec3 sDir) {
   float rimEnv = 0.28 + 0.92 * smoothstep(0.12, 0.96, radAng) + 0.26 * max(sDir.y, 0.0);
   vec3 glare = vec3(0.76, 0.90, 1.52) * (pow(bf, 1.45) * 2.35 * rimEnv);
 
-  // Razor-sharp radial corona spider arcs snapping inward from the outer dome rim
-  float snapSeed = floor(uTime * 28.0);
-  float uSp = (ang / TAU + 0.5) * 12.0;
-  float secId = mod(floor(uSp), 12.0);
-  float secLocal = (fract(uSp) - 0.5) * (TAU / 12.0);
-
-  float sRnd = hash11(secId * 19.7 + snapSeed * 3.1);
-  float kinkMain = triFold(radAng * 12.5 + secId * 2.7 + sRnd * 4.0) * 0.14 +
-                   triFold(radAng * 31.0 - sRnd * 7.0) * 0.052;
-  float dMain = abs(secLocal - kinkMain) * sinRad;
-  float reachMask = smoothstep(0.16, 0.68, radAng + bf * 0.34) * smoothstep(0.15, 0.85, sRnd + bf * 0.55);
-
-  float wCore = mix(0.0014, 0.0038, bf);
-  float spiderCore = smoothstep(wCore, wCore * 0.12, dMain) * reachMask;
-  float spiderGlow = exp(-dMain * 105.0) * reachMask * 0.55;
-
-  // Secondary forked spider capillary branches snapping off outer rim
-  float uSub = (ang / TAU + 0.5) * 24.0 + 0.27;
-  float subId = mod(floor(uSub), 24.0);
-  float subLocal = (fract(uSub) - 0.5) * (TAU / 24.0);
-  float subKink = triFold(radAng * 21.0 + subId * 4.3 + snapSeed * 0.7) * 0.085;
-  float dSub = abs(subLocal - subKink) * sinRad;
-  float subReach = smoothstep(0.36, 0.82, radAng + bf * 0.22);
-  float subArc = smoothstep(wCore * 0.68, wCore * 0.10, dSub) * subReach * 0.80;
-
-  vec3 arcCol = vec3(1.75, 1.98, 2.95) * (spiderCore + subArc) +
-                vec3(0.48, 0.68, 1.65) * (spiderGlow + exp(-dSub * 140.0) * subReach * 0.30);
-
-  return glare + arcCol * smoothstep(0.01, 0.22, bf) * (0.65 + 0.75 * bf);
+  // What runs over the glass in that moment is grown, not drawn here (world/corona.ts).
+  return glare;
 }
 
 void main() {

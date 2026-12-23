@@ -23,6 +23,7 @@ uniform float uDensity;
 uniform float uPixel;          // the angle one pixel covers
 uniform vec3 uAmbient;
 uniform float uBeacon;
+uniform float uCabin;          // the instruments' green light, which reaches a few metres out
 uniform vec4 uLamp;            // xyz the lamp's direction, w its strength
 uniform vec4 uFlashPos[${MAX_VOLUMETRIC_FLASHES}];
 uniform vec4 uFlashCol[${MAX_VOLUMETRIC_FLASHES}];
@@ -69,6 +70,7 @@ void main() {
   }
   float near = d / 0.011;
   light += vec3(1.0, 0.045, 0.025) * uBeacon * 1.7 / (1.0 + near * near);
+  light += vec3(0.05, 0.42, 0.19) * uCabin / (1.0 + near * near * 0.55);
   if (uLamp.w > 0.0) {
     vec3 n = p / max(length(p), 1e-6);
     float c = dot(n, uLamp.xyz);
@@ -132,6 +134,7 @@ export class MistPass {
     /** 0..1: how thick the ice or rain is. */
     density: number;
     beacon: number;
+    cabin: number;
     lamp: { dir: Vec3; level: number };
     lightning: LightningSystem;
   }): void {
@@ -157,6 +160,7 @@ export class MistPass {
     gl.uniform1f(this.u.loc('uPixel'), p.pixel);
     gl.uniform3f(this.u.loc('uAmbient'), 0.030, 0.038, 0.052);
     gl.uniform1f(this.u.loc('uBeacon'), p.beacon);
+    gl.uniform1f(this.u.loc('uCabin'), p.cabin);
     gl.uniform4f(this.u.loc('uLamp'), p.lamp.dir[0], p.lamp.dir[1], p.lamp.dir[2], p.lamp.level);
     gl.uniform4fv(this.u.loc('uFlashPos'), p.lightning.posRadiusData);
     gl.uniform4fv(this.u.loc('uFlashCol'), p.lightning.colorPowerData);

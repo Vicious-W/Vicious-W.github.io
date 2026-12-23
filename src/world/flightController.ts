@@ -291,6 +291,7 @@ export class FlightController {
     this.altKm = getSphericalAltKm(this.pos);
     this.routeIndex = this.findNextRouteIndex(this.pos);
     this.waypointHoldTimer = 0;
+    this.sinceRest = 0; // one drifts out, whatever the hand is doing
   }
 
   jumpToTime(tSeconds: number): void {
@@ -394,10 +395,11 @@ export class FlightController {
    * slower, and the drift across the way is shed. Flying on past it or away from it nothing holds one back.
    */
   private settleTowards(dt: number, pushing: boolean): void {
-    for (const [mark, before] of [[LANDMARKS.signal1Pos, 0.032], [LANDMARKS.emptyPodPos, 0.0064]] as [Vec3, number][]) {
+    // How far off it begins, and how far before it one stops; the source stops nobody.
+    for (const [mark, from, before] of [[LANDMARKS.signal1Pos, 14, 0.032], [LANDMARKS.emptyPodPos, 14, 0.0064], [LANDMARKS.abyssOriginPos, 24000, -1]] as [Vec3, number, number][]) {
       const to = sub3(chart.place(mark), this.pos);
       const d = len3(to);
-      if (d > 14 || !this.isSignal(mark)) continue;
+      if (d > from || !this.isSignal(mark)) continue;
       const way = scale3(to, 1 / Math.max(d, 1e-6));
       const speed = len3(this.vel);
       const along = dot3(this.vel, way);
@@ -407,10 +409,13 @@ export class FlightController {
       if (d < 2.5 && meant > 0.5) this.settling = true;
       if (d > 3 || nose < 0) this.settling = false;
       if (this.settling) meant = Math.max(meant, smoothstep(0, 0.35, nose));
+      // The source draws in whoever goes roughly its way.
+      const draws = before < 0;
+      if (draws) meant = smoothstep(0.30, 0.70, nose);
       if (meant <= 0) return;
-      const most = 0.85 * Math.max(d - before, 0);
+      const most = draws ? Infinity : 0.85 * Math.max(d - before, 0);
       const next = along > most ? lerp(along, most, meant * (1 - Math.exp(-9 * dt))) : along;
-      const shed = pushing || d < 1 ? Math.exp(-lerp(7, 1.8, smoothstep(0.05, 0.6, d)) * meant * dt) : 1;
+      const shed = pushing || d < 1 ? Math.exp(-(draws ? 6 : lerp(7, 1.8, smoothstep(0.05, 0.6, d))) * meant * dt) : 1;
       this.vel = add3(scale3(way, next), scale3(sub3(this.vel, scale3(way, along)), shed));
       return;
     }
@@ -978,7 +983,10 @@ export class FlightController {
       this.vel[2] *= dragMul;
     }
 
-    const maxManualSpd = Math.max(1.85, this.throttleToSpeed(1.0, this.altKm) * 1.85);
+    // In space and in the deep there is much to pass: not quite as fast there, or it would be over in no time.
+    const hurry = lerp(1.85, 1.25, Math.max(smoothstep(300, 4000, this.altKm), smoothstep(-200, -1500, this.altKm)));
+    this.sinceRest += dt;
+    const maxManualSpd = Math.min(Math.max(1.85, this.throttleToSpeed(1.0, this.altKm) * hurry), 2.2 * Math.exp(Math.max(0, this.sinceRest - 5) * 1.2));
     const spdAfter = len3(this.vel);
     if (spdAfter > maxManualSpd) {
       const clampMul = maxManualSpd / spdAfter;

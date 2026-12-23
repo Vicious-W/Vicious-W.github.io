@@ -1,5 +1,5 @@
 // How the glass breaks. Under too much pressure it cracks from the metal ring upwards, in sudden runs: each
-// crack goes nearly straight, forks where it is driven hard, and ends where it meets another. A crack is not
+// crack goes in a long easy curve, forks where it is driven hard, and ends where it meets another. A crack is not
 // a line but a surface through the thick glass, leaning one way or the other, and it is that surface one
 // sees, where it gives light back.
 //
@@ -10,11 +10,11 @@ import { Vec3, add3, clamp, cross3, dot3, normalize3, scale3 } from '../core/mat
 
 /** Per piece: outer and inner edge at its start, the same at its end, when, and how far along (4 x vec4). */
 export const CRACK_WORDS = 16;
-export const MAX_CRACK_PIECES = 5200;
+export const MAX_CRACK_PIECES = 8000;
 
 /** How thick the glass is, metres. */
 const THICK = 0.024;
-const STEP = 0.021; // radians
+export const STEP = 0.014; // radians
 const CELL = 0.030;
 
 export interface CrackEvent {
@@ -72,7 +72,7 @@ export class Cracks {
   /** "warning" 0..1: over its load; "damage" 0..1: giving way. */
   update(dt: number, warning: number, damage: number, imploded: boolean): void {
     const wanted = imploded ? 1.4 : Math.max(warning > 0.01 ? 0.02 + 0.20 * warning : 0, damage > 0 ? 0.2 + 0.85 * damage : 0);
-    if (wanted > this.level) this.level = Math.min(wanted, this.level + (imploded ? 6 : 0.9) * dt);
+    if (wanted > this.level) this.level = Math.min(wanted, this.level + (imploded ? 40 : 0.9) * dt);
     while (this.next < this.runs.length && this.runs[this.next].when <= this.level) {
       const r = this.runs[this.next++];
       if (this.events.length < 6) this.events.push({ dir: r.dir, size: r.size });
@@ -99,7 +99,8 @@ export class Cracks {
       let along = 0;
       let lean = this.gauss() * 0.5;
       let leanTo = lean;
-      let sway = 0;
+      let sway = this.gauss() * 0.02;
+      let bend = 0;
       let run = 0;
       let mid: Vec3 = s;
       let long = 0;
@@ -113,11 +114,12 @@ export class Cracks {
           run = 0.08 + 0.34 * this.rand() ** 2;
           long = run;
         }
-        sway = sway * 0.93 + this.gauss() * 0.010;
-        let turn = sway * 0.35 + this.gauss() * 0.022;
-        const kink = this.rand() < 0.055;
-        if (kink) turn += (this.rand() < 0.5 ? -1 : 1) * (0.12 + 0.26 * this.rand());
-        way = turned(way, s, turn);
+        // It curves this way and that, slowly; where it is turned aside it goes round in a hook, not a corner.
+        sway = sway * 0.965 + this.gauss() * 0.0085;
+        const kink = this.rand() < 0.030;
+        if (kink) bend += (this.rand() < 0.5 ? -1 : 1) * (0.16 + 0.30 * this.rand());
+        way = turned(way, s, sway * 0.62 + bend * 0.24 + this.gauss() * 0.007);
+        bend *= 0.76;
         const t = normalize3(add3(s, scale3(way, STEP)));
         way = normalize3(add3(way, scale3(t, -dot3(way, t))));
         const k = this.key(t);
@@ -137,10 +139,10 @@ export class Cracks {
         run -= STEP;
         if (who === undefined) this.taken.set(k, id);
         recent.push(k);
-        if (recent.length > 7) recent.shift();
+        if (recent.length > 14) recent.shift();
         if (meets) break;
         // Forks: mostly where it turned.
-        if (order < 3 && this.rand() < (kink ? 0.55 : 0.05 + 0.02 * order) && along > 0.1) {
+        if (order < 3 && this.rand() < (kink ? 0.5 : 0.033 + 0.013 * order) && along > 0.1) {
           const side = this.rand() < 0.5 ? -1 : 1;
           forks.push({ at: s, way: turned(way, s, side * (0.42 + 0.55 * this.rand())), when: when + 0.05 + 0.24 * this.rand() * (1 + order * 0.6), reach: reach * (0.22 + 0.5 * this.rand()), order: order + 1, own: id });
         }

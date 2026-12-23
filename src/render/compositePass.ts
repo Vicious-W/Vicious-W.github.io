@@ -116,6 +116,50 @@ uniform sampler2D uBlueNoiseTex;
 uniform int uFrame;
 uniform float uNearFlash;
 uniform float uExposure;
+uniform float uBroken;          // seconds since the glass gave way; below zero: whole
+
+vec4 dice(uint n) {
+  uvec3 v = uvec3(n, n ^ 0x9e3779b9u, n * 7u + 13u) * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return vec4(vec3(v >> 8u) / 16777215.0, float((v.x ^ v.z) & 65535u) / 65535.0);
+}
+// The glass comes in, in pieces, each showing what lay behind it from another side; between them, and then
+// everywhere, the light of what was outside. It is over in a third of a second.
+vec3 breaking(vec3 whole, float aspect) {
+  vec2 p = (vUv * 2.0 - 1.0) * vec2(aspect, 1.0);
+  // Broken as glass breaks: cut in two, and each part again, and again, straight across.
+  uint id = 1u;
+  vec2 c = vec2(0.0);
+  float s = 1.25, edge = 9.0, glint = 0.0;
+  for (int i = 0; i < 8; i++) {
+    vec4 h = dice(id * 2654435761u + 5u);
+    float a = h.x * 3.14159265 + float(i) * 0.9;
+    vec2 n = vec2(cos(a), sin(a));
+    float d = dot(p - c, n) - (h.y - 0.5) * 0.7 * s;
+    if (abs(d) < edge) { edge = abs(d); glint = h.z; }
+    float side = d < 0.0 ? -1.0 : 1.0;
+    id = id * 2u + (d < 0.0 ? 0u : 1u);
+    c += n * (side * 0.36 * s);
+    s *= 0.76;
+  }
+  vec4 h = dice(id);
+  // Every piece has its own moment and its own way in.
+  float k = smoothstep(0.015 + 0.05 * h.w, 0.34, uBroken);
+  float a = (h.x - 0.5) * 3.0 * k, near = 1.0 / (1.0 + k * (0.3 + 2.6 * h.y));
+  vec2 q = p - c;
+  q = vec2(cos(a) * q.x - sin(a) * q.y, sin(a) * q.x + cos(a) * q.y) * near + c + (h.zw - 0.5) * (0.035 * smoothstep(0.0, 0.03, uBroken) + 1.1 * k);
+  vec3 seen = texture(uHdrTex, clamp(q / vec2(aspect, 1.0) * 0.5 + 0.5, 0.002, 0.998)).rgb;
+  vec3 light = vec3(1.0, 0.88, 1.18);
+  // What stands between two pieces; a hair at first, and only some of them shine.
+  float gap = smoothstep(0.0025 + 0.22 * k * (0.3 + h.y), 0.0, edge);
+  float flood = pow(smoothstep(0.05, 0.34, uBroken), 3.0);
+  vec3 col = mix(whole, seen * (0.7 + 0.6 * h.z), smoothstep(0.0, 0.03, uBroken));
+  col = mix(col, light * (0.10 + 14.0 * k + 0.9 * glint * glint), gap * (0.25 + 0.75 * max(glint, k)));
+  col += light * (0.012 * k + 16.0 * flood);
+  return col * smoothstep(0.37, 0.31, uBroken);
+}
 
 // Narkowicz ACES Filmic curve (clean highlight rolloff for intense electric lightning flashes)
 vec3 acesFilm(vec3 x) {
@@ -133,6 +177,10 @@ void main() {
 
   // Optical camera flare bloom strictly around electric lightning cores & bright backlit rims
   vec3 col = hdr + bloom * 0.28;
+  if (uBroken >= 0.0) {
+    vec2 size = vec2(textureSize(uHdrTex, 0));
+    col = breaking(col, size.x / size.y);
+  }
 
   // Exposure tuned for deep dark obsidian night with crisp electric highlights
   col *= uExposure;
@@ -226,6 +274,8 @@ export class CompositePass {
     nearFlash: number;
     /** How wide the eye is open. */
     exposure: number;
+    /** Seconds since the glass gave way, or below zero. */
+    broken: number;
     renderHdrOverlay?: () => void;
   }): void {
     if (!this.hdrRT || !this.bloomDown[0] || !this.bloomDown[1] || !this.bloomDown[2] || !this.bloomUp[0] || !this.bloomUp[1]) {
@@ -322,6 +372,7 @@ export class CompositePass {
     gl.uniform1i(this.uFinal.loc('uFrame'), params.frame);
     gl.uniform1f(this.uFinal.loc('uNearFlash'), params.nearFlash);
     gl.uniform1f(this.uFinal.loc('uExposure'), params.exposure);
+    gl.uniform1f(this.uFinal.loc('uBroken'), params.broken);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 

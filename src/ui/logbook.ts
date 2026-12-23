@@ -898,7 +898,6 @@ const LOGBOOK_CSS = `
   display: none;
   align-items: center;
   justify-content: center;
-  background: #000000;
   z-index: 60;
   pointer-events: none;
   opacity: 0;
@@ -908,21 +907,6 @@ const LOGBOOK_CSS = `
   display: flex;
   pointer-events: auto;
   opacity: 1;
-}
-.nf-imp-flash {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(circle at 50% 50%, rgba(235, 242, 255, 0.92), rgba(160, 195, 235, 0.52) 48%, rgba(18, 24, 34, 0.96) 100%);
-  opacity: 0;
-  pointer-events: none;
-}
-.nf-imp-cracks {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  pointer-events: none;
 }
 .nf-imp-content {
   position: relative;
@@ -941,26 +925,13 @@ const LOGBOOK_CSS = `
   transform: translateY(0);
   pointer-events: auto;
 }
-.nf-imp-glyph {
-  width: 44px;
-  height: 44px;
-  margin-bottom: 22px;
-  opacity: 0.72;
-}
 .nf-imp-heading {
   font-size: 14px;
   font-weight: 400;
   letter-spacing: 0.34em;
   color: rgba(214, 206, 194, 0.84);
-  margin-bottom: 9px;
+  margin-bottom: 36px;
   padding-left: 0.34em;
-}
-.nf-imp-sub {
-  font-size: 11.5px;
-  letter-spacing: 0.16em;
-  color: rgba(164, 152, 138, 0.52);
-  margin-bottom: 34px;
-  padding-left: 0.16em;
 }
 .nf-imp-actions {
   display: flex;
@@ -1108,8 +1079,6 @@ export class PersonalLogbook {
 
   // Implosion recovery overlay elements
   private impOverlayEl: HTMLElement;
-  private impFlashEl: HTMLElement;
-  private impCracksEl: SVGSVGElement;
   private impContentEl: HTMLElement;
   private impSafeBtn: HTMLButtonElement;
   private impOrbitBtn: HTMLButtonElement;
@@ -1225,26 +1194,8 @@ export class PersonalLogbook {
     this.impOverlayEl.className = 'nf-imp-overlay';
     this.impOverlayEl.setAttribute('aria-hidden', 'true');
     this.impOverlayEl.innerHTML = `
-      <div class="nf-imp-flash" data-imp-flash></div>
-      <svg class="nf-imp-cracks" data-imp-cracks viewBox="0 0 1000 625" preserveAspectRatio="none" fill="none" aria-hidden="true">
-        <path d="M500 312 L342 194 L198 118 L40 24" stroke="rgba(225,240,255,0.85)" stroke-width="1.3"/>
-        <path d="M500 312 L684 182 L848 92 L982 18" stroke="rgba(225,240,255,0.82)" stroke-width="1.2"/>
-        <path d="M500 312 L646 438 L818 540 L970 612" stroke="rgba(225,240,255,0.78)" stroke-width="1.2"/>
-        <path d="M500 312 L322 448 L156 544 L18 615" stroke="rgba(225,240,255,0.8)" stroke-width="1.3"/>
-        <path d="M500 312 L486 142 L512 10" stroke="rgba(205,225,250,0.65)" stroke-width="0.9"/>
-        <path d="M500 312 L520 492 L494 622" stroke="rgba(205,225,250,0.65)" stroke-width="0.9"/>
-        <path d="M342 194 L276 266 L112 288" stroke="rgba(205,225,250,0.58)" stroke-width="0.8"/>
-        <path d="M684 182 L746 278 L930 304" stroke="rgba(205,225,250,0.58)" stroke-width="0.8"/>
-        <circle cx="500" cy="312" r="96" stroke="rgba(220,235,255,0.45)" stroke-width="0.9" stroke-dasharray="16 9 6 12"/>
-      </svg>
       <div class="nf-imp-content" data-imp-content>
-        <svg class="nf-imp-glyph" viewBox="0 0 48 48" fill="none" aria-hidden="true">
-          <circle cx="24" cy="24" r="17" stroke="#4fa876" stroke-opacity="0.46" stroke-width="1.2" stroke-dasharray="9 5 3 6"/>
-          <path d="M12 24 H18 L21 17 L25 31 L28 24 H36" stroke="#b84038" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-          <line x1="9" y1="39" x2="39" y2="9" stroke="#c8b698" stroke-opacity="0.28" stroke-width="1"/>
-        </svg>
         <div class="nf-imp-heading">遥测信号中断</div>
-        <div class="nf-imp-sub">引力场护壳超过临界承压 · 球舱失联</div>
         <div class="nf-imp-actions">
           <button type="button" class="nf-imp-btn" data-imp-safe>返回安全深层</button>
           <button type="button" class="nf-imp-btn is-secondary" data-imp-orbit>返回外层星夜</button>
@@ -1252,8 +1203,6 @@ export class PersonalLogbook {
       </div>
     `;
 
-    this.impFlashEl = this.impOverlayEl.querySelector('[data-imp-flash]') as HTMLElement;
-    this.impCracksEl = this.impOverlayEl.querySelector('[data-imp-cracks]') as SVGSVGElement;
     this.impContentEl = this.impOverlayEl.querySelector('[data-imp-content]') as HTMLElement;
     this.impSafeBtn = this.impOverlayEl.querySelector('[data-imp-safe]') as HTMLButtonElement;
     this.impOrbitBtn = this.impOverlayEl.querySelector('[data-imp-orbit]') as HTMLButtonElement;
@@ -1376,18 +1325,9 @@ export class PersonalLogbook {
         this.impContentEl.classList.remove('is-revealed');
       }
 
+      // The breaking itself is drawn with everything else (render/compositePass.ts); then nothing for a while.
       const t = p.implosionTimer;
-      if (t < 0.28) {
-        const flashAmt = Math.pow(clamp(1.0 - t / 0.25, 0.0, 1.0), 1.65);
-        const crackAmt = clamp(1.0 - t / 0.27, 0.0, 1.0);
-        this.impFlashEl.style.opacity = flashAmt.toFixed(3);
-        this.impCracksEl.style.opacity = crackAmt.toFixed(3);
-      } else if (this.impFlashEl.style.opacity !== '0') {
-        this.impFlashEl.style.opacity = '0';
-        this.impCracksEl.style.opacity = '0';
-      }
-
-      if (t >= 1.45 && !this.implosionRevealed) {
+      if (t >= 2.6 && !this.implosionRevealed) {
         this.implosionRevealed = true;
         this.impContentEl.classList.add('is-revealed');
       }
@@ -1401,8 +1341,6 @@ export class PersonalLogbook {
       this.impOverlayEl.classList.remove('is-active');
       this.impOverlayEl.setAttribute('aria-hidden', 'true');
       this.impContentEl.classList.remove('is-revealed');
-      this.impFlashEl.style.opacity = '0';
-      this.impCracksEl.style.opacity = '0';
     }
 
     // 2. Zero per-frame DOM work while closed or outside Spread 3 (Jovian Notes)

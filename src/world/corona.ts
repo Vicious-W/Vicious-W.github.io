@@ -7,7 +7,7 @@
 
 import { Vec3, add3, clamp, cross3, dot3, normalize3, scale3 } from '../core/math';
 
-export const MAX_CORONA_SEGMENTS = 6000;
+export const MAX_CORONA_SEGMENTS = 12000;
 /** Per segment: from (3), to (3), light, how far from the trunk it has forked. */
 const WORDS = 8;
 
@@ -40,7 +40,7 @@ export class Corona {
   /** Its light in the cabin: where from (craft's frame), how strong. */
   light: { dir: Vec3; strength: number } = { dir: [0, -1, 0], strength: 0 };
   private streamers: Streamer[] = [];
-  private due: { at: number; phi: number; top: boolean; reach: number }[] = [];
+  private due: { at: number; phi: number; top: boolean; reach: number; light?: number }[] = [];
   private clock = 0;
   private wait = 0.4;
   private lastFlash = 0;
@@ -80,7 +80,7 @@ export class Corona {
     for (let i = this.due.length - 1; i >= 0; i--) {
       if (this.due[i].at > this.clock) continue;
       const d = this.due.splice(i, 1)[0];
-      this.strike(d.phi, d.top, d.reach);
+      this.strike(d.phi, d.top, d.reach, d.light);
     }
 
     let n = 0;
@@ -121,6 +121,16 @@ export class Corona {
     this.light = { dir: sum > 0 ? normalize3(from) : this.light.dir, strength: Math.min(1, sum / 130) };
   }
 
+  /** Lightning has struck the craft itself: it runs over all of the glass at once, and comes back twice or so. */
+  struck(): void {
+    for (const [start, many, light] of [[0, 15, 3.4], [0.11, 7, 2.2], [0.27, 5, 1.5]]) {
+      const turn = this.rand() * 6.2831853;
+      for (let i = 0; i < many; i++) {
+        this.due.push({ at: this.clock + start + 0.035 * this.rand(), phi: turn + ((i + 0.7 * this.rand()) / many) * 6.2831853, top: i % 4 === 3, reach: 1.0 + 1.25 * this.rand(), light });
+      }
+    }
+  }
+
   /** Several at once, close together: the charge goes where it is already going. */
   private burst(charge: number, ahead: Vec3): void {
     const facing = Math.atan2(ahead[0], -ahead[2]);
@@ -135,8 +145,8 @@ export class Corona {
     }
   }
 
-  private strike(phi: number, top: boolean, reach: number): void {
-    if (this.streamers.length > 14) return;
+  private strike(phi: number, top: boolean, reach: number, brighter = 1): void {
+    if (this.streamers.length > (brighter > 1 ? 30 : 14)) return;
     // From the ring below, up; or from the beacon on top, down and outwards.
     const y = top ? 0.988 : -0.62 + 0.02 * this.rand();
     const r = Math.sqrt(1 - y * y);
@@ -149,7 +159,7 @@ export class Corona {
       age: 0, grown: 0, again: [], heard: 0, dir: [...root], power: clamp(reach / 1.1, 0.12, 1),
     };
     const speed = 13 + 9 * this.rand();
-    this.grow(s, root, way, reach, 0, 0, speed, 0.55 + 0.45 * clamp(reach, 0, 1), max);
+    this.grow(s, root, way, reach, 0, 0, speed * (brighter > 1 ? 3 : 1), (0.55 + 0.45 * clamp(reach, 0, 1)) * brighter, max);
     let at = s.grown + 0.03;
     while (this.rand() < 0.62 && s.again.length < 5) {
       at += 0.035 + 0.13 * this.rand();

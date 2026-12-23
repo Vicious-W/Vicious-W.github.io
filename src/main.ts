@@ -19,7 +19,7 @@ import { Corona } from './world/corona';
 import { Cracks } from './world/cracks';
 import { ExplorationDirector } from './world/explorationDirector';
 import { FlightController } from './world/flightController';
-import { passage } from './world/gate';
+import { facing, passage } from './world/gate';
 import { LightningSystem } from './world/lightningSystem';
 import { PressureSystem } from './world/pressureSystem';
 import { ExplorationEventId, ShipTelemetry } from './world/shipState';
@@ -546,6 +546,7 @@ function bootstrap(): void {
   let fpsAccum = 0;
   let smoothedMs = 16.6;
   let prevCorePower = 1.0;
+  let struck = false;
   let lastAsked = -1;
   let held = params.get('hold') === '1';
 
@@ -587,6 +588,7 @@ function bootstrap(): void {
 
     if (!hullImploded) {
       flight.update(dt, lightning.nearFlashStrength, prevCorePower);
+      facing(flight.pos);
       const way = passage(flight.pos);
       if (way) {
         chart.reset();
@@ -667,6 +669,8 @@ function bootstrap(): void {
     );
 
     const charge = forceStElmo ? 0.92 : rawStElmo;
+    if (exp.blackoutFlash > 0 && !struck) corona.struck();
+    struck = exp.blackoutFlash > 0;
     corona.update(dt, hullImploded ? 0 : charge, lightning.nearFlashStrength, flight.getLocalHeadBasis().forward);
 
     const signalTargetPos = exp.signalTargetPos;
