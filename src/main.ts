@@ -51,6 +51,7 @@ declare global {
       mapZoomed: boolean;
       mapZoomScale: number;
       stage: number;
+      signalKm: number;
       distortion: number;
       blackout: number;
       gravityCorePower: number;
@@ -445,6 +446,7 @@ function bootstrap(): void {
     mapZoomed,
     mapZoomScale,
     stage: 0,
+    signalKm: 0,
     distortion: 0,
     blackout: 0,
     gravityCorePower: 1,
@@ -755,6 +757,7 @@ function bootstrap(): void {
     state.mapZoomed = mapZoomed;
     state.mapZoomScale = Number(mapZoomScale.toFixed(1));
     state.stage = telemetry.explorationStage;
+    state.signalKm = Number(telemetry.signalDistanceKm.toFixed(2));
     state.distortion = Number(telemetry.instrumentDistortion.toFixed(2));
     state.blackout = Number(telemetry.blackoutIntensity.toFixed(2));
     state.gravityCorePower = Number(telemetry.gravityCorePower.toFixed(2));

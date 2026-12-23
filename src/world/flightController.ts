@@ -703,7 +703,9 @@ export class FlightController {
       arriveScale = clamp((0.62 * d + 0.0006) / Math.max(spd, 1e-6), 0, 1);
     }
     this.sinceRest += dt;
-    const effSpd = Math.min(spd * arriveScale, 0.3 * Math.exp(Math.max(0, this.sinceRest - 3.5) * 1.35));
+    // Half round the planet in a few minutes, once it is out of the clouds.
+    const cruise = this.altKm > 8000 ? 0 : clamp((this.arcTo(target) - 250) * 0.048, 0, 2700) * clamp(this.throttle, 0, 1) * smoothstep(110, 520, this.altKm);
+    const effSpd = Math.min(Math.max(spd * arriveScale, cruise), 0.3 * Math.exp(Math.max(0, this.sinceRest - 3.5) * 1.35));
     const desiredVel: Vec3 = [dir[0] * effSpd, dir[1] * effSpd, dir[2] * effSpd];
 
     const velDamp = holdingObservation ? 4.2 : 2.2;
@@ -718,15 +720,20 @@ export class FlightController {
     this.altKm = getSphericalAltKm(this.pos);
   }
 
+  /** How far it is along the ground, km. */
+  private arcTo(target: Vec3): number {
+    return Math.acos(clamp(dot3(normalize3(sub3(this.pos, PLANET_CENTER)), normalize3(sub3(target, PLANET_CENTER))), -1, 1)) * PLANET_RADIUS_KM;
+  }
+
   /** The way to a place on the other side of the planet leads around it, not through it. */
   private around(target: Vec3): Vec3 {
     if (this.altKm > 8000 || this.altKm < -200) return target;
+    const angle = this.arcTo(target) / PLANET_RADIUS_KM;
+    if (angle * PLANET_RADIUS_KM < 2600) return target;
     const u = normalize3(sub3(this.pos, PLANET_CENTER));
     const v = normalize3(sub3(target, PLANET_CENTER));
-    const angle = Math.acos(clamp(dot3(u, v), -1, 1));
-    if (angle * PLANET_RADIUS_KM < 9000) return target;
     const ahead = normalize3(sub3(v, scale3(u, dot3(u, v))));
-    const height = clamp(angle * PLANET_RADIUS_KM * 0.16, 900, 6500);
+    const height = clamp(angle * PLANET_RADIUS_KM * 0.16, 520, 6500);
     const step = Math.min(angle, 0.06 + this.altKm / 60000);
     return add3(PLANET_CENTER, scale3(add3(scale3(u, Math.cos(step)), scale3(ahead, Math.sin(step))), PLANET_RADIUS_KM + height));
   }
