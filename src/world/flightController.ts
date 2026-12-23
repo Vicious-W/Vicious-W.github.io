@@ -403,7 +403,11 @@ export class FlightController {
     return this.isSignal(LANDMARKS.signal1Pos) ? RELAY_STOP : this.isSignal(LANDMARKS.emptyPodPos) ? POD_STOP : AUTO_WAYPOINTS.length - 1;
   }
 
-  /** Where the route is taken up from here: never back to what has been passed or looked at already. */
+  /**
+   * Where the route is taken up from here: never back to what has been passed or looked at already, and from over
+   * the clouds never up again. (It once went for a place it was "nearer to the goal" by: from the rings that led
+   * eighty seconds out into empty space.)
+   */
   private findNextRouteIndex(p: Vec3): number {
     const goal = this.goal();
     const alt = getSphericalAltKm(p);
@@ -417,7 +421,7 @@ export class FlightController {
       if (i === HULL_STOP) {
         // The great hull is worth a detour, but not for one who is nearly at the pod, or below it already.
         if (left > 40 && alt > getSphericalAltKm(AUTO_WAYPOINTS[POD_STOP].pos)) return i;
-      } else if (goal === AUTO_WAYPOINTS.length - 1 ? lower : lower && alt > 95 || toGoal(chart.place(wp.pos)) < left - 3) return i;
+      } else if (goal === AUTO_WAYPOINTS.length - 1 || alt > 95 ? lower : toGoal(chart.place(wp.pos)) < left - 3) return i;
     }
     return goal;
   }
@@ -429,7 +433,12 @@ export class FlightController {
     if (this.altKm < 15000 || this.altKm > 95000) return;
     const at = inRings(this.pos);
     if (at.density > 0.05 && Math.abs(at.h) < 24000) this.ring = at;
+    // Come down among the blocks one is to arrive there, even with the key still held.
+    const h = this.ring ? Math.abs(at.h) : 1e9;
+    if (h < 0.05 && !this.amongIce) this.pushing = -2.5;
+    this.amongIce = h < (this.amongIce ? 0.14 : 0.05);
   }
+  private amongIce = false;
 
   /** Nobody tears through the ice: coming down on it the craft slows, so that one arrives among the blocks. */
   private easeIntoRings(): void {
@@ -449,6 +458,13 @@ export class FlightController {
     return len3(sub3(chart.place(mark), this.getSignalTarget())) < 0.05;
   }
 
+  /** 0..1: whether one pushes away from a thing. Straight on past it counts as well, sideways round it does not. */
+  private leaving(near: Thing): number {
+    const away = dot3(this.pushWay, near.out);
+    return this.onward ? smoothstep(-0.45, -0.05, away) : smoothstep(0.1, 0.5, away);
+  }
+  private onward = false;
+
   /** The most the drive gives here because of what is near, km/s. */
   private paceHere(auto: boolean): number {
     const dOrigin = len3(sub3(chart.place(LANDMARKS.abyssOriginPos), this.pos));
@@ -464,8 +480,12 @@ export class FlightController {
     if (near) {
       const gap = Math.max(near.gap, 0);
       const pace = near.kind === 'hull' ? 0.09 + 0.34 * gap + 0.05 * gap * gap : 0.0032 + 0.34 * gap + 2.2 * gap * gap;
-      const leaving = smoothstep(0.1, 0.5, dot3(this.pushWay, near.out));
-      cap = Math.min(cap, pace * Math.exp(1.2 * leaving * Math.max(0, this.pushing - 1.2)));
+      cap = Math.min(cap, pace * Math.exp(1.2 * this.leaving(near) * Math.max(0, this.pushing - 1.2)));
+    }
+    // Among the ice of the rings the same: a touch, and one drifts from block to block; whoever keeps pushing gets out.
+    if (this.ring && Math.abs(this.ring.h) < 0.6) {
+      const pace = 0.006 + 0.9 * Math.max(0, Math.abs(this.ring.h) - 0.03);
+      cap = Math.min(cap, pace * Math.exp(1.3 * Math.max(0, this.pushing - 1.4)));
     }
     return cap;
   }
@@ -655,10 +675,13 @@ export class FlightController {
         this.throttle = clamp(this.throttle + step * 0.06, -0.25, 1.0);
       } else {
         this.brakeLatched = false;
-        const dv = this.getThrustAccelKmS2(this.altKm) * 0.16 * step;
-        this.vel[0] += this.craftForward[0] * dv;
-        this.vel[1] += this.craftForward[1] * dv;
-        this.vel[2] += this.craftForward[2] * dv;
+        const notch = Math.min(this.getThrustAccelKmS2(this.altKm) * 0.16, 0.4 * this.paceHere(false));
+        if (step > 0) this.vel = add3(this.vel, scale3(this.craftForward, notch));
+        else {
+          // Slower, down to a stop, and no further: backwards one goes with S.
+          const speed = len3(this.vel);
+          this.vel = scale3(this.vel, speed > notch * 1.5 ? Math.min(0.72, 1 - notch / speed) : 0);
+        }
       }
     };
 
@@ -765,6 +788,10 @@ export class FlightController {
     while (this.seen.has(this.routeIndex) && this.routeIndex < AUTO_WAYPOINTS.length - 1);
   }
 
+  /** The autopilot has come to rest somewhere, or nearly; how long someone has been pushing against that, s. */
+  private resting = false;
+  private urge = 0;
+
   private stepAutoNav(dt: number): void {
     this.altKm = getSphericalAltKm(this.pos);
     this.ring = null;
@@ -808,8 +835,10 @@ export class FlightController {
       }
     }
     const isFinalOriginWp = this.routeIndex >= last;
+    this.resting = holdingObservation || d < (isFinalOriginWp ? 14 : wp.holdSeconds ? 2.5 : 0);
 
-    const toTarget = sub3(this.around(target), this.pos);
+    const to = this.around(target), roundabout = to !== target;
+    const toTarget = sub3(to, this.pos);
     const far = len3(toTarget);
     const dir = far > 1e-5 ? scale3(toTarget, 1.0 / far) : [...this.craftForward];
     // With the notebook open it hangs where it is, except far out, where there is nothing to miss.
@@ -838,7 +867,7 @@ export class FlightController {
     const targetQuat = quatLookAt(aimDir, normalize3(add3(scale3([0, 1, 0], 1 - steep), scale3(this.craftUp, steep))));
     const q = this.craftQuat;
     const off = 2 * Math.acos(Math.min(1, Math.abs(q[0] * targetQuat[0] + q[1] * targetQuat[1] + q[2] * targetQuat[2] + q[3] * targetQuat[3])));
-    this.turning = Math.min(waits ? 0 : Math.min(off * 1.6, 0.60), this.turning + 0.42 * dt);
+    this.turning = Math.min(waits ? 0 : Math.min(off * 0.9, 0.42), this.turning + 0.30 * dt);
     if (off > 1e-5) this.craftQuat = quatSlerp(q, targetQuat, Math.min(1, (this.turning * dt) / off));
     this.syncBasisFromQuat();
 
@@ -854,8 +883,8 @@ export class FlightController {
       arriveScale = clamp((lerp(0.23, 0.62, smoothstep(0.5, 4.0, d)) * d + 0.0006) / Math.max(spd, 1e-6), 0, 1);
     }
     this.sinceRest += dt;
-    // Half round the planet in a few minutes, once it is out of the clouds.
-    const cruise = this.altKm > 8000 || waits ? 0 : clamp((this.arcTo(target) - 250) * 0.11, 0, 3600) * clamp(this.throttle, 0, 1) * smoothstep(92, 320, this.altKm);
+    // Half round the planet in a minute or two, once it is out of the clouds.
+    const cruise = waits || !roundabout && this.altKm > 8000 ? 0 : clamp((this.arcTo(target) - 60) * 0.18, 0, 3600) * clamp(this.throttle, 0, 1) * smoothstep(92, 260, this.altKm);
     // However far the way, speed builds up over some seconds.
     const effSpd = Math.min(Math.max(spd * arriveScale, cruise), 0.3 * Math.exp(Math.max(0, this.sinceRest - 3.5) * 1.35), 0.6 + 1.45 * this.speedKmS);
     const desiredVel: Vec3 = [dir[0] * effSpd, dir[1] * effSpd, dir[2] * effSpd];
@@ -908,17 +937,22 @@ export class FlightController {
     return Math.acos(clamp(dot3(normalize3(sub3(this.pos, PLANET_CENTER)), normalize3(sub3(target, PLANET_CENTER))), -1, 1)) * PLANET_RADIUS_KM;
   }
 
-  /** The way to a place on the other side of the planet leads around it, not through it. */
+  /**
+   * Straight to a place that is in sight from here. To one beyond the horizon the way leads around the planet,
+   * at a height that falls with what is left of it: from far out along the line that just clears the clouds.
+   */
   private around(target: Vec3): Vec3 {
-    if (this.altKm > 8000 || this.altKm < -200) return target;
-    const angle = this.arcTo(target) / PLANET_RADIUS_KM;
-    if (angle * PLANET_RADIUS_KM < 760) return target;
-    const u = normalize3(sub3(this.pos, PLANET_CENTER));
+    if (this.altKm < -200) return target;
+    const angle = this.arcTo(target) / PLANET_RADIUS_KM, along = angle * PLANET_RADIUS_KM;
+    if (along < 420 || this.altKm < 90 && along < 760) return target;
     const v = normalize3(sub3(target, PLANET_CENTER));
+    // How high it would see the craft over its own horizon.
+    if (dot3(normalize3(sub3(this.pos, target)), v) > 0.10) return target;
+    const rel = sub3(this.pos, PLANET_CENTER), r = len3(rel), u = scale3(rel, 1 / r);
     const ahead = normalize3(sub3(v, scale3(u, dot3(u, v))));
-    const height = clamp(angle * PLANET_RADIUS_KM * 0.16, 330, 6500);
-    const step = Math.min(angle, 0.008 + this.altKm / 26000);
-    return add3(PLANET_CENTER, scale3(add3(scale3(u, Math.cos(step)), scale3(ahead, Math.sin(step))), PLANET_RADIUS_KM + height));
+    const height = clamp(along * 0.16, 330, 9000), over = PLANET_RADIUS_KM + height;
+    const step = Math.min(angle, r > over ? Math.max(Math.acos(over / r), 0.02) : 0.008 + this.altKm / 26000);
+    return add3(PLANET_CENTER, scale3(add3(scale3(u, Math.cos(step)), scale3(ahead, Math.sin(step))), over));
   }
 
   /** Upright where it is, looking a way (0: towards -Z) and up or down from the horizon there, radians. */
@@ -1047,8 +1081,9 @@ export class FlightController {
     if (anyThrust) {
       this.brakeLatched = false;
       this.pushWay = normalize3(add3(add3(scale3(this.craftForward, thrFwd), scale3(this.craftRight, thrRight)), scale3(this.craftUp, thrUp)));
-      const near = this.beside[0];
-      this.pushing = near && dot3(this.pushWay, near.out) > 0.1 ? this.pushing + dt : 0;
+      this.onward = Math.abs(thrFwd) > 0.1 && thrRight === 0 && thrUp === 0;
+      const near = this.beside[0], icy = !!this.ring && Math.abs(this.ring.h) < 0.6;
+      this.pushing = icy || near && this.leaving(near) > 0.02 ? this.pushing + dt : 0;
     } else this.pushing = Math.max(0, this.pushing - 6 * dt);
 
     this.thrustInput = corePwr > 0.1 ? [thrRight, thrUp, thrFwd] : [0, 0, 0];
@@ -1140,7 +1175,8 @@ export class FlightController {
     this.settleTowards(dt, thrFwd > 0.1);
     // Beside something it does not drift off when the hand lets go.
     const near = this.beside[0];
-    if (!anyThrust && near && near.gap < (near.kind === 'hull' ? 0.8 : 0.4)) this.vel = scale3(this.vel, Math.exp(-1.7 * dt));
+    const icy = !!this.ring && Math.abs(this.ring.h) < 0.12;
+    if (!anyThrust && (icy || near && near.gap < (near.kind === 'hull' ? 0.8 : 0.4))) this.vel = scale3(this.vel, Math.exp(-(icy ? 0.9 : 1.7) * dt));
     this.easeIntoRings();
 
     // 6. Integrate inertial position relative to Jupiter + gentle landmark repulsion buffer
@@ -1201,7 +1237,14 @@ export class FlightController {
       this.stepBlackoutFreeFall(safeDt, gravityCorePower);
     } else if (this.autoNav) {
       if (this.draggedThrottleTarget === null) {
-        if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) {
+        const on = this.keys.has('KeyW') || this.keys.has('ArrowUp');
+        // On the way it makes the autopilot go faster. Where that has come to rest, or creeps up to something,
+        // there is nothing to be made faster: whoever pushes there wants to go on themselves.
+        this.urge = on && this.resting ? this.urge + safeDt : 0;
+        if (this.urge > 0.3) {
+          this.autoNav = false;
+          this.urge = 0;
+        } else if (on) {
           this.throttle = clamp(this.throttle + safeDt * 0.52, -0.25, 1.0);
         }
         if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) {
