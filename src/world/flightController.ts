@@ -394,9 +394,12 @@ export class FlightController {
     return Math.atan2(dot3(desiredUp, this.craftRight), dot3(desiredUp, this.craftUp));
   }
 
-  /** Which of the three things the signal leads to is calling: the place on the route beside it. */
+  /**
+   * Which of the three things the signal leads to is calling: the place on the route beside it. Before one has
+   * been heard, the one that will be (ExplorationDirector.syncStageToAltitude).
+   */
   private goal(): number {
-    if (!this.activeSignalTarget) return this.altKm > 30 ? RELAY_STOP : this.altKm > -85 ? POD_STOP : AUTO_WAYPOINTS.length - 1;
+    if (!this.activeSignalTarget) return this.altKm >= 26 ? RELAY_STOP : this.altKm >= -35 ? POD_STOP : AUTO_WAYPOINTS.length - 1;
     return this.isSignal(LANDMARKS.signal1Pos) ? RELAY_STOP : this.isSignal(LANDMARKS.emptyPodPos) ? POD_STOP : AUTO_WAYPOINTS.length - 1;
   }
 
@@ -412,8 +415,8 @@ export class FlightController {
       if (this.seen.has(i)) continue;
       const lower = getSphericalAltKm(wp.pos) < alt - 1.5;
       if (i === HULL_STOP) {
-        // The great hull is worth a detour, but not for one who is nearly at the pod.
-        if (left > 40) return i;
+        // The great hull is worth a detour, but not for one who is nearly at the pod, or below it already.
+        if (left > 40 && alt > getSphericalAltKm(AUTO_WAYPOINTS[POD_STOP].pos)) return i;
       } else if (goal === AUTO_WAYPOINTS.length - 1 ? lower : lower && alt > 95 || toGoal(chart.place(wp.pos)) < left - 3) return i;
     }
     return goal;

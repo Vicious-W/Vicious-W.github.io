@@ -654,7 +654,8 @@ function bootstrap(): void {
       flight.localCloudDensity,
       lightning.nearFlashStrength,
       lightning.totalEnergy,
-      flight.reading
+      flight.reading,
+      hullImploded
     );
     memory?.keep({ written: logbook.written, read: !logbook.hasNews(), ...director.known });
     flight.pods = exp.worldEntities.filter((e) => e.kind === 'empty_pod').map((e) => e.pos);

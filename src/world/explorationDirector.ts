@@ -501,10 +501,11 @@ export class ExplorationDirector {
     cloudHere: number,
     nearFlash: number,
     flashEnergy: number,
-    reading = false
+    reading = false,
+    broken = false
   ): ExplorationUpdateResult {
     const dt = clamp(dtRaw, 0, 0.1);
-    this.waiting = reading;
+    this.waiting = reading || broken;
     this.clock += dt;
     const time = this.clock;
     let flashAt: Vec3 | null = null;
@@ -654,7 +655,7 @@ export class ExplorationDirector {
     // 4. The source, and the calm around it.
     const dOrigin = len3(sub3(camPos, SOURCE));
     const calm = dOrigin < 750;
-    if (altKm < -90 || calm) {
+    if ((altKm < -90 || calm) && !broken) {
       if (this.echoAge >= 0) {
         this.echoAge += dt;
         const u = this.echoAge / 4.2;
@@ -662,9 +663,9 @@ export class ExplorationDirector {
           this.echoAge = -1;
           this.echo = 0;
           this.echoWait = this.showcase === 'origin' ? 12.5 : this.between(16, 34);
+          this.log('radio_echo');
         } else {
           this.echo = clamp(Math.sin(u * Math.PI) * (0.72 + 0.28 * Math.sin(this.echoAge * 5.8) * Math.cos(this.echoAge * 2.3)), 0, 1);
-          this.log('radio_echo');
         }
       } else {
         this.echo = damp(this.echo, 0, 4, dt);
