@@ -13,7 +13,7 @@ const CHROMES = [
   join(process.env.LOCALAPPDATA ?? '', 'Google/Chrome/Application/chrome.exe'),
 ];
 
-export const BASE_URL = 'http://127.0.0.1:5180/';
+export const BASE_URL = process.env.NF_URL ?? 'http://127.0.0.1:5180/';
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The laptop's own panel: 2560x1600 at 200% scaling. */

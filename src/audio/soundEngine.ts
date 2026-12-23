@@ -313,7 +313,7 @@ export class SoundEngine {
     if (strain > 0.05 && wait.groan <= 0) {
       this.play('groan', { gain: (0.05 + 0.20 * strain) * (0.6 + 0.6 * Math.random()), pan: Math.random() * 0.8 - 0.4, inside: true, pitch: 0.8 + 0.35 * Math.random() }, strain * 0.7 + 0.3 * Math.random());
       if (Math.random() < 0.5) this.keepFresh('groan', strain);
-      wait.groan = (1.6 + 9 * (1 - strain)) * (0.4 - 0.8 * Math.log(1 - 0.95 * Math.random()));
+      wait.groan = (3.0 + 9 * (1 - strain)) * (0.4 - 0.8 * Math.log(1 - 0.95 * Math.random()));
     }
     wait.thump -= dt * tel.turbulence * tel.turbulence * 1.9 * (1 - hush);
     if (wait.thump <= 0) {
@@ -349,7 +349,7 @@ export class SoundEngine {
       if (being >= 0) {
         const k = being % 3;
         const pan = panOf(tel.leviathanDirWorld);
-        this.forge('being', (b) => this.start(b, { gain: [0.30, 0.46, 0.72][k], pan: pan * 0.8, far: true, after: [2.4, 1.8, 0.9][k] }), [0.25, 0.55, 1][k]);
+        this.forge('being', (b) => this.start(b, { gain: [0.24, 0.34, 0.47][k], pan: pan * 0.8, far: true, after: [2.4, 1.8, 0.9][k] }), [0.25, 0.55, 1][k]);
       }
     }
     // Li Jun's two notes, when the lamp blinks: told by how high it gets, a moment after its top.

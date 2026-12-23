@@ -505,12 +505,12 @@ export function forgeMain(): void {
 
   /** a: how near, 0..1. What is out there in the hollow, when it makes itself heard. */
   const being = (rate: number, near: number): [Float32Array, Float32Array] => {
-    const seconds = 11;
+    const seconds = 7 + 5 * near;
     const n = Math.floor(rate * seconds);
     const l = new Float32Array(n);
     const r = new Float32Array(n);
-    // Three or four long breaths, each lower than the last, two voices not quite together.
-    const breaths = 3 + Math.floor(rand() * 2);
+    // One long breath from far off, three close by, each lower than the last; two voices not quite together.
+    const breaths = 1 + Math.round(near * 2);
     let at = 0.15;
     let f0 = between(47, 56);
     for (let b = 0; b < breaths; b++) {
