@@ -3,16 +3,15 @@
 // follows from the cell's number, so the field is the same whenever one comes back to a place.
 //
 // Drawn into a picture of its own with depth, and laid over what is behind it. The drive's field pushes aside
-// what would touch the glass.
+// what would touch the glass; only the heavy ones stay where they are, and the craft runs into them (world/rings.ts).
 
 import { FULLSCREEN_VERT, UniformCache, createProgram, early } from '../core/gl';
 import { Vec3, clamp } from '../core/math';
 import { PLANET_RING_NORMAL } from '../world/atmosphereConfig';
-import { RING_E1, RING_E2, RING_REACH_ICE_KM, RING_SUN, RING_THICK_KM, RingPlace } from '../world/rings';
+import { RING_CELL_KM, RING_E1, RING_E2, RING_EACH, RING_HEAVY_KM, RING_REACH_ICE_KM, RING_SUN, RING_THICK_KM, RingPlace } from '../world/rings';
 
-/** Side of a cell, km; blocks in it. */
-const CELL = 0.026;
-const EACH = 9;
+const CELL = RING_CELL_KM;
+const EACH = RING_EACH;
 /** How far off blocks are drawn, km: beyond, the sheet itself takes over (skyPass.ts). */
 export const RING_REACH_KM = RING_REACH_ICE_KM;
 
@@ -117,7 +116,7 @@ void main() {
   // What would touch the glass is pushed aside: it gives way before the craft gets there, goes round, and
   // comes back behind it.
   float clear = size * 1.8 + 0.0045, along = dot(at, uWay);
-  if (abs(along) < clear * 2.4) {
+  if (abs(along) < clear * 2.4 && !(uBig && size > ${f(RING_HEAVY_KM)})) {
     vec3 beside = at - uWay * along;
     float off = length(beside), room = clear * pow(cos(1.5707963 * along / (clear * 2.4)), 2.0);
     if (off < room) at = uWay * along + (off > 1e-5 ? beside / off : normalize(cross(uWay, vec3(d.y, d.z, c.x) - 0.5))) * room;

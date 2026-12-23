@@ -48,7 +48,7 @@ import {
 } from './atmosphereConfig';
 import { Turn, chart, turnPlace } from './chart';
 import { Thing, nearby, theHull } from './nearby';
-import { RING_REACH_ICE_KM, RingPlace, inRings, ringPace } from './rings';
+import { RING_REACH_ICE_KM, RingPlace, inRings, ringPace, heavyIceAt } from './rings';
 
 interface AutoWaypoint {
   pos: Vec3;
@@ -530,6 +530,17 @@ export class FlightController {
 
   /** Nothing passes through anything: the glass knocks against it, and comes off a little. */
   private stopAtThings(): void {
+    // The heavy blocks of the rings as well. The field takes most of it: one is shoved aside, not stopped dead.
+    if (this.ring && Math.abs(this.ring.h) < 0.06) {
+      for (const block of heavyIceAt(inRings(this.pos), this.elapsed, 0.0024)) {
+        const out = chart.in(block.out);
+        this.pos = add3(this.pos, scale3(out, block.deep));
+        const into = -dot3(this.vel, out);
+        if (into <= 0) continue;
+        this.vel = add3(this.vel, scale3(out, into * 1.3));
+        if (into > 0.0006) this.jolt = Math.max(this.jolt, clamp((0.18 + into * 42) * (0.6 + block.size * 60), 0, 1));
+      }
+    }
     for (const t of nearby(this.pos, this.pods, 0)) {
       this.pos = add3(this.pos, scale3(t.out, -t.gap));
       const into = -dot3(this.vel, t.out);
