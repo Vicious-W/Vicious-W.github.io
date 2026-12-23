@@ -138,6 +138,9 @@ function bootstrap(): void {
     logbook.setOpen(true);
   }
 
+  // Every voyage has its own chances; with the clock in hand (the checking tools) always the same.
+  if (params.get('hold') !== '1') director.chance(Math.random());
+
   let hullImploded = false;
   flight.setInputSuppressed(() => logbook.isOpen() || hullImploded);
 
@@ -402,6 +405,7 @@ function bootstrap(): void {
 
   const rebootToPreset = (presetName: string) => {
     const p = resolvePreset(presetName) ?? PRESETS.deep;
+    if (hullImploded) logbook.unlockEntry('after_break');
     pressureSystem.reset();
     cracks.renew();
     director.reset();
@@ -588,6 +592,7 @@ function bootstrap(): void {
       lightning.learn(answers.slice(CRAFT_PROBES).map((a) => ({ at: a.at, far: a.probe.far })), flight.pos);
     }
 
+    flight.reading = logbook.isOpen();
     if (!hullImploded) {
       flight.update(dt, lightning.nearFlashStrength, prevCorePower);
       facing(flight.pos);
@@ -630,8 +635,10 @@ function bootstrap(): void {
       flight.altKm,
       flight.localCloudDensity,
       lightning.nearFlashStrength,
-      lightning.totalEnergy
+      lightning.totalEnergy,
+      flight.reading
     );
+    flight.pods = exp.worldEntities.filter((e) => e.kind === 'empty_pod').map((e) => e.pos);
 
     if (exp.requestBacklightFlashPos) {
       lightning.triggerTargetedFlash(exp.requestBacklightFlashPos, cam.eye, cam.forward);

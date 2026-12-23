@@ -12,6 +12,7 @@ import { LANDMARKS, PLANET_CENTER, PLANET_RADIUS_KM } from './atmosphereConfig';
 import { Turn, chart, turnPlace } from './chart';
 import { GATE_RADIUS_KM, Mouth, mouthNear, mouthPos } from './gate';
 import { localToWorld, worldToLocal } from './lightningSystem';
+import { HULL_FORWARD, HULL_SCALE, HULL_UP } from './nearby';
 import { ExplorationEventId, WorldEntityRenderItem } from './shipState';
 
 export const MAX_ACTIVE_WORLD_ENTITIES = 8;
@@ -102,9 +103,6 @@ function signalBeat(time: number, altKm: number, stage: number): number {
   return clamp(Math.max(beat(0.18, 0.085), beat(0.44 + drift, 0.075) * 0.74, beat(0.68 + drift * 1.6, 0.07) * 0.52, beat(0.98 + drift * 2.1, 0.082) * 0.3 * deep), 0, 1);
 }
 
-const CIGAR_FORWARD: Vec3 = normalize3([0.82, 0.055, 0.57]);
-const CIGAR_UP: Vec3 = normalize3(cross3(cross3(CIGAR_FORWARD, [0, 1, 0]), CIGAR_FORWARD));
-
 type Orb = {
   state: 'away' | 'coming' | 'beside' | 'falling';
   age: number;
@@ -122,6 +120,8 @@ export class ExplorationDirector {
   private showcase: ExplorationEventId | null = null;
   private clock = 0;
   private seedState = 90210;
+  /** The notebook is open: nothing comes, and nobody leaves. */
+  private waiting = false;
 
   private logs = new Set<string>();
   private newLogs: string[] = [];
@@ -159,9 +159,15 @@ export class ExplorationDirector {
   private turns = 0;
 
   reset(): void {
-    const turns = this.turns;
+    const { turns, seedState } = this;
     Object.assign(this, new ExplorationDirector());
     this.turns = turns;
+    this.seedState = seedState;
+  }
+
+  /** Another voyage, other chances: without it every one is the same. */
+  chance(seed: number): void {
+    this.seedState = (Math.floor(seed * 2147483000) | 0) || 1;
   }
 
   setTurns(n: number): void {
@@ -287,17 +293,17 @@ export class ExplorationDirector {
   /** Comes out of the cloud ahead, keeps beside the glass for a while, and drops. Li Jun followed it. */
   private updateOrb(dt: number, cam: Vec3, vel: Vec3, forward: Vec3, altKm: number, busy: boolean): { item: WorldEntityRenderItem | null; near: number } {
     if (!this.orb && altKm < 82 && altKm > 30 && (this.showcase === null || this.showcase === 'orb') && !busy) {
-      this.orbWait -= dt * (1 + 0.7 * Math.max(0, len3(vel) - 3.3));
+      if (!this.waiting) this.orbWait -= dt * (1 + 0.7 * Math.max(0, len3(vel) - 3.3));
       if (this.orbWait <= 0) {
         const f = steep(len3(vel) > 0.05 ? vel : forward);
         const side = this.rand() < 0.75 ? 1 : -1;
         const start = add3(cam, add3(scale3(f, 5.5), add3(scale3(turned(flat(f), Math.PI / 2), 1.6 * side), [0, 0.5, 0])));
-        this.orb = { state: 'coming', age: 0, pos: start, vel: [...vel], seat: [this.between(0.019, 0.025), side * this.between(0.011, 0.015), this.between(0.001, 0.004)], heading: f, alpha: 0, stay: this.between(13, 18) };
+        this.orb = { state: 'coming', age: 0, pos: start, vel: [...vel], seat: [this.between(0.021, 0.026), side * this.between(0.0085, 0.0105), this.between(0.001, 0.004)], heading: f, alpha: 0, stay: this.between(13, 18) };
       }
     }
     const o = this.orb;
     if (!o) return { item: null, near: 0 };
-    o.age += dt;
+    if (!(this.waiting && o.state === 'beside')) o.age += dt;
     const wanted = len3(vel) > 0.02 ? steep(vel) : o.heading;
     o.heading = normalize3([0, 1, 2].map((k) => damp(o.heading[k], wanted[k], 0.7, dt)) as Vec3);
     const right = turned(flat(o.heading), Math.PI / 2);
@@ -316,19 +322,22 @@ export class ExplorationDirector {
       }
     } else if (o.state === 'beside') {
       o.pos = seat;
-      if (o.age > 1.5) this.log('uap_orb');
       if (o.age > o.stay) {
         o.state = 'falling';
         o.age = 0;
         o.vel = [...vel];
       }
     } else {
-      // Straight down, faster than anything falls, without a sound.
-      const slow = Math.exp(-0.8 * dt);
-      o.vel = [o.vel[0] * slow, o.vel[1] - (0.10 + 0.9 * o.age) * dt, o.vel[2] * slow];
-      o.pos = add3(o.pos, scale3(o.vel, dt));
-      if (o.age > 5) o.alpha = clamp(1 - (o.age - 5) / 3, 0, 1);
-      if (o.age > 8) {
+      // First it only sinks, slowly enough to look after it; then it drops, faster than anything falls, without
+      // a sound. All the while it goes the craft's way.
+      const fall = o.age < 1.9 ? 0.0052 * o.age : 0.0099 + 0.42 * (o.age - 1.9) ** 2;
+      const along = Math.exp(-(o.age < 2.6 ? 5 : 0.6) * dt);
+      const own: Vec3 = o.age < 2.6 ? vel : [0, 0, 0];
+      o.vel = [lerp(own[0], o.vel[0], along), 0, lerp(own[2], o.vel[2], along)];
+      o.pos = add3(o.pos, scale3([o.vel[0], (o.age < 2.6 ? vel[1] : 0) - fall, o.vel[2]], dt));
+      if (o.age > 2.4) this.log('uap_orb');
+      if (o.age > 6) o.alpha = clamp(1 - (o.age - 6) / 2.5, 0, 1);
+      if (o.age > 8.5) {
         this.orb = null;
         this.orbWait = this.showcase === 'orb' ? 3 : this.between(240, 420);
         return { item: null, near: 0 };
@@ -352,7 +361,7 @@ export class ExplorationDirector {
     const inHollow = altKm < 27 && altKm > -24;
     if (!this.being) {
       if (!(shown || (this.showcase === null && inHollow && open && !busy))) return { flash: null };
-      this.beingWait -= dt;
+      if (!this.waiting) this.beingWait -= dt;
       if (this.beingWait > 0) return { flash: null };
       this.being = { step: -1, age: 0, next: 0, at: [0, 0, 0], along: [1, 0], drift: [0, 0, 0], size: 1, presence: 0, time: this.between(0, 400) };
     }
@@ -362,12 +371,14 @@ export class ExplorationDirector {
     b.at = add3(b.at, scale3(b.drift, dt));
     let flash: Vec3 | null = null;
 
-    b.next -= dt;
+    if (!this.waiting) b.next -= dt;
     // It shows itself where it can be seen.
     if (b.next <= 0 && !open && b.step < 2 && !shown) b.next = 0.5;
     if (b.next <= 0) {
       b.step++;
       if (b.step >= (shown ? 1e9 : 3) || (!shown && !inHollow)) {
+        // No instrument has anything on it. What there is about it one has written oneself.
+        if (b.step >= 3) this.log('nothing_recorded');
         this.being = null;
         this.beingWait = this.between(170, 300);
         return { flash: null };
@@ -387,7 +398,6 @@ export class ExplorationDirector {
       b.next = k === 2 ? 7.5 : this.between(6.5, 8.5);
       // The light is behind it, and a little to the side.
       flash = localToWorld(add3(b.at, add3(scale3(dir, 26), add3(scale3(across, this.between(-14, 14)), [0, this.between(-8, 4), 0]))));
-      this.log('uap_monolith');
     }
     // Between the flashes it is as good as not there.
     b.presence = clamp(smoothstep(0.0, 0.05, b.age) * (1 - 0.45 * smoothstep(2.5, 5, b.age)), 0, 1);
@@ -402,7 +412,7 @@ export class ExplorationDirector {
     if (!this.tri) {
       const allowed = this.showcase === 'triangle' || (this.showcase === null && altKm < 24 && altKm > -28 && !busy);
       if (!allowed) return { item: null, near: 0 };
-      this.triWait -= dt;
+      if (!this.waiting) this.triWait -= dt;
       if (this.triWait > 0) return { item: null, near: 0 };
       const f = flat(forward);
       const side = this.rand() < 0.5 ? -1 : 1;
@@ -412,9 +422,9 @@ export class ExplorationDirector {
       this.tri = { age: 0, pos: add3(pos, scale3(vel, 0.0)), dir, next: normalize3(add3(scale3(f, 0.98), [0, 0.34, 0])), turnAt: this.between(11, 14), gone: 0 };
     }
     const t = this.tri;
-    t.age += dt;
+    if (!this.waiting) t.age += dt;
     // It goes with us, crossing slowly in front, until it turns.
-    const own = t.age < t.turnAt ? 0.62 : Math.min(26, 2 * Math.exp((t.age - t.turnAt) * 1.9));
+    const own = this.waiting ? 0 : t.age < t.turnAt ? 0.62 : Math.min(26, 2 * Math.exp((t.age - t.turnAt) * 1.9));
     if (t.age >= t.turnAt) {
       t.dir = normalize3([damp(t.dir[0], t.next[0], 30, dt), damp(t.dir[1], t.next[1], 30, dt), damp(t.dir[2], t.next[2], 30, dt)]);
       t.gone += dt;
@@ -426,7 +436,7 @@ export class ExplorationDirector {
       this.triWait = this.showcase === 'triangle' ? 3 : this.between(260, 460);
       return { item: null, near: 0 };
     }
-    if (t.age > 3) this.log('uap_monolith');
+    if (t.gone > 1.2) this.log('uap_monolith');
     const level = flat(t.dir);
     return {
       item: {
@@ -473,9 +483,11 @@ export class ExplorationDirector {
     altKm: number,
     cloudHere: number,
     nearFlash: number,
-    flashEnergy: number
+    flashEnergy: number,
+    reading = false
   ): ExplorationUpdateResult {
     const dt = clamp(dtRaw, 0, 0.1);
+    this.waiting = reading;
     this.clock += dt;
     const time = this.clock;
     let flashAt: Vec3 | null = null;
@@ -501,7 +513,9 @@ export class ExplorationDirector {
     }
 
     // 1. Lightning finds the craft, once, in the water storms.
-    if (this.outageIn >= 0) {
+    if (this.waiting) {
+      // Not while one reads.
+    } else if (this.outageIn >= 0) {
       this.outageIn -= dt;
       if (this.outageIn < 0) this.triggerBlackout();
     } else if (!this.outageDone && this.showcase === null && altKm < -40 && altKm > -128) {
@@ -583,7 +597,7 @@ export class ExplorationDirector {
     const dCigar = len3(sub3(HULL, camPos));
     const occupied = scanning || dRelay < 4 || dPod < 9 || this.outage !== null || dCigar < 42;
 
-    const orb = this.updateOrb(dt, camPos, camVel, camForward, altKm, occupied && this.orb === null);
+    const orb = this.updateOrb(dt, camPos, camVel, camForward, altKm, (occupied || dRelay < 16) && this.orb === null);
     if (orb.item) add(orb.item);
     distort = Math.max(distort, 0.3 * orb.near);
 
@@ -596,13 +610,13 @@ export class ExplorationDirector {
 
     if (dCigar < 47) {
       add({
-        kind: 'cigar', pos: [...HULL], forward: [...CIGAR_FORWARD], up: [...CIGAR_UP], radiusKm: 8,
+        kind: 'cigar', pos: [...HULL], forward: chart.in(HULL_FORWARD), up: chart.in(HULL_UP), radiusKm: HULL_SCALE,
         // Not before one is in the eye with it.
         alpha: smoothstep(47, 37, dCigar), phase: time, accent: clamp(flashEnergy * 0.45, 0, 1),
       });
       distort = Math.max(distort, 0.78 * smoothstep(56, 20, dCigar));
+      if (dCigar < 26) this.log('uap_monolith');
       if (dCigar < 40) {
-        this.log('uap_monolith');
         // The storm's wall lights up behind it, now and then.
         this.cigarFlash -= dt;
         if (this.cigarFlash <= 0 && !flashAt) {

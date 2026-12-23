@@ -12,7 +12,6 @@ const SPREAD_ORDER: LogbookTab[] = ['voyage', 'craft', 'jovian', 'signals'];
 
 interface InterceptEntry {
   id: string;
-  code: string;
   title: string;
   tag: string;
   body: string;
@@ -22,7 +21,6 @@ interface InterceptEntry {
 const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   sig_01: {
     id: 'sig_01',
-    code: '01',
     title: '夜面深层周期脉冲',
     tag: '初始追踪锚点',
     body: '频率极低、相位稳定的非自然脉冲群，源自巨星夜面风暴带下方。每 4.2 秒重复一次三连短促谐波，衰减曲线不符合任何已知气态行星放电模型；尾段夹杂着一段极微弱的二号舱应答残音——属于李君的呼号尾码。',
@@ -31,7 +29,6 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   sig_02: {
     id: 'sig_02',
-    code: '02B',
     title: '二号舱中继语音残段',
     tag: '氨冰云峡截获',
     body: '从失联折返点边缘捞出的缓存片段。雷达回波在三十秒内彻底归零，只有气压与风速记录仍在持续。李君留下的最后一段语音很平静：“它停在玻璃外面，可所有仪器都说那里是空的。我跟着它往下。”',
@@ -40,7 +37,6 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   beacon_lin: {
     id: 'beacon_lin',
-    code: '02',
     title: '李君的折返中继残片',
     tag: '氨冰风暴带',
     body: '李君二号舱抛离的短程中继壳体，外壳覆满氨冰晶。黑匣子最后几帧没有任何故障警报，只记录到一次垂直下潜的手动推力动作，和一段来源方向不断移动的深层脉冲。',
@@ -49,7 +45,6 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   beacon_lijun: {
     id: 'beacon_lijun',
-    code: '02',
     title: '李君的折返中继残片',
     tag: '氨冰风暴带',
     body: '李君二号舱抛离的短程中继壳体，外壳覆满氨冰晶。黑匣子最后几帧没有任何故障警报，只记录到一次垂直下潜的手动推力动作，和一段来源方向不断移动的深层脉冲。',
@@ -58,25 +53,36 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   uap_orb: {
     id: 'uap_orb',
-    code: '03',
     title: '零回波伴飞光源',
     tag: '局部异常记录',
-    body: '剧烈乱流中与球舱并排悬停的单一发光球体。无尾流、无热辐射梯度、无主动雷达反射面。垂直切入下方云渊时，周边云壁未产生任何可见气动扰动。',
+    body: '一颗发光的球体，与球舱并排悬停。我停它停，我走它走。无尾流、无热辐射梯度、无雷达反射面。随后垂直坠入下方云渊，周边云壁没有任何可见的气动扰动。',
     wavePath:
       'M 2 14 L 62 14 C 72 14 78 5 92 5 C 106 5 112 14 122 14 L 182 14',
   },
   uap_monolith: {
     id: 'uap_monolith',
-    code: '04',
     title: '无尾流非人构体',
     tag: '仪表失真记录',
     body: '在狂暴垂直风切变中静悬或无声掠过的暗色几何体。表面无接缝、无推进羽流、无气动激波，雷达截面恒为零。抵近时舱内高度、气压与速度读数成片跳变失锁，驶离后才自行恢复。',
     wavePath:
       'M 2 14 L 54 14 L 54 24 L 57 3 L 59 14 L 126 14 L 126 4 L 128 24 L 130 14 L 182 14',
   },
+  nothing_recorded: {
+    id: 'nothing_recorded',
+    title: '没有记录',
+    tag: '目视 · 仅此一栏',
+    body: '所有通道照常写入，写下来的是一条平线。可是闪电在它背后亮起来的时候，半边天都是它的。我按仪器核对了三遍，那里什么都没有。这一条只好手写。',
+    wavePath: 'M 2 14 L 182 14',
+  },
+  after_break: {
+    id: 'after_break',
+    title: '中断之后',
+    tag: '无法核对',
+    body: '我记得玻璃向里塌下来。之后没有声音，也没有疼。再抬头时壳体完好，读数正常，推杆停在原处。这一页是空的，直到我写下这一行。',
+    wavePath: 'M 2 14 L 58 14 L 62 4 L 66 24 L 70 14 M 118 14 L 182 14',
+  },
   empty_pod: {
     id: 'empty_pod',
-    code: '05',
     title: '静风隙中的二号球舱',
     tag: '深层目视确认',
     body: '李君驾驶的二号球形玻璃泡飞行器，静悬于无底云峡的静风隙间。壳体完好无损，暗琥珀仪表仍在低频闪烁，舱门密封锁未被破坏。舱内空无一人。',
@@ -85,7 +91,6 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   radio_echo: {
     id: 'radio_echo',
-    code: '06',
     title: '失真长波回响',
     tag: '超高压层杂音',
     body: '强电磁干扰底噪里反复浮现的断续呼叫，声纹与李君高度吻合，却夹杂着尚未到达的深度报数。关闭接收增益后，舱壁玻璃共振里似乎仍残留着那段节拍。',
@@ -94,7 +99,6 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   abyss_source: {
     id: 'abyss_source',
-    code: '07',
     title: '不可归类的深渊源头',
     tag: '坐标失效',
     body: '常规气压曲线在此处悄然断裂。深度、方向与重力参照不再服从人类仪表的刻度。它既不回应，也不驱逐——只是先于所有语言存在于此。',
@@ -103,7 +107,6 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   own_pod: {
     id: 'own_pod',
-    code: '05B',
     title: '另一只球舱',
     tag: '同一处静风隙',
     body: '李君的球舱旁边多了一只。仪表亮着雷达绿，推杆停在我习惯停的位置，手记摊开在控制台一角。舱内同样空无一人。',
@@ -112,7 +115,6 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   same_sky: {
     id: 'same_sky',
-    code: '08',
     title: '同一片星空',
     tag: '230,600 公里',
     body: '穿过去之后，前方悬着同一颗巨星：同样的光环，同样的倾角，同样的距离。手记里写过的字都在。信号仍从云层下面传来，每 4.2 秒一次。',
@@ -121,7 +123,6 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
   },
   abyss_origin: {
     id: 'abyss_origin',
-    code: '07',
     title: '不可归类的深渊源头',
     tag: '坐标失效',
     body: '常规气压曲线在此处悄然断裂。深度、方向与重力参照不再服从人类仪表的刻度。它既不回应，也不驱逐——只是先于所有语言存在于此。',
@@ -1489,25 +1490,26 @@ export class PersonalLogbook {
 
   private renderExtraSignals(): void {
     const extraIds = this.unlockedOrder.filter((id) => id !== 'sig_01');
-    let maxCodeNum = 1;
+    // They are numbered as they come in. What belongs to something found before goes under its number.
+    const goesWith: Record<string, string> = { sig_02: 'beacon_lijun', own_pod: 'empty_pod' };
+    const numbers = new Map<string, number>();
+    let count = 1;
     const unlockedHtml = extraIds
-      .map((id, idx) => {
+      .map((id) => {
+        const first = numbers.get(goesWith[id] ?? '');
+        if (first === undefined) numbers.set(id, ++count);
+        const code = `${String(first ?? count).padStart(2, '0')}${first === undefined ? '' : 'B'}`;
         const entry = KNOWN_INTERCEPTS[id] ?? {
           id,
-          code: String(Math.max(idx + 2, maxCodeNum + 1)).padStart(2, '0'),
           title: `未归类截获信号 · ${id}`,
           tag: '新记录',
           body: '被动接收阵列捕获到一段无法匹配已知自然频谱的孤立调制脉冲，原始波形已并入航行缓存。',
           wavePath: 'M 2 14 L 46 14 L 50 7 L 54 20 L 58 14 L 124 14 L 128 9 L 132 18 L 136 14 L 182 14',
         };
-        const parsed = Number.parseInt(entry.code, 10);
-        if (Number.isFinite(parsed) && parsed > maxCodeNum) {
-          maxCodeNum = parsed;
-        }
         return `
           <div class="nf-slot-card">
             <div class="nf-nb-meta">
-              <span class="nf-nb-heading">#${entry.code} · ${entry.title}</span>
+              <span class="nf-nb-heading">#${code} · ${entry.title}</span>
               <span class="nf-nb-date is-radar">${entry.tag}</span>
             </div>
             <svg class="nf-slot-wave" viewBox="0 0 184 28" fill="none" aria-hidden="true">
@@ -1529,7 +1531,7 @@ export class PersonalLogbook {
         : extraIds.length < 3
           ? 3 - extraIds.length
           : 1;
-    const baseSlotNum = Math.max(extraIds.length + 2, maxCodeNum + 1);
+    const baseSlotNum = count + 1;
     const blankSlotsHtml = Array.from({ length: totalBlankSlots }, (_, i) => {
       const slotNum = String(baseSlotNum + i).padStart(2, '0');
       return `
@@ -1987,7 +1989,7 @@ export class PersonalLogbook {
 
                   <div class="nf-nb-entry">
                     <div class="nf-nb-meta">
-                      <span class="nf-nb-heading">#${entry01.code} · ${entry01.title}</span>
+                      <span class="nf-nb-heading">#01 · ${entry01.title}</span>
                       <span class="nf-nb-date is-radar">${entry01.tag}</span>
                     </div>
                     <p class="nf-nb-p">${entry01.body}</p>
