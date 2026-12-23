@@ -123,9 +123,18 @@ vec3 deepSky(vec3 rd) {
 // Dust and ice in a plane, in a thousand ringlets. rgb is light, a what it hides.
 vec4 rings(vec3 oc, vec3 rd, out float t) {
   t = -1.0;
-  float d = dot(rd, AXIS);
-  if (abs(d) < 1e-4) return vec4(0.0);
-  float at = -uRingAt.x / d;
+  float d = dot(rd, AXIS), h = abs(uRingAt.x);
+  float down = uRingAt.x > 0.0 ? -d : d;         // towards the sheet, or away from it
+  float cover = step(1e-5, down);
+  if (uRingAt.y < 2.26 * R) {
+    // From over it, its far edge is a horizon, and the last pixel before it holds thousands of kilometres.
+    vec2 e = normalize(vec2(dot(rd, E1), dot(rd, E2)) + 1e-9);
+    float b = uRingAt.y * dot(e, uRingRadial);
+    float edge = h / (sqrt(max(b * b + (2.26 * R - uRingAt.y) * (2.26 * R + uRingAt.y), 0.0)) - b + 1.0);
+    cover = clamp((down - edge) / uPixel + 0.5, 0.0, 1.0);
+    down = max(down, max(edge * 1.004, 0.6 * uPixel));
+  }
+  float at = cover > 0.0 ? h / down : -1.0;
   // Among the ice itself, or just over it, the sheet is seen edge on, a band around the horizon.
   float band = uRingAt.w > 0.0 ? exp(-pow((uRingAt.x + d * uRingAt.w * 1.6) / 0.026, 2.0)) * smoothstep(0.075, 0.030, abs(uRingAt.x)) : 0.0;
   bool beside = at <= 0.0;
@@ -196,7 +205,7 @@ vec4 rings(vec3 oc, vec3 rd, out float t) {
   }
   col = mix(col, ice * (1.0 - through) * mix(0.008, mix(0.27, lit, close) + 0.5 * back, sun) * mix(1.0, uneven, 0.55) * grit, flat_);
   float ends = uRingAt.w > 0.0 ? smoothstep(uRingAt.w * 0.55, uRingAt.w * 0.98, at) : 1.0;
-  return vec4(col, 1.0 - through) * (beside ? band : max(ends, band));
+  return vec4(col, 1.0 - through) * (beside ? band : max(ends * cover, band));
 }
 
 // ---- the giant's face ---------------------------------------------------------------------------------
@@ -528,6 +537,10 @@ void main() {
   vec3 col;
   float tRing;
   vec4 ring = rings(oc, rd, tRing);
+  float shell = TOP_R + 700.0;
+  vec2 cap = sphere(oc, rd, (d0 - shell) * (d0 + shell));
+  // The rings lie wholly before the planet and its air, or wholly behind.
+  bool before = tRing > 0.0 && tRing < (hits ? ball.x : cap.y > 0.0 ? cap.x : 0.0);
   if (hits) {
     vec3 n = normalize(oc + rd * ball.x);
     // How the ground moves under neighbouring pixels: for the paint's own filter.
@@ -542,12 +555,10 @@ void main() {
     col = face(n, rd, ball.x, dX * texel.x, dY * texel.y);
   } else {
     col = deepSky(rd);
-    if (tRing > 0.0) col = col * (1.0 - ring.a) + ring.rgb;
+    if (tRing > 0.0 && !before) col = col * (1.0 - ring.a) + ring.rgb;
   }
 
   // The haze over the cloud tops, thin as a hair from afar, a glowing horizon from close by.
-  float shell = TOP_R + 700.0;
-  vec2 cap = sphere(oc, rd, (d0 - shell) * (d0 + shell));
   if (cap.y > 0.0) {
     float t0 = max(cap.x, 0.0);
     float t1 = hits ? ball.x : cap.y;
@@ -560,7 +571,7 @@ void main() {
       col = col * haze.a + haze.rgb;
     }
   }
-  if (hits && tRing > 0.0 && tRing < ball.x) col = col * (1.0 - ring.a) + ring.rgb;
+  if (before) col = col * (1.0 - ring.a) + ring.rgb;
 
   // Among the clouds: sky above the horizon, haze below it.
   float among = smoothstep(150.0, 96.0, uAlt);
@@ -627,7 +638,7 @@ export class SkyPass {
     gl.uniform1f(this.u.loc('uStars'), p.stars ?? 1);
     const r = p.ring?.at;
     const o = p.camRelCenter;
-    gl.uniform4f(this.u.loc('uRingAt'), r ? r.height : PLANET_RING_NORMAL[0] * o[0] + PLANET_RING_NORMAL[1] * o[1] + PLANET_RING_NORMAL[2] * o[2], r?.radius ?? 1e5, r?.across ?? 0, p.ring?.ice ?? 0);
+    gl.uniform4f(this.u.loc('uRingAt'), r ? r.height : PLANET_RING_NORMAL[0] * o[0] + PLANET_RING_NORMAL[1] * o[1] + PLANET_RING_NORMAL[2] * o[2], r?.radius ?? 1e9, r?.across ?? 0, p.ring?.ice ?? 0);
     gl.uniform2f(this.u.loc('uRingRadial'), r?.radial[0] ?? 1, r?.radial[1] ?? 0);
     gl.uniform4f(this.u.loc('uWake'), r?.wake[0] ?? 1, r?.wake[1] ?? 0, r?.wake[2] ?? 0, r?.wake[3] ?? 1);
     gl.uniform2f(this.u.loc('uWakeAt'), r?.wakeAt[0] ?? 0, r?.wakeAt[1] ?? 0);
