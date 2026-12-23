@@ -9,7 +9,7 @@
 
 import { add3, clamp, cross3, damp, dot3, len3, lerp, normalize3, scale3, smoothstep, sub3, Vec3 } from '../core/math';
 import { LANDMARKS, PLANET_CENTER, PLANET_RADIUS_KM } from './atmosphereConfig';
-import { Turn, chart, turnPlace } from './chart';
+import { HOME_WORLD, Turn, chart, turnPlace } from './chart';
 import { GATE_RADIUS_KM, Mouth, mouthNear, mouthPos } from './gate';
 import { localToWorld, worldToLocal } from './lightningSystem';
 import { HULL_FORWARD, HULL_SCALE, HULL_UP, theHull } from './nearby';
@@ -287,7 +287,7 @@ export class ExplorationDirector {
   private look: Vec3 = [0, 0, -1];
   private craft: { right: Vec3; up: Vec3; forward: Vec3 } = { right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1] };
   /** How long some things have been before one's eyes, s. Nothing is written down of what was never seen. */
-  private seenFor = { hull: 0, own: 0, other: 0, source: 0 };
+  private seenFor = { hull: 0, own: 0, other: 0, source: 0, home: 0 };
   /** The light ahead on later voyages: how far to the side it keeps, and at what height one loses it, km. */
   private ahead = { aside: -0.127, along: 0.012, until: 240 };
 
@@ -745,6 +745,10 @@ export class ExplorationDirector {
 
     // 3. One stranger at a time, and none while something of Li Jun's is close or the power is out.
     const dCigar = theHull.there ? len3(sub3(HULL, camPos)) : 1e9;
+    // Whoever turns their back on it all and goes as far as the drive carries, with the world they came from before them.
+    if (altKm > 385000 && len3(camVel) < 900 && dot3(chart.out(this.look), HOME_WORLD) > 0.955) this.seenFor.home += dt;
+    if (this.seenFor.home > 3) this.log('far_out');
+
     const occupied = scanning || dRelay < 4 || dPod < 9 || this.outage !== null || dCigar < 42;
 
     const orb = this.updateOrb(dt, camPos, camVel, camForward, altKm, (occupied || dRelay < 16) && this.orb === null);

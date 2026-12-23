@@ -9,6 +9,7 @@ import { FULLSCREEN_VERT, UniformCache, createProgram, early } from '../core/gl'
 import { Vec3 } from '../core/math';
 import { PLANET_CLOUD_TOP_R, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from '../world/atmosphereConfig';
 import { bakePlanetPaint } from '../world/planetPaint';
+import { HOME_WORLD } from '../world/chart';
 import { RING_E1, RING_E2, ringDetail } from '../world/rings';
 import { DROWNED_GLSL } from './atmospherePass';
 
@@ -112,7 +113,7 @@ vec3 deepSky(vec3 rd) {
   col += stars(rd, 167.0, 0.20 * many, 0.42 * uStars);
 
   // The world the team has settled on, a small disc far behind.
-  vec3 home = normalize(vec3(0.30, 0.34, 0.89));
+  vec3 home = ${v3(HOME_WORLD)};
   float c = dot(rd, home);
   if (c > 0.996) {
     vec3 e = normalize(cross(home, vec3(0.0, 1.0, 0.0)));

@@ -173,6 +173,8 @@ export const chart = {
 // ---- what falls on the clouds from above, by where on the planet the map lies ---------------------------
 
 export const SUN: Vec3 = normalize3([-0.74, -0.34, -0.58]);
+/** Towards the third planet, where the team has its camp, in the planet's frame. */
+export const HOME_WORLD: Vec3 = normalize3([0.30, 0.34, 0.89]);
 /** The rings' light at the first dive. */
 const RINGS: Vec3 = [-0.3511, 0.8716, -0.3423];
 /** What falls on the clouds by night, from the rings and the sky. */
