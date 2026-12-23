@@ -21,6 +21,7 @@ import { ExplorationDirector } from './world/explorationDirector';
 import { FlightController } from './world/flightController';
 import { facing, passage } from './world/gate';
 import { LightningSystem } from './world/lightningSystem';
+import { Memory } from './world/memory';
 import { PressureSystem } from './world/pressureSystem';
 import { ExplorationEventId, ShipTelemetry } from './world/shipState';
 
@@ -133,6 +134,15 @@ function bootstrap(): void {
   director.setTurns(Number(params.get('turns') ?? 0) || 0); // For checking: how often one has come through.
   const soundEngine = new SoundEngine();
   const logbook = new PersonalLogbook();
+
+  // Not for the checking tools, nor when one jumps right into the middle.
+  const whole = !['hold', 'event', 'layer', 't', 'site', 'at', 'turns'].some((k) => params.has(k));
+  const memory = whole ? new Memory(params.has('new')) : null;
+  if (memory) {
+    const kept = memory.recall();
+    director.recall(kept);
+    logbook.recall(kept.written, kept.read);
+  }
 
   if (openLogbookAtStart) {
     logbook.setOpen(true);
@@ -646,6 +656,7 @@ function bootstrap(): void {
       lightning.totalEnergy,
       flight.reading
     );
+    memory?.keep({ written: logbook.written, read: !logbook.hasNews(), ...director.known });
     flight.pods = exp.worldEntities.filter((e) => e.kind === 'empty_pod').map((e) => e.pos);
 
     if (exp.requestBacklightFlashPos) {

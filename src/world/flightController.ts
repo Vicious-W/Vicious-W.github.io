@@ -521,6 +521,7 @@ export class FlightController {
     // and past the empty pod it lets itself fall.
     const atmoMax = 2.65 + (auto
       ? 0.6 * smoothstep(48.0, 56.0, altKm) + 1.2 * smoothstep(62.0, 78.0, altKm) + 2.6 * smoothstep(90.0, 116.0, altKm)
+        + 6.0 * smoothstep(112.0, 190.0, altKm) // the last of the way down to the cloud tops was long
         + 0.9 * smoothstep(40.0, 24.0, altKm) + 1.3 * smoothstep(-24.0, -52.0, altKm)
       : 0);
     const proxCap = this.paceHere(auto);

@@ -1200,6 +1200,17 @@ export class PersonalLogbook {
     return this.open;
   }
 
+  /** What was written on voyages before. */
+  recall(written: string[], read: boolean): void {
+    for (const id of written) this.unlockEntry(id);
+    if (!read) return;
+    this.everOpened = true;
+    this.clearUnreadFlag();
+  }
+  get written(): string[] {
+    return this.unlockedOrder.filter((id) => id !== 'sig_01');
+  }
+
   /** Whether there is something in it one has not read; at the beginning, all of it. */
   hasNews(): boolean {
     return !this.everOpened || this.hasUnreadSignal;

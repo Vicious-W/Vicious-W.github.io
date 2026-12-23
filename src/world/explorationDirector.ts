@@ -172,6 +172,16 @@ export class ExplorationDirector {
     this.seedState = seedState;
   }
 
+  /** What is known from voyages before. */
+  recall(kept: { turns: number; found: string[]; written: string[] }): void {
+    this.turns = kept.turns;
+    this.found = new Set(kept.found.filter((f): f is 'relay' | 'pod' => f === 'relay' || f === 'pod'));
+    this.logs = new Set(kept.written);
+  }
+  get known(): { turns: number; found: string[] } {
+    return { turns: this.turns, found: [...this.found] };
+  }
+
   /** Another voyage, other chances: without it every one is the same. */
   chance(seed: number): void {
     this.seedState = (Math.floor(seed * 2147483000) | 0) || 1;

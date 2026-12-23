@@ -1498,7 +1498,9 @@ export class CockpitPass {
     gl.uniform1f(this.u.loc('uBookLight'), news * effectivePower * (1 - smoothstep(0.02, 0.42, tel.blackoutIntensity)));
     gl.uniform3fv(this.u.loc('uThrustInput'), tel.thrustInput);
     gl.uniform1f(this.u.loc('uBraking'), tel.braking ? 1.0 : 0.0);
-    gl.uniform1f(this.u.loc('uAutoNav'), tel.autoNav ? 1.0 : 0.0);
+    // Steady while it flies; it blinks when it has been stopped and waits to go on.
+    const waits = tel.autoNav && Math.abs(tel.throttle) < 0.04;
+    gl.uniform1f(this.u.loc('uAutoNav'), !tel.autoNav ? 0 : waits ? smoothstep(-0.2, 0.2, Math.sin(tel.time * 3.9)) : 1);
     gl.uniform1f(this.u.loc('uSpeedKmS'), tel.speedKmS);
     gl.uniform1f(this.u.loc('uTurbulence'), tel.turbulence);
     gl.uniform1f(this.u.loc('uLocalCloudDensity'), tel.localCloudDensity);
