@@ -42,7 +42,7 @@ for (let t = 0; t <= to + 1e-6; t += every) {
   const file = join(out, `t${String(t).padStart(4, '0')}.png`);
   await page.shot(file);
   const b = await brightness(desk, file);
-  shots.push({ file, label: `${t} s  ${s.alt} km  ${s.v} km/s  ${b.p50}/${b.p99}  ${s.ents}` });
+  shots.push({ file, label: `${+t.toFixed(1)} s  ${+Number(s.alt).toFixed(1)} km  ${s.v} km/s  ${b.p50}/${b.p99}  ${s.ents}` });
 }
 console.log(`${((Date.now() - started) / 1000).toFixed(0)} s`);
 const per = Number(options.sheet ?? 30);

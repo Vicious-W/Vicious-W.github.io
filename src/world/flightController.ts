@@ -720,6 +720,14 @@ export class FlightController {
     this.altKm = getSphericalAltKm(this.pos);
   }
 
+  /** The voyage has two ends: the planet's innermost core, and somewhere past the rings. */
+  private keepWithin(): void {
+    const rel = sub3(this.pos, PLANET_CENTER);
+    const r = len3(rel);
+    const kept = clamp(r, PLANET_RADIUS_KM - 59000, PLANET_RADIUS_KM + 420000);
+    if (kept !== r) this.pos = add3(PLANET_CENTER, scale3(rel, kept / Math.max(r, 1)));
+  }
+
   /** How far it is along the ground, km. */
   private arcTo(target: Vec3): number {
     return Math.acos(clamp(dot3(normalize3(sub3(this.pos, PLANET_CENTER)), normalize3(sub3(target, PLANET_CENTER))), -1, 1)) * PLANET_RADIUS_KM;
@@ -779,7 +787,7 @@ export class FlightController {
     this.angularVelLocal = [tumblePitch, 0, tumbleRoll];
 
     this.pos[0] += this.vel[0] * dt;
-    this.pos[1] = clamp(this.pos[1] + this.vel[1] * dt, -59000.0, 340000.0);
+    this.pos[1] += this.vel[1] * dt;
     this.pos[2] += this.vel[2] * dt;
     this.altKm = getSphericalAltKm(this.pos);
   }
@@ -932,8 +940,9 @@ export class FlightController {
 
     // 6. Integrate inertial position relative to Jupiter + gentle landmark repulsion buffer
     this.pos[0] += this.vel[0] * dt;
-    this.pos[1] = clamp(this.pos[1] + this.vel[1] * dt, -59000.0, 340000.0);
+    this.pos[1] += this.vel[1] * dt;
     this.pos[2] += this.vel[2] * dt;
+    this.keepWithin();
     this.enforceLandmarkStandOff();
     this.altKm = getSphericalAltKm(this.pos);
 
@@ -995,7 +1004,8 @@ export class FlightController {
     const cycle = this.elapsed % 1.45;
     const p1 = Math.exp(-Math.pow((cycle - 0.08) / 0.035, 2));
     const p2 = Math.exp(-Math.pow((cycle - 0.24) / 0.04, 2)) * 0.85;
-    this.beaconIntensity = Math.max(p1, p2) * smoothstep(260.0, 115.0, this.altKm);
+    // Down in the dark there is nothing for it to light.
+    this.beaconIntensity = Math.max(p1, p2) * smoothstep(260.0, 115.0, this.altKm) * (1 - 0.8 * smoothstep(-140, -400, this.altKm));
   }
 
   getLocalHeadBasis(): { right: Vec3; up: Vec3; forward: Vec3 } {
