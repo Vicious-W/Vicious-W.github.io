@@ -531,8 +531,9 @@ export class FlightController {
   /** Nothing passes through anything: the glass knocks against it, and comes off a little. */
   private stopAtThings(): void {
     // The heavy blocks of the rings as well. The field takes most of it: one is shoved aside, not stopped dead.
-    if (this.ring && Math.abs(this.ring.h) < 0.06) {
-      for (const block of heavyIceAt(inRings(this.pos), this.elapsed, 0.0024)) {
+    const ice = this.altKm > 15000 && this.altKm < 95000 ? inRings(this.pos) : null;
+    if (ice && ice.density > 0.01 && Math.abs(ice.h) < 0.06) {
+      for (const block of heavyIceAt(ice, this.elapsed, 0.0024)) {
         const out = chart.in(block.out);
         this.pos = add3(this.pos, scale3(out, block.deep));
         const into = -dot3(this.vel, out);
@@ -857,7 +858,12 @@ export class FlightController {
     const to = this.around(target), roundabout = to !== target;
     const toTarget = sub3(to, this.pos);
     const far = len3(toTarget);
-    const dir = far > 1e-5 ? scale3(toTarget, 1.0 / far) : [...this.craftForward];
+    let dir: Vec3 = far > 1e-5 ? scale3(toTarget, 1.0 / far) : [...this.craftForward];
+    // From among the ice of the rings it first feels its way out, over the blocks or under them.
+    const ice = this.altKm > 15000 && this.altKm < 95000 ? inRings(this.pos) : null;
+    const among = ice && ice.density > 0.05 ? smoothstep(0.6, 0.12, Math.abs(ice.h)) : 0;
+    const feeling = among > 0 ? 0.014 + 1.5 * Math.max(0, Math.abs(ice!.h) - 0.012) + 3 * (1 - among) : Infinity;
+    if (among > 0) dir = normalize3(add3(dir, scale3(chart.in(PLANET_RING_NORMAL), (ice!.h < 0 ? -1 : 1) * 0.9 * among)));
     // With the notebook open it hangs where it is, except far out, where there is nothing to miss.
     const waits = this.reading && this.altKm < 1500;
 
@@ -911,7 +917,7 @@ export class FlightController {
     // Half round the planet in a minute or two, once it is out of the clouds.
     const cruise = waits || !roundabout && this.altKm > 8000 ? 0 : clamp((this.arcTo(target) - 60) * 0.18, 0, 3600) * clamp(this.throttle, 0, 1) * smoothstep(92, 260, this.altKm);
     // However far the way, speed builds up over some seconds.
-    const effSpd = Math.min(Math.max(spd * arriveScale, cruise), 0.3 * Math.exp(Math.max(0, this.sinceRest - 3.5) * 1.35), 0.6 + 1.45 * this.speedKmS);
+    const effSpd = Math.min(feeling, Math.max(spd * arriveScale, cruise), 0.3 * Math.exp(Math.max(0, this.sinceRest - 3.5) * 1.35), 0.6 + 1.45 * this.speedKmS);
     const desiredVel: Vec3 = [dir[0] * effSpd, dir[1] * effSpd, dir[2] * effSpd];
 
     const velDamp = holdingObservation ? 4.2 : 2.2;
