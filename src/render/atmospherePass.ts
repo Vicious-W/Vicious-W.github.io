@@ -280,6 +280,16 @@ float being(vec2 p, float blur) {
 const float TOP = 108.0;
 ${DROWNED_GLSL}
 
+// Random numbers from frame to frame. The picture is shaken in rounds of sixteen (scatter() below), and any one
+// spot of the finished picture mostly gets those frames of a round that fall near it: among these the numbers have
+// to be spread evenly. By plain steps of the golden ratio they came out nearly the same round after round, and the grain
+// of thin clouds never averaged out.
+const vec4 TURN[16] = vec4[16](
+  vec4(5, 5, 14, 1) / 16.0, vec4(14, 4, 9, 8) / 16.0, vec4(11, 15, 2, 11) / 16.0, vec4(0, 10, 7, 6) / 16.0,
+  vec4(3, 7, 10, 3) / 16.0, vec4(8, 2, 15, 14) / 16.0, vec4(13, 13, 4, 9) / 16.0, vec4(6, 0, 13, 0) / 16.0,
+  vec4(1, 11, 8, 5) / 16.0, vec4(12, 6, 3, 10) / 16.0, vec4(9, 3, 0, 13) / 16.0, vec4(4, 14, 11, 2) / 16.0,
+  vec4(15, 9, 6, 7) / 16.0, vec4(10, 8, 1, 12) / 16.0, vec4(7, 1, 12, 15) / 16.0, vec4(2, 12, 5, 4) / 16.0);
+
 float hg(float c, float g) {
   float g2 = g * g;
   return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5);   // 1 for an even spread
@@ -360,7 +370,7 @@ void main() {
   vec2 ndc = (gl_FragCoord.xy + uJitter) / uRes * 2.0 - 1.0;
   vec3 rd = normalize(uCamForward + uCamRight * (ndc.x * uAspect * uTanHalfFov) + uCamUp * (ndc.y * uTanHalfFov));
   ivec2 px = ivec2(gl_FragCoord.xy) & 127;
-  vec4 rnd = fract(texelFetch(uJitterTex, px, 0) + float(uFrame & 63) * vec4(0.61803399, 0.75487767, 0.56984029, 0.41421356));
+  vec4 rnd = fract(texelFetch(uJitterTex, px, 0) + TURN[uFrame & 15] + float((uFrame >> 4) & 63) * vec4(0.61803399, 0.75487767, 0.56984029, 0.41421356));
 
   float t = 0.0;
   float b = dot(uCamRelCenter, rd);
@@ -406,8 +416,11 @@ void main() {
   float asked = -1e3;           // how far along that was
   float longest = mix(40.0, 8.0, smoothstep(0.12, 0.40, uKeyLight.g));
 
+  // Every stride is weighed by what is found at both its ends: by one end alone a thin cloud was there in one
+  // pixel and not in the next, and from high up the rims of every hole looked strewn with sand.
+  float strode = 0.0, before = 0.0;
   for (int i = 0; i < 84; i++) {
-    if (t > end || through < 0.015) break;
+    if (t - strode > end || through < 0.015) break;
     if (t > beingAt) { seen = 1.0 - 0.26 * beingHides; seenFlash = 1.0 - beingHides; }
     vec3 q = toLocal(uCamPos + rd * t);
     if (q.y > TOP + 1.0 && rd.y > 0.0) break;
@@ -415,7 +428,8 @@ void main() {
     float far = byTops(q), foot = t * uTanHalfFov * 2.0 / uRes.y;
     vec4 f = shapeAt(q, far, foot);
 
-    float fine = 0.16 + t * 0.0100;
+    // (From high up, where nothing else is in the way, shorter ones: or by day the rims of every hole look strewn with sand.)
+    float fine = 0.16 + t * (0.0100 - 0.0042 * uByPaint);
     float d = f.x, base = f.x, inner = 0.0;
     float ds;
     float body = 0.0;
@@ -447,7 +461,7 @@ void main() {
         ds = max(ds, 0.60 * smoothstep(3.5, 9.0, d));
       }
     }
-    ds = min(ds, end - t + 0.01);
+    ds = max(min(ds, end - t + 0.01), 0.01);
 
     float edge = mix(smoothstep(end, end * 0.72, t), 1.0, uByPaint);
     body *= edge;
@@ -455,19 +469,20 @@ void main() {
     float haze = 0.0024 * exp(-max(q.y - 70.0, 0.0) / 36.0) + 0.0075 * smoothstep(-78.0, -126.0, q.y);
     float byPaint = uByPaint * smoothstep(180.0, 700.0, t);
     haze *= 1.0 - 0.85 * byPaint;               // which has its haze already
-    float sigma = body + haze + f.w * 0.018 * edge;
+    float sigma = 0.5 * (body + before) + haze + f.w * 0.018 * edge;
 
-    bool cloud = body > 0.0;
+    bool cloud = body + before > 0.0;
+    before = body;
     if (cloud) inside++; else inside = 0;
-    if (cloud ? (inside < 3 || (i & 1) == 0) : t + ds - asked > (uFlashOn == 1 ? 1.8 : 4.5)) {
+    if (cloud ? (inside < 3 || (i & 1) == 0) : t - asked > (uFlashOn == 1 ? 1.8 : 4.5)) {
       asked = t;
       // A long stride through clear air is lit as some place along it is, another one every time: asked
       // where it sets out, every change in the number of strides would show as a line across the sky.
-      float some = cloud ? 0.0 : ds * fract(rnd.z + float(i) * 0.61803399);
+      float some = cloud ? 0.0 : -strode * fract(rnd.z + float(i) * 0.61803399);
       vec3 p = cloud ? q : toLocal(uCamPos + rd * (t + some));
       vec3 L = lightAt(p, far, foot);
       vec3 towards = vec3(0.0, 1.0, 0.0);
-      flash = uFlashOn == 1 ? flashLight(p, rd, cloud ? vec2(0.0) : vec2(-some, ds - some), towards) : vec3(0.0);
+      flash = uFlashOn == 1 ? flashLight(p, rd, cloud ? vec2(0.0) : vec2(-strode - some, -some), towards) : vec3(0.0);
       beyond = farLight(p);
       sky = uKeyLight * L.r;
       deep = deepGlow(p.y) * L.g;
@@ -489,7 +504,7 @@ void main() {
       float fineness = d - base;
       float r0 = clamp(g0 + fineness * 0.045, 0.0, 1.0);
       float r1 = clamp(g1 + fineness * 0.060, 0.0, 1.0);
-      float within = exp(-d * 0.16);
+      float within = exp(-max(d, 0.0) * 0.16);
       lit = sky * (0.30 + 0.95 * r0) * (0.45 + 0.55 * within)
           + deep * mix(1.35 - 0.85 * r0, 0.45 + 1.1 * r0, inner) * (0.5 + 0.5 * within)
           + vec3(0.0042, 0.0056, 0.0082) * (0.4 + 0.6 * open) * DROWNED(q.y) * mix(1.0, 0.20 + 2.2 * r0 * within, inner)
@@ -499,14 +514,15 @@ void main() {
       lit = mix(painted, lit, mix(1.0, exp(-max(t - 350.0, 0.0) / 1500.0), byPaint));
     }
 
-    float keep = exp(-sigma * ds);
+    float keep = exp(-sigma * strode);
     float got = through * (1.0 - keep);
     light += lit * got;
     float w = got * (cloud ? 1.0 : 0.15);
-    depthSum += t * w;
+    depthSum += (t - 0.5 * strode) * w;
     depthWeight += w;
     through *= keep;
     t += ds;
+    strode = ds;
   }
 
   if (beingAt < end) through *= 1.0 - 0.26 * beingHides;
@@ -581,8 +597,6 @@ void main() {
   }
   vec4 now = sum / weight;
   if (uFresh == 1) { fragColor = now; return; }
-  m1 /= 9.0;
-  vec4 sigma = sqrt(max(m2 / 9.0 - m1 * m1, vec4(0.0)));
 
   vec2 ndc = vUv * 2.0 - 1.0;
   vec3 rd = normalize(uCamForward + uCamRight * (ndc.x * uAspect * uTanHalfFov) + uCamUp * (ndc.y * uTanHalfFov));
@@ -600,10 +614,23 @@ void main() {
                 - texture(uLastRaw, u1 + o) - texture(uLastRaw, u1 - o) - texture(uLastRaw, u1 + vec2(o.x, -o.y)) - texture(uLastRaw, u1 + vec2(-o.x, o.y));
     past = max(past + change * 0.25 * uRestless, vec4(0.0));
   }
-  vec4 room = sigma * 1.35 + 0.0012;
+  // What may be here goes by the pixels around, in this look and, while the picture hardly moves, in the last one
+  // too: thin cloud is there in one and not in the other, and by one look alone most of what was gathered is lost.
+  float moving = length((uv - vUv) * uFull), calm = smoothstep(4.0, 0.4, moving) * (1.0 - uRestless), many = 9.0;
+  if (calm > 0.0) {
+    ivec2 b = ivec2(floor(uv * uRes - uLastJitter));
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      vec4 s = texelFetch(uLastRaw, clamp(b + ivec2(x, y), ivec2(0), last), 0);
+      m1 += s * calm;
+      m2 += s * s * calm;
+    }
+    many += 9.0 * calm;
+  }
+  m1 /= many;
+  vec4 room = sqrt(max(m2 / many - m1 * m1, vec4(0.0))) * 1.35 + 0.0012;
+  room += 0.45 * abs(past - m1) * calm;
   past = clamp(past, m1 - room, m1 + room);
-  float moving = length((uv - vUv) * uFull);
-  float take = mix(0.035, 0.13, best) + 0.10 * smoothstep(6.0, 60.0, moving) + 0.06 * uRestless;
+  float take = mix(0.035, 0.13, best) * (1.0 - 0.62 * calm) + 0.10 * smoothstep(6.0, 60.0, moving) + 0.06 * uRestless;
   fragColor = mix(past, now, clamp(take, 0.0, 0.6));
 }
 `;
