@@ -529,25 +529,7 @@ const float uBook = 1.0;
 ${CABIN_FORM_GLSL}
 uniform float uOwn;            // whose lights: 0 amber, 1 the green of one's own
 
-vec2 inside(vec3 p) {
-  vec2 res = mapInterior(p);
-  float pan = sdRoundBox(p - vec3(0.0, -0.705, 0.10), vec3(0.200, 0.018, 0.200), 0.024);
-  float post = sdCylinderY(p - vec3(0.0, -0.785, 0.12), 0.050, 0.075);
-  // Its back leans a little.
-  vec3 b = p - vec3(0.0, -0.385, 0.335);
-  b = vec3(b.x, b.y * 0.978 + b.z * 0.208, b.z * 0.978 - b.y * 0.208);
-  float back = sdRoundBox(vec3(b.x * (1.0 + 0.30 * smoothstep(-0.10, 0.30, b.y)), b.yz), vec3(0.182, 0.275, 0.016), 0.022) * 0.85;
-  back = max(back, -(length(b * vec3(1.0, 0.62, 1.0) - vec3(0.0, 0.02, -0.30)) - 0.292));
-  float head = sdRoundBox(b - vec3(0.0, 0.392, -0.008), vec3(0.082, 0.040, 0.014), 0.026);
-  head = min(head, sdBox(vec3(abs(b.x) - 0.040, b.y - 0.32, b.z), vec3(0.006, 0.05, 0.006)));
-  // The straps hang where they were let go.
-  float s = abs(p.x) - 0.085;
-  vec3 st = vec3(s - 0.030 * sin(p.y * 7.0), b.y - 0.03, b.z + 0.046 + 0.012 * sin(p.y * 9.0));
-  float strap = sdBox(st, vec3(0.019, 0.235, 0.0025)) * 0.8;
-  float seat = min(min(pan, post), min(min(back, head), strap));
-  if (seat < res.x) res = vec2(seat, 9.0);
-  return res;
-}
+vec2 inside(vec3 p) { return mapInterior(p); }
 
 void main() {
   vec3 rd = rayDir();

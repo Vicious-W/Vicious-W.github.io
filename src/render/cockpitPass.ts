@@ -137,6 +137,8 @@ const float MAT_THROTTLE_GRIP = 5.0;
 const float MAT_COLLIMATOR = 6.0;
 const float MAT_SCREEN_L = 7.0;
 const float MAT_SCREEN_R = 8.0;
+const float MAT_SEAT = 9.0;
+const float MAT_STRAP = 10.0;
 const float MAT_COVER = 20.0;
 const float MAT_PAPER = 21.0;
 const float MAT_RIBBON = 22.0;
@@ -169,6 +171,32 @@ vec3 toRailLocal(vec3 p) {
   return vec3(q.x * c + q.z * s, q.y, -q.x * s + q.z * c);
 }
 
+// The seat: a pan on a post, a back that leans a little, a rest for the head, and the straps, which hang where
+// they were let go.
+vec2 seatForm(vec3 p) {
+  vec3 q = p - vec3(0.0, -0.705, 0.10);
+  // Padded, sewn across; it gives where one sits.
+  float sewn = 0.0016 * smoothstep(0.010, 0.0, abs(mod(q.z + 0.040, 0.080) - 0.040));
+  float dip = 0.012 * exp(-dot(q.xz, q.xz) * 26.0);
+  float pan = (length(max(abs(q + vec3(0.0, dip, 0.0)) - vec3(0.200, 0.018, 0.200), 0.0)) - 0.024 + sewn) * 0.9;
+  float post = sdCylinderY(p - vec3(0.0, -0.785, 0.12), 0.050, 0.075);
+  vec3 b = p - vec3(0.0, -0.385, 0.335);
+  b = vec3(b.x, b.y * 0.978 + b.z * 0.208, b.z * 0.978 - b.y * 0.208);
+  vec3 bw = vec3(b.x * (1.0 + 0.30 * smoothstep(-0.10, 0.30, b.y)), b.yz);
+  float across = 0.0016 * smoothstep(0.010, 0.0, abs(mod(b.y + 0.045, 0.090) - 0.045)) * step(b.z, 0.0);
+  float back = (length(max(abs(bw) - vec3(0.182, 0.275, 0.016), 0.0)) - 0.022 + across) * 0.85;
+  back = max(back, -(length(b * vec3(1.0, 0.62, 1.0) - vec3(0.0, 0.02, -0.30)) - 0.292));
+  float head = length(max(abs(b - vec3(0.0, 0.392, -0.008)) - vec3(0.082, 0.040, 0.014), 0.0)) - 0.026;
+  head = min(head, sdBox(vec3(abs(b.x) - 0.040, b.y - 0.32, b.z), vec3(0.006, 0.05, 0.006)));
+  float s = abs(p.x) - 0.085;
+  vec3 st = vec3(s - 0.030 * sin(p.y * 7.0), b.y - 0.03, b.z + 0.046 + 0.012 * sin(p.y * 9.0));
+  float strap = sdBox(st, vec3(0.019, 0.235, 0.0025)) * 0.8;
+  // Their buckles, at the lower ends.
+  strap = min(strap, sdBox(st + vec3(0.0, 0.235, 0.002), vec3(0.015, 0.024, 0.005)) * 0.8);
+  float seat = min(min(pan, post), min(back, head));
+  return strap < seat ? vec2(strap, MAT_STRAP) : vec2(seat, MAT_SEAT);
+}
+
 // Returns vec2(signedDistance, materialId) for grounded hard-sci-fi interior hardware.
 // Uses mathematically exact bounding-box branch guards to minimize ALU/register pressure at 2560x1600!
 vec2 mapInterior(vec3 p) {
@@ -179,12 +207,6 @@ vec2 mapInterior(vec3 p) {
   vec3 pfScaled = vec3(pf.x, pf.y, pf.z * 0.78);
   float dFloor = sdOctagonY(pfScaled, 0.62, 0.056) - 0.008;
 
-  // Low structural rear seat frame lip (skip unless near rear)
-  if (p.z > 0.16) {
-    float dSeat = sdBox(p - vec3(0.0, -0.785, 0.39), vec3(0.31, 0.065, 0.13)) - 0.008;
-    dFloor = min(dFloor, dSeat);
-  }
-
   // Heavy chamfered struts bolting elevated front console & throttle pedestal solidly down into floor deck
   vec3 pSym = vec3(abs(p.x), p.y, p.z);
   float dStrutSide = sdCapsule(pSym, vec3(0.29, -0.835, -0.75), vec3(0.325, -0.505, -0.885), 0.026);
@@ -192,6 +214,10 @@ vec2 mapInterior(vec3 p) {
   dFloor = min(dFloor, min(dStrutSide, dStrutCenter));
 
   vec2 res = vec2(dFloor, MAT_PEDESTAL);
+  if (sdBox(p - vec3(0.0, -0.42, 0.17), vec3(0.25, 0.51, 0.30)) < res.x) {
+    vec2 seat = seatForm(p);
+    if (seat.x < res.x) res = seat;
+  }
 
   // Heavy chamfered octagonal Gravity Core collar, cavity & angled floor louvers (strictly guarded y < -0.76!)
   if (p.y < -0.76 && p.z < -0.34 && p.z > -0.78 && abs(p.x) < 0.24) {
@@ -203,6 +229,9 @@ vec2 mapInterior(vec3 p) {
     float dWellCut = max(rCore - 0.140, -(pc.y + 0.036));
     res.x = max(res.x, -dWellCut);
 
+    // No stride may pass over the thin slats: at most as far as to where they are looked for.
+    float toSlats = max(rCore - 0.146, max(pc.y - 0.018, -0.032 - pc.y));
+    if (toSlats > 0.0) res.x = min(res.x, toSlats + 0.004);
     // 5 heavy dark angled structural shielding louver slats spanning across the recessed well
     if (rCore < 0.146 && pc.y > -0.032 && pc.y < 0.018) {
       float slatPeriod = 0.048;
@@ -850,6 +879,19 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
     albedo = vec3(0.016, 0.018, 0.022) * (0.88 + 0.22 * grain) * (1.0 - 0.45 * seam) * (1.0 - 0.55 * boltDimple);
     rough = 0.72;
     metal = 0.30;
+  } else if (matId == MAT_SEAT) {
+    // Heavy cloth, worn shiny where one leans.
+    vec3 b = p * 620.0;
+    float weave = 0.5 + 0.25 * (sin(b.x) * sin(b.y + b.z * 0.7) + sin(b.x * 0.71 + b.z) * sin(b.y * 0.83));
+    float worn = noise2(p.xy * 9.0 + p.z * 5.0);
+    albedo = vec3(0.046, 0.043, 0.041) * (0.72 + 0.42 * weave) * (0.80 + 0.40 * worn);
+    rough = 0.88;
+    metal = 0.0;
+  } else if (matId == MAT_STRAP) {
+    float ribs = 0.5 + 0.5 * sin(p.x * 1900.0);
+    albedo = vec3(0.080, 0.064, 0.040) * (0.75 + 0.35 * ribs);
+    rough = 0.80;
+    metal = 0.0;
   } else if (matId == MAT_CONSOLE) {
     // Matte dark anodized aerospace aluminum with brushed micro-grain & corner hex fasteners
     float grain = noise2(p.xz * 190.0 + p.y * 80.0) * 0.6 + noise2(p.xy * 360.0) * 0.4;
@@ -980,6 +1022,16 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
   vec3 holoCol = mix(COL_RADAR, COL_CRIMSON, clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket) * 0.65);
   vec3 holoRad = holoCol * (0.045 * avionicsPower() / dHolo2);
   col += (albedo * ndlH + f0 * specH) * holoRad * (0.55 + 0.45 * ao);
+
+  // The two screens shine at whoever sits there.
+  if (matId == MAT_SEAT || matId == MAT_STRAP) {
+    for (int k = 0; k < 2; k++) {
+      vec3 to = vec3(k == 0 ? -0.330 : 0.330, -0.440, -0.868) - p;
+      float dd = dot(to, to);
+      to /= sqrt(dd);
+      col += albedo * mix(holoCol, vec3(0.30, 0.36, 0.33), 0.45) * (0.34 * avionicsPower() * (0.04 + 0.96 * pow(max(dot(n, to), 0.0), 1.6)) / (0.055 + dd)) * ao;
+    }
+  }
 
   // The notebook's own lamp: a warm pool of light on it, and next to nothing beyond.
   if (uBookLight > 0.002) {
@@ -1312,9 +1364,13 @@ void main() {
   vec3 invRd = 1.0 / safeRd;
   vec2 boxHit = intersectBox(vec3(0.0), invRd, SOLID_BMIN, SOLID_BMAX);
 
-  if (boxHit.y > max(boxHit.x, 0.0)) {
-    float t = max(0.06, boxHit.x);
-    float tMax = min(boxHit.y, 1.54);
+  // And another for what stands up behind one: the back of the seat.
+  vec2 behind = intersectBox(vec3(0.0), invRd, vec3(-0.24, -0.32, 0.17), vec3(0.24, 0.10, 0.46));
+  bool low = boxHit.y > max(boxHit.x, 0.0), high = behind.y > max(behind.x, 0.0);
+
+  if (low || high) {
+    float t = max(0.06, min(low ? boxHit.x : 1e9, high ? behind.x : 1e9));
+    float tMax = min(max(low ? boxHit.y : 0.0, high ? behind.y : 0.0), 1.54);
     float hitMat = -1.0;
 
     for (int i = 0; i < 32; i++) {
