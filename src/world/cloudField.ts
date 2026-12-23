@@ -138,9 +138,10 @@ vec4 cloudField(vec3 q) {
   float base = 41.0 - 3.0 * mass - 4.2 * pouch;
   float deck = min(top - h, h - base);
   // Openings: wide wells where one looks from the sky down into the hollow.
-  // Elsewhere they are drawn out along the wind, and their edges are torn.
-  float gap = swells(vec3(qa.x * (1.0 - 0.45 * away), 0.0, qa.z * (1.0 + 0.25 * away)) + 211.0, 560.0) - 2.4 * beside - 0.8 * even + 0.25 * wild;
-  deck = smin(deck, (0.62 - gap) * 26.0 + dome * (4.0 + 6.0 * away) + knob * 4.5 * away, 12.0);
+  // Elsewhere they are drawn out along the wind, and their edges are torn. They widen upwards and lean this way
+  // and that: with upright walls they looked like shafts, and from the side like doors.
+  float gap = swells(vec3(qa.x * (1.0 - 0.45 * away), h * 1.3, qa.z * (1.0 + 0.25 * away)) + 211.0, 560.0) - 2.4 * beside - 0.8 * even + 0.25 * wild;
+  deck = smin(deck, (0.62 - gap) * 26.0 + 0.20 * (58.0 - h) + dome * (5.5 + 4.5 * away) + knob * (2.0 + 2.5 * away), 12.0);
   // Canyons, winding between the thunderheads.
   float ridge = abs(swells(vec3(qa.x * 0.62, h * 0.12, qa.z) + 97.0, 760.0)) + 1.4 * beside + 0.45 * even;
   deck = smin(deck, ridge * 46.0 - 8.0 - 0.16 * max(h - 40.0, 0.0) + knob * 2.6, 10.0);
@@ -160,10 +161,12 @@ vec4 cloudField(vec3 q) {
   float columns = -60.0;
   float u = clamp((h + 30.0) / 70.0, 0.0, 1.0);
   float flare = 1.0 + 2.6 * pow(u, 6.0) + 1.9 * pow(1.0 - u, 5.0);
+  // They sway on their way up, each its own way, so what one sees between two of them is no window.
+  vec2 stood = at + 6.0 * vec2(swells(vec3(qa.x, h * 1.7, qa.z) + 13.0, 200.0), swells(vec3(qa.z, h * 1.7, qa.x) + 83.0, 200.0));
   for (int i = 0; i < ${COLUMNS.length}; i++) {
     vec4 c = vec4[](${COLUMNS.map((c) => `vec4(${c.map((v) => f(v)).join(', ')})`).join(', ')})[i];
-    vec2 d = at - c.xy - vec2(c.w, -0.6 * c.w) * (h - 4.0);
-    columns = max(columns, c.z * flare - length(d));
+    vec2 d = stood - c.xy - vec2(c.w, -0.6 * c.w) * (h - 4.0);
+    columns = max(columns, c.z * mix(1.0, flare, 0.65 + 0.7 * fract(c.x * 0.371)) - length(d));
   }
   // Farther off, one column to a cell of 150 km, or none.
   if (length(at - vec2(10.0, -270.0)) > 250.0) {
@@ -173,8 +176,8 @@ vec4 cloudField(vec3 q) {
       vec3 r = hash32(id);
       vec2 c = (id + 0.2 + 0.6 * r.xy) * 150.0;
       if (r.z > 0.6 || length(c - vec2(10.0, -270.0)) < 262.0) continue;
-      vec2 d = at - c - (r.xy - 0.5) * 0.3 * (h - 4.0);
-      columns = max(columns, (6.0 + 12.0 * r.z) * flare - length(d));
+      vec2 d = stood - c - (r.xy - 0.5) * 0.3 * (h - 4.0);
+      columns = max(columns, (6.0 + 12.0 * r.z) * mix(1.0, flare, 0.65 + 0.7 * r.x) - length(d));
     }
   }
   if (columns > -40.0) columns += (dome * 2.6 + knob * 1.9) * (0.7 + 0.6 * u);
