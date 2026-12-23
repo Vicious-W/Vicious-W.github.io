@@ -302,6 +302,7 @@ export class FlightController {
     const steps = Math.min(5000, Math.max(0, Math.floor(tSeconds / dt)));
     for (let i = 0; i < steps; i++) {
       this.stepAutoNav(dt);
+      this.speedKmS = len3(this.vel);
       this.elapsed += dt;
     }
     this.lookYawOffset = 0;
