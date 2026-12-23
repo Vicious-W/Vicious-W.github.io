@@ -102,9 +102,9 @@ vec3 deepSky(vec3 rd) {
     float dust = clamp(0.85 * lanes + 0.9 * smoothstep(0.51, 0.60, n1 * 0.5 + n2 * 0.35 + n3 * 0.15), 0.0, 1.0) * exp(-b * b * 80.0);
     float light = band * (0.40 + 0.60 * core) * (0.72 + 0.56 * (cloudy(u * 1.6 + 0.33) - 0.5) + 0.5 * (n3 - 0.5)) * (1.0 - 0.90 * dust);
     float shown = min(uStars, 1.0);
-    col += mix(vec3(0.0135, 0.0150, 0.0190), vec3(0.0240, 0.0205, 0.0165), core) * max(light, 0.0) * shown;
+    col += mix(vec3(0.0195, 0.0215, 0.0270), vec3(0.0340, 0.0290, 0.0235), core) * max(light, 0.0) * shown;
     float grains = band * (0.35 + 0.65 * core) * (1.0 - 0.94 * dust);
-    col += stars(rd, 263.0, 0.62 * grains, 0.30 * shown) + stars(rd, 397.0, 0.75 * grains, 0.17 * shown);
+    col += stars(rd, 263.0, 0.62 * grains, 0.40 * shown) + stars(rd, 397.0, 0.75 * grains, 0.24 * shown);
   }
   float many = 0.35 + 0.65 * exp(-b * b * 14.0);
   col += stars(rd, 46.0, 0.10, 1.25 * uStars);

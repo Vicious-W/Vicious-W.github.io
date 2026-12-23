@@ -16,12 +16,20 @@ const EACH = 9;
 /** How far off blocks are drawn, km: beyond, the sheet itself takes over (skyPass.ts). */
 export const RING_REACH_KM = RING_REACH_ICE_KM;
 
-/** Meshes of rising fineness: how far off each is used from (km), its subdivision. */
+/**
+ * Meshes of rising fineness: how far off each is used from (km), and how often its sides are cut in two. In
+ * every cell the first block is the big one (over two metres, up to twelve): there are few of them, and they
+ * are drawn by themselves with far finer meshes, or one would see their corners from afar.
+ */
 const LEVELS = [
-  { from: 0.24, to: RING_REACH_KM, fine: 0 },
-  { from: 0.09, to: 0.24, fine: 1 },
-  { from: 0.036, to: 0.09, fine: 3 },
-  { from: 0, to: 0.036, fine: 5 },
+  { big: false, from: 0.15, to: RING_REACH_KM, fine: 0 },
+  { big: false, from: 0.045, to: 0.15, fine: 1 },
+  { big: false, from: 0.013, to: 0.045, fine: 3 },
+  { big: false, from: 0, to: 0.013, fine: 5 },
+  { big: true, from: 0.42, to: RING_REACH_KM, fine: 1 },
+  { big: true, from: 0.17, to: 0.42, fine: 3 },
+  { big: true, from: 0.055, to: 0.17, fine: 4 },
+  { big: true, from: 0, to: 0.055, fine: 5 },
 ];
 
 /** A block's shape: how far out its surface is in a direction. */
@@ -29,7 +37,8 @@ const SHAPE_GLSL = `
 float shapeOf(vec3 n, vec3 seed) {
   float a = (textureLod(uShapeTex, n * 0.17 + seed, 0.0).g - 0.5) * 1.45;
   float b = (textureLod(uShapeTex, n * 0.34 + seed * 1.7, 0.0).r - 0.5) * 0.75;
-  return 1.0 + clamp(a + b, -0.5, 0.6);
+  float c = (textureLod(uShapeTex, n * 0.95 + seed * 2.3, 0.0).r - 0.5) * 0.20;
+  return 1.0 + clamp(a + b, -0.5, 0.6) + c;
 }
 `;
 
@@ -52,6 +61,7 @@ uniform vec3 uRight, uUp, uForward;     // in the frame of the rings
 uniform vec2 uLens;
 uniform vec3 uWay;                      // the way the craft goes, in that frame
 uniform bool uFine;                     // a mesh fine enough to carry the shape's own slope
+uniform bool uBig;                      // the first block of every cell, or all the others
 out vec3 vFace;                         // which way the surface looks, before it was turned (if so)
 out vec3 vAt;                           // from the eye, in the frame of the rings, km
 out vec3 vDir;                          // on the block, before it was turned
@@ -82,19 +92,21 @@ vec4 smoothTex(vec3 p) {
   return mix(low, high, g0.z);
 }
 float smoothShape(vec3 n, vec3 seed) {
-  return 1.0 + clamp((smoothTex(n * 0.17 + seed).g - 0.5) * 1.45 + (smoothTex(n * 0.34 + seed * 1.7).r - 0.5) * 0.75, -0.5, 0.6);
+  return 1.0 + clamp((smoothTex(n * 0.17 + seed).g - 0.5) * 1.45 + (smoothTex(n * 0.34 + seed * 1.7).r - 0.5) * 0.75, -0.5, 0.6)
+    + (textureLod(uShapeTex, n * 0.95 + seed * 2.3, 0.0).r - 0.5) * 0.20;
 }
 vec3 dice(ivec2 c, int n) { return vec3(mixed(uvec3(c + 4194304, n)) >> 8u) / 16777215.0; }
 
 void main() {
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  int cell = gl_InstanceID / ${EACH}, k = gl_InstanceID % ${EACH};
+  int cell = uBig ? gl_InstanceID : gl_InstanceID / ${EACH - 1}, k = uBig ? 0 : 1 + gl_InstanceID % ${EACH - 1};
   ivec2 ij = ivec2(cell % uSide, cell / uSide) - uSide / 2;
   ivec2 id = uCell + ij;
   vec3 a = dice(id, k * 4), b = dice(id, k * 4 + 1), c = dice(id, k * 4 + 2), d = dice(id, k * 4 + 3);
   if (d.x > uDensity) return;
   // Many small ones, few big.
-  float size = min(0.00072 * pow(max(b.x, 0.003), -0.52), 0.0115);
+  float share = (k == 0 ? b.x : 1.0 + ${(EACH - 1).toFixed(1)} * b.x) / ${EACH.toFixed(1)};
+  float size = min(0.00072 * pow(max(share, 0.003), -0.52), 0.0115);
   float deep = (a.z + b.y + b.z) * 0.6667 - 1.0;
   vec3 at = vec3((vec2(ij) + a.xy - uFrac) * ${f(CELL)}, deep * ${f(RING_THICK_KM * 1.9)} - uHeight);
   // They bob and drift a little.
@@ -111,6 +123,12 @@ void main() {
     if (off < room) at = uWay * along + (off > 1e-5 ? beside / off : normalize(cross(uWay, vec3(d.y, d.z, c.x) - 0.5))) * room;
   }
 
+  // Out of view: before its shape is worked out, which is what costs.
+  float reach = size * 2.3;
+  vec3 eye = vec3(dot(at, uRight), dot(at, uUp), dot(at, uForward));
+  vec2 rim = max(eye.z, 0.0) * uLens + reach * sqrt(1.0 + uLens * uLens);
+  if (eye.z < -reach || abs(eye.x) > rim.x || abs(eye.y) > rim.y) return;
+
   // Its shape: long or flat, with great dents; then turned about.
   vec3 seed = c * 7.0 + d * 3.0;
   vec3 axes = 0.72 + 0.56 * vec3(d.y, d.z, c.x);
@@ -119,7 +137,7 @@ void main() {
   vec3 p = n * axes * r;
   vFace = vec3(0.0);
   if (uFine) {
-    const float E = 0.05;
+    const float E = 0.035;
     vec3 g = (vec3(smoothShape(normalize(n + vec3(E, 0.0, 0.0)), seed), smoothShape(normalize(n + vec3(0.0, E, 0.0)), seed), smoothShape(normalize(n + vec3(0.0, 0.0, E)), seed)) - r) / E;
     g -= n * dot(g, n);
     vFace = normalize((n * r - g) / axes);
@@ -187,21 +205,23 @@ void main() {
   vec3 rough = k1 * 3.4 * lean(m, 7.5, h1);
   if (k2 > 0.0) { h2 = lumps(m, 1.7); rough += k2 * 2.6 * lean(m, 1.7, h2); }
   if (k3 > 0.0) { h3 = lumps(m, 0.42); rough += k3 * 1.8 * lean(m, 0.42, h3); }
-  n = normalize(n - (rough - n * dot(rough, n)) * 2.1);
+  n = normalize(n - (rough - n * dot(rough, n)) * 1.25);
   n = vTurn * n;
   if (dot(n, view) > 0.05) n = normalize(n - view * (dot(n, view) - 0.05));
 
   float pale = smoothstep(0.30, 0.68, 0.5 * h1 + 0.3 * h2 + 0.2 * h3 + 0.10 * (vOwn.z - 0.5));
-  vec3 ice = mix(vec3(0.40, 0.365, 0.335), vec3(0.74, 0.745, 0.76), pale);
-  // Dark where the lumps meet.
-  ice *= mix(1.0, smoothstep(0.18, 0.55, h1), 0.45 * k1) * mix(1.0, smoothstep(0.15, 0.55, h2), 0.40 * k2) * mix(1.0, smoothstep(0.10, 0.55, h3), 0.30 * k3);
+  // Old snow, a little soiled: what one sees of its lumps is light and shade, not a pattern painted on it.
+  vec3 ice = mix(vec3(0.53, 0.505, 0.48), vec3(0.735, 0.74, 0.755), pale);
+  // Darker where the lumps meet.
+  ice *= mix(1.0, smoothstep(0.14, 0.50, h1), 0.26 * k1) * mix(1.0, smoothstep(0.12, 0.50, h2), 0.22 * k2) * mix(1.0, smoothstep(0.08, 0.50, h3), 0.16 * k3);
 
   // The sun has to come through the ice on its side of the sheet; what is lit there lights the rest.
   float before = 0.5 - 0.5 * vOwn.w * sign(SUN.z);   // the share of the sheet between it and the sun
   float through = exp(-1.5 * uDensity * before);
   float mu = dot(n, SUN);
   vec3 sun = vec3(1.32, 1.24, 1.12) * uSun;
-  vec3 light = sun * through * (max(mu, 0.0) + 0.05 * smoothstep(-0.6, 0.4, mu));
+  // It is not quite solid: the light creeps a little way round into the shade.
+  vec3 light = sun * through * (max(0.93 * mu + 0.07, 0.0) + 0.05 * smoothstep(-0.7, 0.4, mu));
   // Thin edges of ice let it through.
   light += sun * through * 0.16 * pow(max(dot(view, SUN), 0.0), 3.0) * pow(1.0 - abs(dot(n, view)), 2.0);
   float below = 0.5 + 0.5 * n.z * sign(SUN.z);
@@ -261,7 +281,7 @@ export class RingPass {
   private lay: WebGLProgram;
   private u: UniformCache;
   private uLay: UniformCache;
-  private meshes: { vao: WebGLVertexArrayObject; count: number; buffers: WebGLBuffer[] }[] = [];
+  private meshes = new Map<number, { vao: WebGLVertexArrayObject; count: number; buffers: WebGLBuffer[] }>();
   private fbo: WebGLFramebuffer;
   private colour: WebGLTexture | null = null;
   private depth: WebGLRenderbuffer | null = null;
@@ -273,8 +293,8 @@ export class RingPass {
     this.u = new UniformCache(gl, this.program);
     this.uLay = new UniformCache(gl, this.lay);
     this.fbo = gl.createFramebuffer()!;
-    for (const level of LEVELS) {
-      const { points, index } = ball(level.fine);
+    for (const fine of [0, 1, 3, 4, 5]) {
+      const { points, index } = ball(fine);
       const vao = gl.createVertexArray()!;
       gl.bindVertexArray(vao);
       const buffers = [gl.createBuffer()!, gl.createBuffer()!];
@@ -284,7 +304,7 @@ export class RingPass {
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers[1]);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
-      this.meshes.push({ vao, count: index.length, buffers });
+      this.meshes.set(fine, { vao, count: index.length, buffers });
     }
     gl.bindVertexArray(null);
   }
@@ -349,15 +369,17 @@ export class RingPass {
     gl.uniform1f(u.loc('uSun'), p.at.sun);
     gl.uniform3fv(u.loc('uPlanetAt'), inRing(p.toPlanet).map((v) => v * p.shine));
     gl.uniform3fv(u.loc('uGlow'), p.glow);
-    LEVELS.forEach((level, i) => {
-      if (level.to < Math.abs(p.at.h) - RING_THICK_KM * 2) return;
+    for (const level of LEVELS) {
+      if (level.to < Math.abs(p.at.h) - RING_THICK_KM * 2) continue;
+      const mesh = this.meshes.get(level.fine)!;
       const side = 2 * Math.ceil(level.to / CELL) + 1;
       gl.uniform1i(u.loc('uSide'), side);
       gl.uniform2f(u.loc('uRange'), level.from, level.to);
       gl.uniform1i(u.loc('uFine'), level.fine >= 3 ? 1 : 0);
-      gl.bindVertexArray(this.meshes[i].vao);
-      gl.drawElementsInstanced(gl.TRIANGLES, this.meshes[i].count, gl.UNSIGNED_SHORT, 0, rehearsal ? 1 : side * side * EACH);
-    });
+      gl.uniform1i(u.loc('uBig'), level.big ? 1 : 0);
+      gl.bindVertexArray(mesh.vao);
+      gl.drawElementsInstanced(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0, rehearsal ? 1 : side * side * (level.big ? 1 : EACH - 1));
+    }
     gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray(null);
   }
@@ -377,7 +399,7 @@ export class RingPass {
 
   dispose(): void {
     const gl = this.gl;
-    for (const m of this.meshes) {
+    for (const m of this.meshes.values()) {
       gl.deleteVertexArray(m.vao);
       m.buffers.forEach((b) => gl.deleteBuffer(b));
     }
