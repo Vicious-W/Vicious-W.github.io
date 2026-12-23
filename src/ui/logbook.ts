@@ -63,7 +63,7 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
     id: 'uap_monolith',
     title: '无尾流非人构体',
     tag: '仪表失真记录',
-    body: '在狂暴垂直风切变中静悬或无声掠过的暗色几何体。表面无接缝、无推进羽流、无气动激波，雷达截面恒为零。抵近时舱内高度、气压与速度读数成片跳变失锁，驶离后才自行恢复。',
+    body: '一个暗色的几何体。风在它四周撕扯，它不晃，也没有声音。表面没有缝，没有喷流，雷达上什么都没有。靠近它的时候，高度、气压、速度一起乱跳；离开之后，又都自己好了。',
     wavePath:
       'M 2 14 L 54 14 L 54 24 L 57 3 L 59 14 L 126 14 L 126 4 L 128 24 L 130 14 L 182 14',
   },
@@ -85,7 +85,7 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
     id: 'empty_pod',
     title: '静风隙中的二号球舱',
     tag: '深层目视确认',
-    body: '李君驾驶的二号球形玻璃泡飞行器，静悬于无底云峡的静风隙间。壳体完好无损，暗琥珀仪表仍在低频闪烁，舱门密封锁未被破坏。舱内空无一人。',
+    body: '是李君的二号球舱，悬在云峡里一处没有风的地方。壳体完好，舱门从里面锁着，琥珀色的仪表还在一明一暗。舱内空无一人。',
     wavePath:
       'M 2 14 L 44 14 L 48 11 L 52 14 L 90 14 L 94 11 L 98 14 L 136 14 L 140 11 L 144 14 L 182 14',
   },
@@ -93,7 +93,7 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
     id: 'radio_echo',
     title: '失真长波回响',
     tag: '超高压层杂音',
-    body: '强电磁干扰底噪里反复浮现的断续呼叫，声纹与李君高度吻合，却夹杂着尚未到达的深度报数。关闭接收增益后，舱壁玻璃共振里似乎仍残留着那段节拍。',
+    body: '底噪里反复浮出断续的呼叫。声纹和李君吻合，夹在里面的，却是还没有到过的深度报数。关掉接收之后，玻璃里好像还留着那段节拍。',
     wavePath:
       'M 2 14 L 16 14 L 20 8 L 24 19 L 28 10 L 32 18 L 36 14 L 66 14 L 70 4 L 74 24 L 78 7 L 82 20 L 86 14 L 122 14 L 126 10 L 130 17 L 134 14 L 182 14',
   },
@@ -101,7 +101,7 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
     id: 'abyss_source',
     title: '不可归类的深渊源头',
     tag: '坐标失效',
-    body: '常规气压曲线在此处悄然断裂。深度、方向与重力参照不再服从人类仪表的刻度。它既不回应，也不驱逐——只是先于所有语言存在于此。',
+    body: '气压在这里掉回到两个多大气压。深度、方向、重力，仪表各说各的，没有两样对得上。它不回应，也不赶我走。我在它面前停了很久，想不出该量什么。',
     wavePath:
       'M 2 14 L 30 14 L 34 14 Q 60 14 70 14 T 92 14 T 114 14 L 182 14',
   },
@@ -125,7 +125,7 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
     id: 'abyss_origin',
     title: '不可归类的深渊源头',
     tag: '坐标失效',
-    body: '常规气压曲线在此处悄然断裂。深度、方向与重力参照不再服从人类仪表的刻度。它既不回应，也不驱逐——只是先于所有语言存在于此。',
+    body: '气压在这里掉回到两个多大气压。深度、方向、重力，仪表各说各的，没有两样对得上。它不回应，也不赶我走。我在它面前停了很久，想不出该量什么。',
     wavePath:
       'M 2 14 L 30 14 L 34 14 Q 60 14 70 14 T 92 14 T 114 14 L 182 14',
   },
@@ -500,7 +500,7 @@ const LOGBOOK_CSS = `
   color: #362f26;
 }
 .nf-page-code {
-  font-family: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: "Cascadia Mono", Consolas, "Noto Sans SC", "Microsoft YaHei UI", monospace;
   font-size: 9.5px;
   letter-spacing: 0.1em;
   color: #5b5245;
@@ -546,7 +546,7 @@ const LOGBOOK_CSS = `
   color: #1a1713;
 }
 .nf-nb-date {
-  font-family: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: "Cascadia Mono", Consolas, "Noto Sans SC", "Microsoft YaHei UI", monospace;
   font-size: 9.5px;
   letter-spacing: 0.08em;
   color: #655b4d;
@@ -555,11 +555,19 @@ const LOGBOOK_CSS = `
   color: #245a3d;
   font-weight: 600;
 }
+/* What is written by hand, in blue-black ink on the lines of the paper. */
 .nf-nb-p {
-  font-size: 12.4px;
-  line-height: 1.82;
-  color: #221e19;
+  font-family: "KaiTi", "STKaiti", "Kaiti SC", "LXGW WenKai", "Noto Serif SC", serif;
+  font-size: 14.8px;
+  line-height: 24px;
+  color: #1e222c;
   text-align: justify;
+}
+.nf-page svg text[font-family="serif"] {
+  font-family: "KaiTi", "STKaiti", "Kaiti SC", "LXGW WenKai", "Noto Serif SC", serif;
+}
+.nf-page svg text[font-family="monospace"] {
+  font-family: "Cascadia Mono", Consolas, "KaiTi", "STKaiti", "Noto Sans SC", "Microsoft YaHei UI", monospace;
 }
 
 .nf-nb-margin-note {
@@ -567,14 +575,16 @@ const LOGBOOK_CSS = `
   padding: 5px 9px;
   border-left: 2px solid #883124;
   background: rgba(136, 49, 36, 0.065);
-  font-size: 10.8px;
-  line-height: 1.62;
+  font-family: "KaiTi", "STKaiti", "Kaiti SC", "LXGW WenKai", "Noto Serif SC", serif;
+  font-size: 13.4px;
+  line-height: 1.5;
   color: #6b261c;
 }
 .nf-nb-pencil-note {
   margin-top: 8px;
-  font-size: 11px;
-  line-height: 1.65;
+  font-family: "KaiTi", "STKaiti", "Kaiti SC", "LXGW WenKai", "Noto Serif SC", serif;
+  font-size: 13.4px;
+  line-height: 1.5;
   color: #4a443b;
 }
 
@@ -601,10 +611,10 @@ const LOGBOOK_CSS = `
 }
 .nf-ctrl-row {
   display: grid;
-  grid-template-columns: 118px 1fr;
+  grid-template-columns: 104px 1fr;
   gap: 8px;
   align-items: baseline;
-  padding-bottom: 4px;
+  padding-bottom: 3px;
   border-bottom: 1px dashed rgba(68, 60, 48, 0.22);
 }
 .nf-ctrl-row:last-child {
@@ -612,11 +622,11 @@ const LOGBOOK_CSS = `
   padding-bottom: 0;
 }
 .nf-ctrl-key {
-  font-family: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.2px;
+  font-family: "Cascadia Mono", Consolas, "Noto Sans SC", "Microsoft YaHei UI", monospace;
+  font-size: 9.8px;
   font-weight: 600;
   color: #1c1814;
-  padding: 1px 6px;
+  padding: 1px 5px;
   border: 1px solid rgba(52, 45, 36, 0.42);
   border-radius: 2px;
   background: rgba(255, 250, 238, 0.26);
@@ -625,8 +635,9 @@ const LOGBOOK_CSS = `
   white-space: nowrap;
 }
 .nf-ctrl-desc {
-  font-size: 11.2px;
-  line-height: 1.45;
+  font-family: "KaiTi", "STKaiti", "Kaiti SC", "LXGW WenKai", "Noto Serif SC", serif;
+  font-size: 13.6px;
+  line-height: 1.32;
   color: #28231d;
 }
 .nf-ctrl-desc strong {
@@ -650,12 +661,13 @@ const LOGBOOK_CSS = `
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 10.8px;
-  line-height: 1.42;
+  font-family: "KaiTi", "STKaiti", "Kaiti SC", "LXGW WenKai", "Noto Serif SC", serif;
+  font-size: 13px;
+  line-height: 1.32;
   color: #3a342c;
 }
 .nf-ink-sym {
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: "Cascadia Mono", Consolas, "Noto Sans SC", "Microsoft YaHei UI", monospace;
   font-size: 12px;
   font-weight: 700;
   width: 24px;
@@ -684,7 +696,7 @@ const LOGBOOK_CSS = `
   color: #544c40;
 }
 .nf-live-val {
-  font-family: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: "Cascadia Mono", Consolas, "Noto Sans SC", "Microsoft YaHei UI", monospace;
   font-size: 10.6px;
   font-weight: 700;
   color: #1c1915;
@@ -757,7 +769,7 @@ const LOGBOOK_CSS = `
   margin: 3px 0;
 }
 .nf-slot-blank-status {
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: "Cascadia Mono", Consolas, "Noto Sans SC", "Microsoft YaHei UI", monospace;
   font-size: 9.5px;
   letter-spacing: 0.08em;
   color: #6b6152;
@@ -785,7 +797,7 @@ const LOGBOOK_CSS = `
   z-index: 4;
 }
 .nf-page-num {
-  font-family: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: "Cascadia Mono", Consolas, "Noto Sans SC", "Microsoft YaHei UI", monospace;
   font-size: 10px;
   letter-spacing: 0.16em;
   color: #554c3f;
@@ -1458,7 +1470,7 @@ export class PersonalLogbook {
               <line x1="0" y1="14" x2="184" y2="14" stroke="rgba(76,66,54,0.28)" stroke-width="0.7" stroke-dasharray="2 3"/>
               <path d="${entry.wavePath}" stroke="#245a3d" stroke-width="1.25" stroke-linejoin="round"/>
             </svg>
-            <p class="nf-nb-p" style="font-size:11.6px;line-height:1.72;">${entry.body}</p>
+            <p class="nf-nb-p">${entry.body}</p>
           </div>
         `;
       })
@@ -1535,7 +1547,7 @@ export class PersonalLogbook {
                       <span class="nf-nb-heading">一 · A-III 营地</span>
                       <span class="nf-nb-date">DAY 214</span>
                     </div>
-                    <p class="nf-nb-p">探索队在星系 A 的第三颗类地行星刚立稳营地。所有人都在测绘浅海、矿脉与薄大气，没人急着去碰外轨那颗巨型气态行星。晴夜抬头时，它沉沉悬在星海一侧，暗得近乎吞光，只有云渊深处偶有大陆尺度的闪电无声跳动。</p>
+                    <p class="nf-nb-p">探索队在星系 A 的第三颗类地行星刚立稳营地。所有人都在测绘浅海、矿脉与薄大气，没人急着去碰外轨那颗巨型气态行星。晴夜抬头时，它沉沉悬在星海一侧，背着光的那一面暗得近乎吞光，只有云渊深处偶有大陆尺度的闪电无声跳动。</p>
                   </div>
 
                   <div class="nf-nb-entry">
@@ -1598,7 +1610,7 @@ export class PersonalLogbook {
                       <line x1="223" y1="55" x2="229" y2="61" stroke="#883124" stroke-width="1"/>
                       <line x1="229" y1="55" x2="223" y2="61" stroke="#883124" stroke-width="1"/>
                       <line x1="196" y1="84" x2="221" y2="64" stroke="#883124" stroke-opacity="0.7" stroke-width="0.8"/>
-                      <text x="66" y="91" fill="#7c2d22" font-size="10" font-family="serif">李君的二号舱？（4.2 秒一次）</text>
+                      <text x="66" y="91" fill="#7c2d22" font-size="11.8" font-family="serif">李君的二号舱？（4.2 秒一次）</text>
                     </svg>
                   </div>
                 </div>
@@ -1619,7 +1631,7 @@ export class PersonalLogbook {
                   <div class="nf-sketch-frame">
                     <svg viewBox="0 0 330 340" fill="none" aria-hidden="true">
                       <!-- Part A: Pod Side Elevation -->
-                      <text x="6" y="13" fill="#4a443b" font-size="9.5" font-family="monospace">图一　我坐在哪儿</text>
+                      <text x="6" y="13" fill="#4a443b" font-size="11" font-family="serif">图一　我坐在哪儿</text>
                       <circle cx="88" cy="86" r="52" stroke="#1d1a16" stroke-width="1.25"/>
                       <circle cx="88" cy="86" r="48.5" stroke="#4a443b" stroke-opacity="0.45" stroke-width="0.7" stroke-dasharray="4 3"/>
                       <!-- Faceted matte pedestal -->
@@ -1640,22 +1652,22 @@ export class PersonalLogbook {
 
                       <!-- Callouts -->
                       <line x1="127" y1="73" x2="164" y2="48" stroke="#245a3d" stroke-width="0.85"/>
-                      <text x="167" y="48" fill="#1f5337" font-size="10.2" font-weight="600" font-family="serif">星图</text>
-                      <text x="167" y="61" fill="#4a443b" font-size="8.6" font-family="serif">点一下放大，滚轮拉远拉近</text>
+                      <text x="167" y="48" fill="#1f5337" font-size="11.8" font-weight="600" font-family="serif">星图</text>
+                      <text x="167" y="61" fill="#4a443b" font-size="10.2" font-family="serif">点一下放大，滚轮拉远拉近</text>
 
                       <line x1="119" y1="101" x2="164" y2="94" stroke="#4a443b" stroke-width="0.8"/>
-                      <text x="167" y="94" fill="#1d1a16" font-size="10" font-family="serif">推杆</text>
-                      <text x="167" y="106" fill="#4a443b" font-size="8.7" font-family="serif">按住往前推、往后拉</text>
+                      <text x="167" y="94" fill="#1d1a16" font-size="11.8" font-family="serif">推杆</text>
+                      <text x="167" y="106" fill="#4a443b" font-size="10.2" font-family="serif">按住往前推、往后拉</text>
 
                       <line x1="101" y1="126" x2="164" y2="132" stroke="#883124" stroke-width="0.8"/>
-                      <text x="167" y="133" fill="#7c2d22" font-size="10" font-family="serif">引力核</text>
-                      <text x="167" y="145" fill="#4a443b" font-size="8.7" font-family="serif">发红是压力太大；挨了雷会断电</text>
+                      <text x="167" y="133" fill="#7c2d22" font-size="11.8" font-family="serif">引力核</text>
+                      <text x="167" y="145" fill="#4a443b" font-size="10.2" font-family="serif">发红是压力太大；挨了雷会断电</text>
 
                       <!-- Divider -->
                       <line x1="6" y1="164" x2="324" y2="164" stroke="#4a443b" stroke-opacity="0.32" stroke-width="0.8" stroke-dasharray="3 3"/>
 
                       <!-- Part B: Outer Wilds Newtonian Inertial Decoupling Diagram -->
-                      <text x="6" y="182" fill="#4a443b" font-size="9.5" font-family="monospace">图二　船头朝哪儿，不等于往哪儿走</text>
+                      <text x="6" y="182" fill="#4a443b" font-size="11" font-family="serif">图二　船头朝哪儿，不等于往哪儿走</text>
 
                       <!-- Craft circle at center-left + subtle outer horizon bank wings -->
                       <circle cx="116" cy="256" r="19" stroke="#1d1a16" stroke-width="1.2"/>
@@ -1666,8 +1678,8 @@ export class PersonalLogbook {
                       <!-- Craft Heading vector (dashed graphite, angled up-right) -->
                       <line x1="129" y1="242" x2="184" y2="196" stroke="#1d1a16" stroke-width="1.2" stroke-dasharray="4 2.5"/>
                       <polygon points="187,193 177,196 183,202" fill="#1d1a16"/>
-                      <text x="191" y="198" fill="#1d1a16" font-size="9.8" font-family="serif">船头朝这边（左键拖）</text>
-                      <text x="191" y="210" fill="#4a443b" font-size="8.8" font-family="serif">只转船，不改方向</text>
+                      <text x="191" y="198" fill="#1d1a16" font-size="11" font-family="serif">船头朝这边（左键拖）</text>
+                      <text x="191" y="210" fill="#4a443b" font-size="10.2" font-family="serif">只转船，不改方向</text>
 
                       <!-- Inertial Velocity vector (solid radar-green, pointing right-down) -->
                       <line x1="135" y1="260" x2="226" y2="277" stroke="#245a3d" stroke-width="1.5"/>
@@ -1677,7 +1689,7 @@ export class PersonalLogbook {
                       <circle cx="246" cy="281" r="7.5" stroke="#245a3d" stroke-width="1.25"/>
                       <line x1="246" y1="271" x2="246" y2="291" stroke="#245a3d" stroke-width="1"/>
                       <line x1="236" y1="281" x2="256" y2="281" stroke="#245a3d" stroke-width="1"/>
-                      <text x="180" y="303" fill="#1f5337" font-size="9.6" font-weight="600" font-family="serif">实际往这边走 ⊕</text>
+                      <text x="180" y="303" fill="#1f5337" font-size="11" font-weight="600" font-family="serif">实际往这边走 ⊕</text>
 
                       <!-- Retrograde reticle ⊗ & X braking -->
                       <line x1="97" y1="252" x2="54" y2="244" stroke="#883124" stroke-width="1.15" stroke-dasharray="2.5 2"/>
@@ -1685,15 +1697,15 @@ export class PersonalLogbook {
                       <circle cx="35" cy="240" r="7.5" stroke="#245a3d" stroke-width="1.15"/>
                       <line x1="29.5" y1="234.5" x2="40.5" y2="245.5" stroke="#245a3d" stroke-width="1.1"/>
                       <line x1="40.5" y1="234.5" x2="29.5" y2="245.5" stroke="#245a3d" stroke-width="1.1"/>
-                      <text x="12" y="266" fill="#7c2d22" font-size="9.2" font-family="serif">反方向 ⊗</text>
-                      <text x="12" y="278" fill="#4a443b" font-size="8.6" font-family="serif">按 X 停住</text>
+                      <text x="12" y="266" fill="#7c2d22" font-size="11" font-family="serif">反方向 ⊗</text>
+                      <text x="12" y="278" fill="#4a443b" font-size="10.2" font-family="serif">按 X 停住</text>
 
                       <!-- Angle arc between heading and velocity -->
                       <path d="M148 232 A 44 44 0 0 1 157 264" stroke="#4a443b" stroke-width="0.9" stroke-dasharray="2 2"/>
-                      <text x="12" y="328" fill="#4a443b" font-size="9.1" font-family="serif">※ 晕了就按 F，它会把船摆平。</text>
+                      <text x="12" y="328" fill="#4a443b" font-size="11" font-family="serif">※ 晕了就按 F，它会把船摆平。</text>
                     </svg>
                   </div>
-                  <p class="nf-nb-p" style="margin-top:8px;font-size:11.6px;line-height:1.72;">挨着东西的时候，它自己会慢下来，手一松就停在那儿，可以慢慢绕着看。推进要借巨星的力：离它太远，就推不动了。</p>
+                  <p class="nf-nb-p" style="margin-top:8px;">挨着东西的时候，它自己会慢下来，手一松就停在那儿，可以慢慢绕着看。推进要借巨星的力：离它太远，就推不动了。</p>
                 </div>
                 <footer class="nf-page-foot">
                   <span class="nf-page-num">— 03 —</span>
@@ -1713,14 +1725,14 @@ export class PersonalLogbook {
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">右键拖</span>
-                      <span class="nf-ctrl-desc">转头看四周。双击，或按 <strong>R</strong>，看回前方。</span>
+                      <span class="nf-ctrl-desc">转头看四周。按 <strong>R</strong>，看回前方。</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">W　S</span>
-                      <span class="nf-ctrl-desc">往前推，往后推。推着，才会越走越快。</span>
+                      <span class="nf-ctrl-key">W S</span>
+                      <span class="nf-ctrl-desc">往前推，往后推。按得越久越快。</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">A　D　空格　Shift</span>
+                      <span class="nf-ctrl-key">A D 空格 Shift</span>
                       <span class="nf-ctrl-desc">往左、往右、往上、往下。</span>
                     </div>
                     <div class="nf-ctrl-row">
@@ -1729,19 +1741,19 @@ export class PersonalLogbook {
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">G</span>
-                      <span class="nf-ctrl-desc">让它自己跟着信号走。再按一次，还给我。</span>
+                      <span class="nf-ctrl-desc">它自己跟着信号走。再按，还给我。</span>
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">滚轮</span>
-                      <span class="nf-ctrl-desc">快一点，慢一点。扳右手的推杆也行。</span>
+                      <span class="nf-ctrl-desc">快一点；慢一点，直到停住。</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">F　Q　E</span>
+                      <span class="nf-ctrl-key">F Q E</span>
                       <span class="nf-ctrl-desc">摆平；向左翻、向右翻。</span>
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">V</span>
-                      <span class="nf-ctrl-desc">放大星图，点它也行。滚轮拉远拉近，拖着转。</span>
+                      <span class="nf-ctrl-desc">放大星图。滚轮远近，拖着转。</span>
                     </div>
                     <div class="nf-ctrl-row">
                       <span class="nf-ctrl-key">Tab</span>
@@ -1756,11 +1768,11 @@ export class PersonalLogbook {
                   <div class="nf-ink-legend">
                     <div class="nf-ink-legend-row">
                       <span class="nf-ink-sym" style="color:#245a3d;">⊕ ⊗</span>
-                      <span>玻璃上：正往哪边走；反过来是哪边</span>
+                      <span>正往哪边走；反过来是哪边</span>
                     </div>
                     <div class="nf-ink-legend-row">
                       <span class="nf-ink-sym" style="color:#245a3d;">⌜ ⌟</span>
-                      <span>玻璃上的方框：信号从那边来</span>
+                      <span>信号从那边来。框看不见时，有细箭头指着</span>
                     </div>
                     <div class="nf-ink-legend-row">
                       <span class="nf-ink-sym" style="color:#883124;">!</span>
@@ -1821,29 +1833,29 @@ export class PersonalLogbook {
                       <line x1="20" y1="314" x2="88" y2="314" stroke="#883124" stroke-width="1.15"/>
 
                       <!-- Ink layer annotations -->
-                      <text x="98" y="40" fill="#1d1a16" font-size="10.2" font-weight="600" font-family="serif">外逸层与星环</text>
+                      <text x="98" y="40" fill="#1d1a16" font-size="11.8" font-weight="600" font-family="serif">外逸层与星环</text>
                       <text x="322" y="40" text-anchor="end" fill="#524a3e" font-size="8.8" font-family="monospace">&gt;+96km · &lt;0.3b</text>
 
-                      <text x="98" y="79" fill="#1d1a16" font-size="10.2" font-weight="600" font-family="serif">氨冰超级风暴带</text>
+                      <text x="98" y="79" fill="#1d1a16" font-size="11.8" font-weight="600" font-family="serif">氨冰超级风暴带</text>
                       <text x="322" y="79" text-anchor="end" fill="#524a3e" font-size="8.8" font-family="monospace">+34km · 0.3–2.2b</text>
 
-                      <text x="98" y="119" fill="#1d1a16" font-size="10.2" font-weight="600" font-family="serif">硫氢化铵云峡</text>
+                      <text x="98" y="119" fill="#1d1a16" font-size="11.8" font-weight="600" font-family="serif">硫氢化铵云峡</text>
                       <text x="322" y="119" text-anchor="end" fill="#524a3e" font-size="8.8" font-family="monospace">-28km · 2.2–8.5b</text>
 
-                      <text x="98" y="154" fill="#1d1a16" font-size="10.2" font-weight="600" font-family="serif">深层水冰雷暴层</text>
+                      <text x="98" y="154" fill="#1d1a16" font-size="11.8" font-weight="600" font-family="serif">深层水冰雷暴层</text>
                       <text x="322" y="154" text-anchor="end" fill="#524a3e" font-size="8.8" font-family="monospace">-140km · 65bar</text>
-                      <text x="98" y="168" fill="#5a5042" font-size="8.6" font-family="serif">↑ 常规探测器极限 ~22.7 bar (-65km)</text>
+                      <text x="98" y="168" fill="#5a5042" font-size="10.2" font-family="serif">↑ 常规探测器极限 ~22.7 bar (-65km)</text>
 
-                      <text x="98" y="211" fill="#1d1a16" font-size="10.2" font-weight="600" font-family="serif">超临界流体氢深海</text>
+                      <text x="98" y="211" fill="#1d1a16" font-size="11.8" font-weight="600" font-family="serif">超临界流体氢深海</text>
                       <text x="322" y="211" text-anchor="end" fill="#524a3e" font-size="8.8" font-family="monospace">-12k km · 0.45Mb</text>
 
-                      <text x="98" y="262" fill="#1d1a16" font-size="10.2" font-weight="600" font-family="serif">液态金属氢过渡带</text>
+                      <text x="98" y="262" fill="#1d1a16" font-size="11.8" font-weight="600" font-family="serif">液态金属氢过渡带</text>
                       <text x="322" y="262" text-anchor="end" fill="#524a3e" font-size="8.8" font-family="monospace">-48k km · 2.4Mb</text>
-                      <text x="98" y="279" fill="#883124" font-size="8.8" font-weight="600" font-family="serif">护壳警报线 -41,000 km · 1.8 Mbar</text>
+                      <text x="98" y="279" fill="#883124" font-size="10.2" font-weight="600" font-family="serif">护壳警报线 -41,000 km · 1.8 Mbar</text>
 
-                      <text x="98" y="309" fill="#7c2d22" font-size="10.2" font-weight="600" font-family="serif">行星内核外缘</text>
+                      <text x="98" y="309" fill="#7c2d22" font-size="11.8" font-weight="600" font-family="serif">行星内核外缘</text>
                       <text x="322" y="309" text-anchor="end" fill="#883124" font-size="8.8" font-family="monospace">&gt; 2.4 Mbar</text>
-                      <text x="98" y="331" fill="#883124" font-size="9" font-weight="600" font-family="serif">临界摧毁带 (&lt; -53,000 km · 内爆)</text>
+                      <text x="98" y="331" fill="#883124" font-size="11" font-weight="600" font-family="serif">临界摧毁带 (&lt; -53,000 km · 内爆)</text>
 
                       <!-- Live pencil-circle altitude marker (updated only while open on Spread 3) -->
                       <g id="nf-depth-marker" transform="translate(0 24)">
@@ -1938,7 +1950,7 @@ export class PersonalLogbook {
                       <!-- Circled Pod-02 response tail -->
                       <ellipse cx="85" cy="22" rx="11" ry="8" stroke="#883124" stroke-width="1" stroke-dasharray="3 1.5"/>
                       <path d="M91 29 Q 100 62 148 68" stroke="#883124" stroke-opacity="0.75" stroke-width="0.8" fill="none"/>
-                      <text x="152" y="71" fill="#7c2d22" font-size="9.2" font-family="serif">← 李君二号舱应答尾音</text>
+                      <text x="152" y="71" fill="#7c2d22" font-size="11" font-family="serif">← 李君二号舱应答尾音</text>
                     </svg>
                   </div>
 
