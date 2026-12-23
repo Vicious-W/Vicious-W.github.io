@@ -2,7 +2,7 @@
 // Razor-thin hot plasma filament core + wide electric blue-violet corona aura,
 // seamless segment overlap (zero dark joint notches!), and soft cloud occlusion.
 
-import { UniformCache, createProgram } from '../core/gl';
+import { UniformCache, createProgram, early } from '../core/gl';
 import { Mat4, Vec3 } from '../core/math';
 import { LightningSystem, MAX_BOLT_SEGMENTS } from '../world/lightningSystem';
 
@@ -193,3 +193,5 @@ export class BoltPass {
     gl.deleteProgram(this.program);
   }
 }
+
+early(BOLT_VERT, BOLT_FRAG);

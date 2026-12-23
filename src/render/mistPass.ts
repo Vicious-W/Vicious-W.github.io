@@ -2,7 +2,7 @@
 // short bright scratches that open out from where the craft is heading. They have no light of their
 // own: they show when lightning, the craft's red beacon or its lamp catches them.
 
-import { UniformCache, createProgram } from '../core/gl';
+import { UniformCache, createProgram, early } from '../core/gl';
 import { Mat4, Vec3 } from '../core/math';
 import { LightningSystem, MAX_VOLUMETRIC_FLASHES } from '../world/lightningSystem';
 
@@ -175,3 +175,5 @@ export class MistPass {
     gl.deleteProgram(this.program);
   }
 }
+
+early(VERT, FRAG);

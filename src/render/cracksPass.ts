@@ -1,7 +1,7 @@
 // Draws the cracks in the glass (world/cracks.ts) as what they are: surfaces inside it, thin air between two
 // faces. Seen steeply they are almost nothing; seen along, they are mirrors.
 
-import { UniformCache, createProgram } from '../core/gl';
+import { UniformCache, createProgram, early } from '../core/gl';
 import { Vec3 } from '../core/math';
 import { CRACK_WORDS, Cracks, MAX_CRACK_PIECES } from '../world/cracks';
 
@@ -174,3 +174,5 @@ export class CracksPass {
     this.gl.deleteBuffer(this.pieces);
   }
 }
+
+early(VERT, FRAG);

@@ -5,7 +5,7 @@
 // lies in front, is measured in the clouds' own volume. What shines on them, or what a dark hull gives
 // back, is looked up there too.
 
-import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
+import { FULLSCREEN_VERT, UniformCache, createProgram, early } from '../core/gl';
 import { Vec3, clamp, dot3, normalize3 } from '../core/math';
 import { getSphericalAltKm } from '../world/atmosphereConfig';
 import { FIELD, FIELD_SAMPLE_GLSL } from '../world/cloudField';
@@ -871,3 +871,5 @@ export class EntityPass {
     this.gl.deleteVertexArray(this.vao);
   }
 }
+
+for (const kind of KINDS) early(FULLSCREEN_VERT, SOURCES[kind]);

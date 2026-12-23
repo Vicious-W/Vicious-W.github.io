@@ -9,7 +9,7 @@
 // 3. Armored-Glass Pressure Fractures: 4 jagged radial primary stress fissures lancing inward ahead of
 //    dense micro-serrated (19x/47x) 22-column analytical Voronoi conchoidal rim shards
 
-import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
+import { FULLSCREEN_VERT, UniformCache, createProgram, early } from '../core/gl';
 import { Vec3, clamp, normalize3, scale3, smoothstep } from '../core/math';
 import { CockpitRenderParams, GLASS_SPHERE_CENTER, GLASS_SPHERE_RADIUS, inCraft } from './cockpitPass';
 
@@ -386,3 +386,5 @@ export class GlassWeatherPass {
     gl.deleteProgram(this.program);
   }
 }
+
+early(FULLSCREEN_VERT, GLASS_WEATHER_FRAG);

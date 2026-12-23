@@ -5,7 +5,7 @@
 // each folded into the one above it, so there is something new to see from 230,000 km down to a hundred.
 // Distances to spheres come from constants worked out in double precision, so nothing trembles.
 
-import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
+import { FULLSCREEN_VERT, UniformCache, createProgram, early } from '../core/gl';
 import { Vec3 } from '../core/math';
 import { PLANET_CLOUD_TOP_R, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from '../world/atmosphereConfig';
 import { bakePlanetPaint } from '../world/planetPaint';
@@ -514,3 +514,5 @@ export class SkyPass {
     this.gl.deleteTexture(this.paint);
   }
 }
+
+early(FULLSCREEN_VERT, SKY_FRAG);

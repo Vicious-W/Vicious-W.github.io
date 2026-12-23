@@ -11,7 +11,7 @@
 //  5. resolve  full resolution: every frame looks through a slightly different point of each pixel, and
 //     the history of them is gathered into a picture twice as fine as the march.
 
-import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget } from '../core/gl';
+import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget, early } from '../core/gl';
 import { KeyLight } from '../world/chart';
 import { Vec3, sub3 } from '../core/math';
 import { LANDMARKS } from '../world/atmosphereConfig';
@@ -995,3 +995,10 @@ export class AtmospherePass {
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
+
+early(FULLSCREEN_VERT, FIELD_FRAG);
+early(FULLSCREEN_VERT, LIGHT_FRAG);
+early(FULLSCREEN_VERT, FLASH_FRAG);
+early(FULLSCREEN_VERT, MARCH_FRAG);
+early(FULLSCREEN_VERT, RESOLVE_FRAG);
+early(FULLSCREEN_VERT, PROBE_FRAG);

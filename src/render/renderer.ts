@@ -11,6 +11,7 @@ import {
   createRenderTarget,
   createWebGL2Context,
   destroyRenderTarget,
+  startPrograms,
 } from '../core/gl';
 import {
   Vec3,
@@ -115,6 +116,7 @@ export class NightFlightRenderer {
   constructor(private canvas: HTMLCanvasElement) {
     this.gl = createWebGL2Context(canvas);
     const gl = this.gl;
+    startPrograms(gl);
 
     this.emptyVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.emptyVao);

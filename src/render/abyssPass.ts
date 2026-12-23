@@ -10,7 +10,7 @@
 //
 // Soft everywhere, so it is drawn at half the resolution, and each picture is laid over the last ones.
 
-import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget } from '../core/gl';
+import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget, early } from '../core/gl';
 import { Vec3, clamp, len3, scale3 } from '../core/math';
 import { LANDMARKS, PLANET_CENTER, getSphericalAltKm } from '../world/atmosphereConfig';
 import { chart } from '../world/chart';
@@ -243,3 +243,5 @@ export class AbyssPass {
     this.gl.deleteProgram(this.program);
   }
 }
+
+early(FULLSCREEN_VERT, FRAG);

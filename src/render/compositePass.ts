@@ -1,7 +1,7 @@
 // Final HDR scene composite + Dual-Kawase optical bloom + ACES filmic tone mapping
 // + triangular blue-noise dithering (completely eliminates 8-bit dark-sky color banding!).
 
-import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget } from '../core/gl';
+import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget, early } from '../core/gl';
 
 // Step 1: Composite full-res sky + smooth upsampled volumetric clouds + full-res additive FX (bolts & mist)
 const SCENE_COMPOSITE_FRAG = `#version 300 es
@@ -338,3 +338,9 @@ export class CompositePass {
     gl.deleteVertexArray(this.emptyVao);
   }
 }
+
+early(FULLSCREEN_VERT, SCENE_COMPOSITE_FRAG);
+early(FULLSCREEN_VERT, BLOOM_PREFILTER_FRAG);
+early(FULLSCREEN_VERT, KAWASE_DOWN_FRAG);
+early(FULLSCREEN_VERT, KAWASE_UP_FRAG);
+early(FULLSCREEN_VERT, FINAL_TONEMAP_FRAG);

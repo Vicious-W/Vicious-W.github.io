@@ -2,7 +2,7 @@
 // Every channel is stretched to a mean of 0.5 and a spread of about 0.17, so that 8 bits carry smooth
 // gradients and thresholds mean the same thing for all of them (tools/lab/noise.html prints the figures).
 
-import { FULLSCREEN_VERT, createProgram } from '../core/gl';
+import { FULLSCREEN_VERT, createProgram, early } from '../core/gl';
 
 export interface VolumeTextures {
   /** 128^3, repeating. R: billows, G: soft gradient noise, B: small billows, A: filaments. */
@@ -254,3 +254,6 @@ export function createVolumeTextures(gl: WebGL2RenderingContext): VolumeTextures
     },
   };
 }
+
+early(FULLSCREEN_VERT, SHAPE_3D_FRAG);
+early(FULLSCREEN_VERT, CURL_3D_FRAG);

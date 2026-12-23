@@ -5,7 +5,7 @@
 // (curved +96/+34/-28/-140 km cloud-deck strata + rotating Jovian storm cyclone vortices),
 // calibrated 7-layer vertical depth bar, and screen-space hit testing. Pure WebGL2, zero text.
 
-import { UniformCache, createProgram } from '../core/gl';
+import { UniformCache, createProgram, early } from '../core/gl';
 import { Vec3, clamp, cross3, lerp, normalize3, smoothstep } from '../core/math';
 import { LANDMARKS, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from '../world/atmosphereConfig';
 import { JovianLayerId, ShipTelemetry } from '../world/shipState';
@@ -2821,3 +2821,7 @@ export class HoloGlobePass {
     gl.deleteProgram(this.lineProg);
   }
 }
+
+early(BACKDROP_VERT, BACKDROP_FRAG);
+early(SHELL_VERT, SHELL_FRAG);
+early(LINE_VERT, LINE_FRAG);

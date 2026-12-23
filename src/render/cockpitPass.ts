@@ -6,7 +6,7 @@
 // planar chamfered facets, recessed bezels, crisp 1-2px P31 radar phosphor green, zero cartoon/plastic look).
 
 import { keyLight } from '../world/chart';
-import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
+import { FULLSCREEN_VERT, UniformCache, createProgram, early } from '../core/gl';
 import { Vec3, clamp, dot3, lerp, normalize3, smoothstep } from '../core/math';
 import { PLANET_RADIUS_KM } from '../world/atmosphereConfig';
 import { ShipTelemetry } from '../world/shipState';
@@ -1420,3 +1420,5 @@ export class CockpitPass {
     gl.deleteProgram(this.program);
   }
 }
+
+early(FULLSCREEN_VERT, COCKPIT_FRAG);

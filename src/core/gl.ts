@@ -61,12 +61,50 @@ export function compileShader(
   return shader;
 }
 
+/** Programs known to be needed: the modules that use them name them as they load. */
+const known: [string, string][] = [];
+const started = new Map<string, { prog: WebGLProgram; vs: WebGLShader; fs: WebGLShader }>();
+
+export function early(vertSource: string, fragSource: string): void {
+  known.push([vertSource, fragSource]);
+}
+
+/**
+ * Has all of them made at once. As long as nobody asks how it went, the browser works on them side by side;
+ * one after another they would take three times as long, before the first picture.
+ */
+export function startPrograms(gl: WebGL2RenderingContext): void {
+  for (const [vertSource, fragSource] of known) {
+    const vs = gl.createShader(gl.VERTEX_SHADER)!;
+    const fs = gl.createShader(gl.FRAGMENT_SHADER)!;
+    const prog = gl.createProgram()!;
+    gl.shaderSource(vs, vertSource);
+    gl.shaderSource(fs, fragSource);
+    gl.compileShader(vs);
+    gl.compileShader(fs);
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    started.set(vertSource + fragSource, { prog, vs, fs });
+  }
+}
+
 export function createProgram(
   gl: WebGL2RenderingContext,
   vertSource: string,
   fragSource: string,
   label = 'program'
 ): WebGLProgram {
+  const begun = started.get(vertSource + fragSource);
+  if (begun) {
+    started.delete(vertSource + fragSource);
+    if (gl.getProgramParameter(begun.prog, gl.LINK_STATUS)) {
+      gl.deleteShader(begun.vs);
+      gl.deleteShader(begun.fs);
+      return begun.prog;
+    }
+    // It failed: once more, slowly, to be told why.
+  }
   const vs = compileShader(gl, gl.VERTEX_SHADER, vertSource, `${label}:vs`);
   const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSource, `${label}:fs`);
   const prog = gl.createProgram();

@@ -1,7 +1,7 @@
 // Draws St. Elmo's fire (world/corona.ts): threads of light on the outside of the glass, a hair wide, with
 // the violet of the gas around them.
 
-import { UniformCache, createProgram } from '../core/gl';
+import { UniformCache, createProgram, early } from '../core/gl';
 import { Vec3 } from '../core/math';
 import { Corona, MAX_CORONA_SEGMENTS } from '../world/corona';
 
@@ -114,3 +114,5 @@ export class CoronaPass {
     this.gl.deleteBuffer(this.segs);
   }
 }
+
+early(VERT, FRAG);

@@ -5,7 +5,7 @@
 // Every pixel is followed backwards through the flow to where its dye came from, so the filaments stay
 // sharp however long the flow has been stirring.
 
-import { FULLSCREEN_VERT, createProgram } from '../core/gl';
+import { FULLSCREEN_VERT, createProgram, early } from '../core/gl';
 
 const FLOW = 2048;
 const PAINT = 2048;
@@ -210,3 +210,7 @@ export function bakePlanetPaint(gl: WebGL2RenderingContext): WebGLTexture {
   gl.deleteProgram(paintProg);
   return paint;
 }
+
+early(FULLSCREEN_VERT, FLOW_FRAG);
+early(FULLSCREEN_VERT, CURL_FRAG);
+early(FULLSCREEN_VERT, PAINT_FRAG);
