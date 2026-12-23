@@ -12,7 +12,7 @@ import { LANDMARKS, PLANET_CENTER, PLANET_RADIUS_KM } from './atmosphereConfig';
 import { Turn, chart, turnPlace } from './chart';
 import { GATE_RADIUS_KM, Mouth, mouthNear, mouthPos } from './gate';
 import { localToWorld, worldToLocal } from './lightningSystem';
-import { HULL_FORWARD, HULL_SCALE, HULL_UP } from './nearby';
+import { HULL_FORWARD, HULL_SCALE, HULL_UP, theHull } from './nearby';
 import { ExplorationEventId, WorldEntityRenderItem } from './shipState';
 
 export const MAX_ACTIVE_WORLD_ENTITIES = 8;
@@ -169,7 +169,8 @@ export class ExplorationDirector {
 
   /** How many times the craft has come up through the source. */
   private turns = 0;
-  private found = new Set<'relay' | 'pod'>();
+  /** Where something of Li Jun's has been found, on all voyages, in the planet's frame. */
+  private found: Vec3[] = [];
   /** Whether the notebook knew the light beside the glass when this voyage began, and whether it knew anything. */
   private met = false;
   private been = false;
@@ -197,6 +198,7 @@ export class ExplorationDirector {
       this.beingWait = this.between(3, 9);
       this.triWait = this.between(11, 20);
       this.strikeAfter = this.between(14, 20);
+      theHull.there = true;
       return;
     }
     const r = this.rand();
@@ -207,12 +209,14 @@ export class ExplorationDirector {
     this.ahead = { aside: (this.rand() < 0.5 ? -1 : 1) * this.between(0.05, 0.13), along: this.between(-0.07, 0.07), until: this.between(112, 420) };
     // Whoever has come through the source waits for it in vain.
     this.strikeAfter = this.turns === 0 && this.rand() < 0.65 ? this.between(8, 25) : null;
+    // The cyclone is there every time. What hung in its eye is not.
+    theHull.there = this.rand() < 0.62;
   }
 
   /** What is known from voyages before. */
-  recall(kept: { turns: number; found: string[]; written: string[] }): void {
+  recall(kept: { turns: number; found: Vec3[]; written: string[] }): void {
     this.turns = kept.turns;
-    this.found = new Set(kept.found.filter((f): f is 'relay' | 'pod' => f === 'relay' || f === 'pod'));
+    this.found = kept.found.map((p) => [...p] as Vec3);
     this.logs = new Set(kept.written);
     this.been = this.logs.size > 0;
     this.met = this.logs.has('uap_orb');
@@ -222,14 +226,19 @@ export class ExplorationDirector {
   get returning(): boolean {
     return this.been || this.turns > 0;
   }
-  get known(): { turns: number; found: string[] } {
-    return { turns: this.turns, found: [...this.found] };
+  get known(): { turns: number; found: Vec3[] } {
+    return { turns: this.turns, found: this.found };
   }
 
   /** Another voyage, other chances: without it every one is the same. */
   chance(seed: number): void {
     this.seedState = (Math.floor(seed * 2147483000) | 0) || 1;
     this.expect();
+  }
+
+  private mark(here: Vec3): void {
+    const p = chart.where(here).map((x) => Math.round(x * 10) / 10) as Vec3;
+    if (this.found.every((q) => len3(sub3(p, q)) > 5)) this.found = [...this.found, p].slice(-40);
   }
 
   setTurns(n: number): void {
@@ -367,7 +376,7 @@ export class ExplorationDirector {
   }
 
   private target(): Vec3 {
-    return chart.place(this.stage === 0 ? LANDMARKS.signal1Pos : this.stage === 1 ? LANDMARKS.emptyPodPos : LANDMARKS.abyssOriginPos);
+    return chart.site(this.stage === 0 ? LANDMARKS.signal1Pos : this.stage === 1 ? LANDMARKS.emptyPodPos : LANDMARKS.abyssOriginPos);
   }
 
   // ---- the orb ----------------------------------------------------------------------------------------
@@ -377,10 +386,10 @@ export class ExplorationDirector {
    * know it may find it waiting beside his relay.
    */
   private updateOrb(dt: number, cam: Vec3, vel: Vec3, forward: Vec3, altKm: number, busy: boolean): { item: WorldEntityRenderItem | null; near: number } {
-    const fromRelay = len3(sub3(chart.place(LANDMARKS.signal1Pos), cam));
+    const fromRelay = len3(sub3(chart.site(LANDMARKS.signal1Pos), cam));
     if (!this.orb && this.orbWaits && fromRelay < 42 && altKm > 30 && this.showcase === null) {
       this.orbWaits = false;
-      this.orb = { state: 'there', age: 0, pos: chart.place(add3(LANDMARKS.signal1Pos, [0.019, 0.006, -0.012])), vel: [0, 0, 0], seat: [0, 0, 0], heading: flat(forward), alpha: 0, stay: this.between(6, 9), seen: 0 };
+      this.orb = { state: 'there', age: 0, pos: chart.site(add3(LANDMARKS.signal1Pos, [0.019, 0.006, -0.012])), vel: [0, 0, 0], seat: [0, 0, 0], heading: flat(forward), alpha: 0, stay: this.between(6, 9), seen: 0 };
     }
     if (!this.orb && altKm < 82 && altKm > 30 && (this.showcase === null || this.showcase === 'orb') && !busy) {
       if (!this.waiting) this.orbWait -= dt * (1 + 0.7 * Math.max(0, len3(vel) - 3.3));
@@ -606,10 +615,10 @@ export class ExplorationDirector {
     let anomaly = 0;
     const items: { dist: number; item: WorldEntityRenderItem }[] = [];
     // Where the stations of the way are, on the map in use.
-    const RELAY = chart.place(LANDMARKS.signal1Pos);
-    const POD = chart.place(LANDMARKS.emptyPodPos);
-    const HULL = chart.place(LANDMARKS.cigarMonolithPos);
-    const SOURCE = chart.place(LANDMARKS.abyssOriginPos);
+    const RELAY = chart.site(LANDMARKS.signal1Pos);
+    const POD = chart.site(LANDMARKS.emptyPodPos);
+    const HULL = chart.site(LANDMARKS.cigarMonolithPos);
+    const SOURCE = chart.site(LANDMARKS.abyssOriginPos);
     const add = (item: WorldEntityRenderItem) => items.push({ dist: len3(sub3(item.pos, camPos)), item });
 
     if (this.showcase === null) {
@@ -662,7 +671,7 @@ export class ExplorationDirector {
         this.scan = clamp(this.scan + dt / 4.2, 0, 1);
         if (this.scan >= 1) {
           this.relayRead = true;
-          this.found.add('relay');
+          this.mark(RELAY);
           this.scanHold = 1.25;
           this.log('beacon_lijun');
           this.log('sig_02');
@@ -695,7 +704,7 @@ export class ExplorationDirector {
         this.scan = clamp(this.scan + dt / 5, 0, 1);
         if (this.scan >= 1) {
           this.podRead = true;
-          this.found.add('pod');
+          this.mark(POD);
           this.scanHold = 1.35;
           this.log('empty_pod');
           if (this.stage < 2) this.stage = 2;
@@ -717,7 +726,7 @@ export class ExplorationDirector {
     }
 
     // 3. One stranger at a time, and none while something of Li Jun's is close or the power is out.
-    const dCigar = len3(sub3(HULL, camPos));
+    const dCigar = theHull.there ? len3(sub3(HULL, camPos)) : 1e9;
     const occupied = scanning || dRelay < 4 || dPod < 9 || this.outage !== null || dCigar < 42;
 
     const orb = this.updateOrb(dt, camPos, camVel, camForward, altKm, (occupied || dRelay < 16) && this.orb === null);
@@ -733,7 +742,7 @@ export class ExplorationDirector {
 
     if (dCigar < 47) {
       add({
-        kind: 'cigar', pos: [...HULL], forward: chart.in(HULL_FORWARD), up: chart.in(HULL_UP), radiusKm: HULL_SCALE,
+        kind: 'cigar', pos: [...HULL], forward: chart.siteDir(HULL_FORWARD), up: chart.siteDir(HULL_UP), radiusKm: HULL_SCALE,
         // Not before one is in the eye with it.
         alpha: smoothstep(47, 37, dCigar), phase: time, accent: clamp(flashEnergy * 0.45, 0, 1),
       });
@@ -838,7 +847,7 @@ export class ExplorationDirector {
       beaconChirpPulse: clamp(chirp, 0, 1),
       beaconDirWorld: chirpDir,
       humanBeaconPos,
-      knownPlaces: [...this.found].map((f) => [...(f === 'relay' ? RELAY : POD)] as Vec3),
+      knownPlaces: this.found.map((p) => chart.place(p)),
       worldEntities: items.slice(0, MAX_ACTIVE_WORLD_ENTITIES).map((i) => i.item),
       being: this.being && this.being.step >= 0 ? { at: this.being.at, along: this.being.along, size: this.being.size, presence: this.being.presence, time: this.being.time, step: this.being.step } : null,
       turns: this.turns,

@@ -47,7 +47,7 @@ import {
   getSphericalAltKm,
 } from './atmosphereConfig';
 import { Turn, chart, turnPlace } from './chart';
-import { Thing, nearby } from './nearby';
+import { Thing, nearby, theHull } from './nearby';
 import { RING_REACH_ICE_KM, RingPlace, inRings, ringPace } from './rings';
 
 interface AutoWaypoint {
@@ -267,7 +267,9 @@ export class FlightController {
   }
 
   applyPreset(preset: LayerPreset): void {
-    this.pos = [...preset.pos];
+    // Where every voyage begins is a place in space; all the others are places on the way down.
+    const inSpace = preset.name === 'deep';
+    this.pos = inSpace ? chart.place(preset.pos) : [...preset.pos];
     this.altKm = getSphericalAltKm(this.pos);
     this.throttle = preset.throttle;
     this.autoNav = preset.autoNav;
@@ -286,14 +288,15 @@ export class FlightController {
     this.forgetRoute();
 
     const basis = buildCameraBasis(preset.yaw, preset.pitch, 0);
-    this.craftQuat = quatFromBasis(basis.right, basis.up, basis.forward);
+    const lie = (v: Vec3) => (inSpace ? chart.in(v) : v);
+    this.craftQuat = quatFromBasis(lie(basis.right), lie(basis.up), lie(basis.forward));
     this.syncBasisFromQuat();
 
     this.routeIndex = this.findNextRouteIndex(this.pos);
     this.waypointHoldTimer = 0;
     const spd = this.throttleToSpeed(this.throttle, this.altKm, this.autoNav);
     if (this.autoNav && this.routeIndex < AUTO_ROUTE.length) {
-      const dir = normalize3(sub3(chart.place(AUTO_ROUTE[this.routeIndex]), this.pos));
+      const dir = normalize3(sub3(chart.site(AUTO_ROUTE[this.routeIndex]), this.pos));
       this.vel = [dir[0] * spd, dir[1] * spd, dir[2] * spd];
     } else {
       this.vel = [
@@ -411,17 +414,20 @@ export class FlightController {
   private findNextRouteIndex(p: Vec3): number {
     const goal = this.goal();
     const alt = getSphericalAltKm(p);
-    const toGoal = (q: Vec3) => len3(sub3(chart.place(AUTO_WAYPOINTS[goal].pos), q));
+    const toGoal = (q: Vec3) => len3(sub3(chart.site(AUTO_WAYPOINTS[goal].pos), q));
     const left = toGoal(p);
     const from = goal === RELAY_STOP ? 1 : goal === POD_STOP ? RELAY_STOP + 1 : POD_STOP + 1;
     for (let i = from; i < goal; i++) {
       const wp = AUTO_WAYPOINTS[i];
       if (this.seen.has(i)) continue;
+      // High over a place on the giant's flank one would fly past beside it, with nothing before the glass.
+      if (i === 1 && chart.moved) continue;
       const lower = getSphericalAltKm(wp.pos) < alt - 1.5;
       if (i === HULL_STOP) {
+        if (!theHull.there) continue;
         // The great hull is worth a detour, but not for one who is nearly at the pod, or below it already.
         if (left > 40 && alt > getSphericalAltKm(AUTO_WAYPOINTS[POD_STOP].pos)) return i;
-      } else if (goal === AUTO_WAYPOINTS.length - 1 || alt > 95 ? lower : toGoal(chart.place(wp.pos)) < left - 3) return i;
+      } else if (goal === AUTO_WAYPOINTS.length - 1 || alt > 95 ? lower : toGoal(chart.site(wp.pos)) < left - 3) return i;
     }
     return goal;
   }
@@ -455,7 +461,7 @@ export class FlightController {
 
   /** Whether this is what calls at present. */
   private isSignal(mark: Vec3): boolean {
-    return len3(sub3(chart.place(mark), this.getSignalTarget())) < 0.05;
+    return len3(sub3(chart.site(mark), this.getSignalTarget())) < 0.05;
   }
 
   /** 0..1: whether one pushes away from a thing. Straight on past it counts as well, sideways round it does not. */
@@ -467,7 +473,7 @@ export class FlightController {
 
   /** The most the drive gives here because of what is near, km/s. */
   private paceHere(auto: boolean): number {
-    const dOrigin = len3(sub3(chart.place(LANDMARKS.abyssOriginPos), this.pos));
+    const dOrigin = len3(sub3(chart.site(LANDMARKS.abyssOriginPos), this.pos));
     let cap = Infinity;
     // Towards the source everything slows down: hard at first, then more and more gently.
     if (dOrigin < 14000.0) cap = 0.35 + Math.min(dOrigin, 120) * 0.13 + clamp(dOrigin - 120, 0, 640) * 0.21 + Math.max(dOrigin - 760, 0) * 0.34;
@@ -497,7 +503,7 @@ export class FlightController {
   private settleTowards(dt: number, pushing: boolean): void {
     // How far off it begins, and how far before it one stops; the source stops nobody.
     for (const [mark, from, before] of [[LANDMARKS.signal1Pos, 14, 0.023], [LANDMARKS.emptyPodPos, 14, 0.0062], [LANDMARKS.abyssOriginPos, 24000, -1]] as [Vec3, number, number][]) {
-      const to = sub3(chart.place(mark), this.pos);
+      const to = sub3(chart.site(mark), this.pos);
       const d = len3(to);
       const calls = this.isSignal(mark);
       if (d > (calls ? from : Math.min(from, 2.5)) || !calls && before < 0) continue;
@@ -764,9 +770,9 @@ export class FlightController {
   /** Where it stops to look at something. */
   private stopAt(index: number): Vec3 {
     const wp = AUTO_WAYPOINTS[index];
-    const own = chart.place(wp.pos);
+    const own = chart.site(wp.pos);
     if (index !== RELAY_STOP && index !== POD_STOP) return own;
-    const thing = chart.place(wp.lookAt!);
+    const thing = chart.site(wp.lookAt!);
     const off = sub3(this.pos, thing), d = len3(off);
     if (d > 14) {
       this.standOff = null;
@@ -785,7 +791,7 @@ export class FlightController {
     this.waypointHoldTimer = 0;
     this.standOff = null;
     do this.routeIndex++;
-    while (this.seen.has(this.routeIndex) && this.routeIndex < AUTO_WAYPOINTS.length - 1);
+    while ((this.seen.has(this.routeIndex) || this.routeIndex === HULL_STOP && !theHull.there) && this.routeIndex < AUTO_WAYPOINTS.length - 1);
   }
 
   /** The autopilot has come to rest somewhere, or nearly; how long someone has been pushing against that, s. */
@@ -848,7 +854,7 @@ export class FlightController {
     let aimDir: Vec3;
     const lookThreshold = wp.holdSeconds ? 16.0 : 90.0;
     if (wp.lookAt && (holdingObservation || isFinalOriginWp || d < lookThreshold)) {
-      const toLook = sub3(chart.place(wp.lookAt), this.pos);
+      const toLook = sub3(chart.site(wp.lookAt), this.pos);
       const lookDir = normalize3(toLook);
       const blend = holdingObservation || isFinalOriginWp ? 1.0 : smoothstep(lookThreshold, lookThreshold * 0.18, d);
       aimDir = normalize3([
@@ -870,7 +876,8 @@ export class FlightController {
 
     // It turns as something heavy does: it takes a moment to begin, and is never quick. Nose down, "up" says
     // nothing: there it keeps what it has, or it would spin about its nose.
-    const steep = smoothstep(0.90, 0.985, Math.abs(aimDir[1]));
+    // Far out there is no up: there it rolls for nobody.
+    const steep = Math.max(smoothstep(0.90, 0.985, Math.abs(aimDir[1])), smoothstep(2500, 16000, this.altKm));
     const targetQuat = quatLookAt(aimDir, normalize3(add3(scale3([0, 1, 0], 1 - steep), scale3(this.craftUp, steep))));
     const q = this.craftQuat;
     const off = 2 * Math.acos(Math.min(1, Math.abs(q[0] * targetQuat[0] + q[1] * targetQuat[1] + q[2] * targetQuat[2] + q[3] * targetQuat[3])));
@@ -1350,7 +1357,7 @@ export class FlightController {
 
   getSignalTarget(): Vec3 {
     if (this.activeSignalTarget) return this.activeSignalTarget;
-    return chart.place(this.altKm > 30 ? LANDMARKS.signal1Pos : this.altKm > -85 ? LANDMARKS.emptyPodPos : LANDMARKS.abyssOriginPos);
+    return chart.site(this.altKm > 30 ? LANDMARKS.signal1Pos : this.altKm > -85 ? LANDMARKS.emptyPodPos : LANDMARKS.abyssOriginPos);
   }
 
   getSignalDirection(): Vec3 {

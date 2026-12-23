@@ -22,6 +22,7 @@ import { FlightController } from './world/flightController';
 import { facing, passage } from './world/gate';
 import { LightningSystem } from './world/lightningSystem';
 import { Memory } from './world/memory';
+import { PLACES, placeColumns } from './world/places';
 import { otherWeather, weather } from './world/weather';
 import { PressureSystem } from './world/pressureSystem';
 import { ExplorationEventId, ShipTelemetry } from './world/shipState';
@@ -142,21 +143,31 @@ function bootstrap(): void {
   // nothing is remembered. ?hold=play: only the clock, all else as it is for a player (tools/player).
   const checking = params.get('hold') === '1';
   // Not when one jumps right into the middle.
-  const whole = !checking && !['event', 'layer', 't', 'site', 'at', 'turns', 'sky'].some((k) => params.has(k));
+  const whole = !checking && !['event', 'layer', 't', 'site', 'at', 'turns', 'sky', 'place'].some((k) => params.has(k));
   const memory = whole ? new Memory(params.has('new')) : null;
   // The weather: the first time as the way was composed; whoever comes again finds other clouds.
   const chance = () => (checking ? 0.37 : Math.random());
   let sky = Math.max(0, Math.floor(Number(params.get('sky') ?? params.get('turns') ?? 0) || 0));
+  // And where on the planet the signal comes from: never twice running from the same place.
+  let place = Math.max(0, Math.floor(Number(params.get('place') ?? 0) || 0));
+  const other = (last: number) => 1 + ((last <= 0 ? 0 : last) + Math.floor(chance() * (last <= 0 ? PLACES : PLACES - 1))) % PLACES;
   if (memory) {
     const kept = memory.recall();
     director.recall(kept);
     logbook.recall(kept.written, kept.read);
-    if (director.returning) sky = otherWeather(kept.sky, chance());
+    if (director.returning) {
+      sky = otherWeather(kept.sky, chance());
+      place = other(kept.place);
+    }
   }
   chart.setWeather(weather(sky));
-  const changeWeather = () => {
+  chart.setHome(placeColumns(place));
+  /** Another voyage: the signal comes from elsewhere, from under other clouds. Only out in space. */
+  const elsewhere = () => {
     sky = otherWeather(sky, chance());
+    place = other(place);
     chart.setWeather(weather(sky));
+    chart.setHome(placeColumns(place));
   };
 
   if (openLogbookAtStart) {
@@ -217,7 +228,7 @@ function bootstrap(): void {
     const r = PLANET_RADIUS_KM + over;
     const up = normalize3(site);
     chart.reset();
-    flight.applyPreset({ name: 'site', label: 'site', pos: [up[0] * r, up[1] * r - PLANET_RADIUS_KM, up[2] * r], yaw: 0, pitch: 0, throttle: 0, autoNav: false });
+    flight.applyPreset({ name: 'site', label: 'site', pos: chart.place([up[0] * r, up[1] * r - PLANET_RADIUS_KM, up[2] * r]), yaw: 0, pitch: 0, throttle: 0, autoNav: false });
     const turn = chart.follow(flight.pos, [0, 0, 0], flight.altKm);
     if (turn) flight.turnMap(turn);
     renderer.newMap();
@@ -452,7 +463,7 @@ function bootstrap(): void {
     hullImploded = false;
     setMapZoomed(false);
     chart.reset();
-    if (p === PRESETS.deep) changeWeather();
+    if (p === PRESETS.deep) elsewhere();
     flight.applyPreset(p);
     director.syncStageToAltitude(flight.altKm);
     resetTrail(flight.pos);
@@ -649,10 +660,15 @@ function bootstrap(): void {
       facing(flight.pos);
       const way = passage(flight.pos);
       if (way) {
-        chart.reset();
-        flight.carry(way);
+        // Up above another voyage begins; down below one is where one was.
+        if (way.into === 'above') {
+          elsewhere();
+          flight.carry({ pos: chart.place(way.pos), turn: (v) => chart.in(way.turn(v)) });
+        } else {
+          chart.reset();
+          flight.carry(way);
+        }
         director.passed(way.into);
-        changeWeather();
         resetTrail(flight.pos);
         renderer.newMap();
       }
@@ -692,7 +708,7 @@ function bootstrap(): void {
       hullImploded,
       { right: flight.craftRight, up: flight.craftUp, forward: flight.craftForward }
     );
-    memory?.keep({ written: logbook.written, read: !logbook.hasNews(), ...director.known, sky });
+    memory?.keep({ written: logbook.written, read: !logbook.hasNews(), ...director.known, sky, place });
     flight.pods = exp.worldEntities.filter((e) => e.kind === 'empty_pod').map((e) => e.pos);
 
     if (exp.requestBacklightFlashPos) {

@@ -9,7 +9,9 @@
 // belongs to the first dive alone (its canyon, its cyclones) stays there.
 //
 // "Here" is the map in use, in which everything flies and is drawn. "There" is the planet's own frame, in
-// which places are given (LANDMARKS, the way down) and in which the sky stands still.
+// which the sky stands still. The places of the dive (LANDMARKS, the way down) are given in a frame of their
+// own, "home", whose Y goes up over it: on the first voyage it is the planet's, later the dive lies elsewhere
+// (places.ts). The first map is always that one's.
 
 import { Vec3, add3, cross3, dot3, len3, normalize3, scale3, smoothstep, sub3 } from '../core/math';
 import { PLANET_CENTER, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from './atmosphereConfig';
@@ -19,9 +21,14 @@ export type Turn = (v: Vec3) => Vec3;
 /** The same for a place. */
 export const turnPlace = (turn: Turn, p: Vec3): Vec3 => add3(PLANET_CENTER, turn(sub3(p, PLANET_CENTER)));
 
+/** Three columns: turns directions of the dive's own frame into directions there. */
+let home: number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+let homeIsPlanet = true;
 /** Three columns: turns directions here into directions there. */
 let m: number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 let first = true;
+const apply = (c: readonly number[], v: Vec3): Vec3 => [c[0] * v[0] + c[3] * v[1] + c[6] * v[2], c[1] * v[0] + c[4] * v[1] + c[7] * v[2], c[2] * v[0] + c[5] * v[1] + c[8] * v[2]];
+const undo = (c: readonly number[], v: Vec3): Vec3 => [c[0] * v[0] + c[1] * v[1] + c[2] * v[2], c[3] * v[0] + c[4] * v[1] + c[5] * v[2], c[6] * v[0] + c[7] * v[1] + c[8] * v[2]];
 let shift: [number, number] = [0, 0];
 let weather: [number, number] = [0, 0];
 
@@ -34,6 +41,36 @@ export const chart = {
   /** Whether this is the map of the first dive. */
   get first(): boolean {
     return first;
+  },
+  /** Whether here and there are the same. */
+  get plain(): boolean {
+    return first && homeIsPlanet;
+  },
+  /** Whether the dive lies elsewhere than on the first voyage. */
+  get moved(): boolean {
+    return !homeIsPlanet;
+  },
+  /** Lays the dive somewhere else on the planet. Only from far out: whatever is around changes with it. */
+  setHome(columns: readonly number[]): void {
+    home = [...columns];
+    homeIsPlanet = home.every((x, i) => Math.abs(x - (i % 4 === 0 ? 1 : 0)) < 1e-9);
+    chart.reset();
+  },
+  /** A direction, and a place, of the dive's own frame on this map. */
+  siteDir(v: Vec3): Vec3 {
+    return first ? [v[0], v[1], v[2]] : undo(m, apply(home, v));
+  },
+  site(p: Vec3): Vec3 {
+    if (first) return [p[0], p[1], p[2]];
+    return add3(PLANET_CENTER, chart.siteDir(sub3(p, PLANET_CENTER)));
+  },
+  /** The other way about: a place on this map, and a direction here, in the dive's own frame. */
+  inHome(p: Vec3): Vec3 {
+    if (first) return [p[0], p[1], p[2]];
+    return add3(PLANET_CENTER, chart.dirInHome(sub3(p, PLANET_CENTER)));
+  },
+  dirInHome(v: Vec3): Vec3 {
+    return first ? [v[0], v[1], v[2]] : undo(home, apply(m, v));
   },
   /** For the shaders: three columns, from here to there. */
   get columns(): readonly number[] {
@@ -55,25 +92,25 @@ export const chart = {
   },
   /** A direction here, as it is there. */
   out(v: Vec3): Vec3 {
-    return [m[0] * v[0] + m[3] * v[1] + m[6] * v[2], m[1] * v[0] + m[4] * v[1] + m[7] * v[2], m[2] * v[0] + m[5] * v[1] + m[8] * v[2]];
+    return apply(m, v);
   },
   /** A direction there, as it is here. */
   in(v: Vec3): Vec3 {
-    return [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
+    return undo(m, v);
   },
   /** A place given in the planet's frame, on this map. */
   place(p: Vec3): Vec3 {
-    if (first) return [p[0], p[1], p[2]];
+    if (chart.plain) return [p[0], p[1], p[2]];
     return add3(PLANET_CENTER, chart.in(sub3(p, PLANET_CENTER)));
   },
   /** A place on this map, in the planet's frame. */
   where(p: Vec3): Vec3 {
-    if (first) return [p[0], p[1], p[2]];
+    if (chart.plain) return [p[0], p[1], p[2]];
     return add3(PLANET_CENTER, chart.out(sub3(p, PLANET_CENTER)));
   },
   /** How far a place is from the first dive, along the ground, km. */
   fromHome(p: Vec3): number {
-    return Math.acos(Math.min(1, dot3(normalize3(sub3(chart.where(p), PLANET_CENTER)), POLE))) * PLANET_RADIUS_KM;
+    return Math.acos(Math.min(1, dot3(normalize3(sub3(chart.where(p), PLANET_CENTER)), apply(home, POLE)))) * PLANET_RADIUS_KM;
   },
   /**
    * How much of the clouds' relief is to be shown, 0..1. Whoever comes back to the first dive from elsewhere
@@ -87,7 +124,7 @@ export const chart = {
     return closing <= 0 ? 1 : smoothstep(0.1, 1.4, left / closing);
   },
   reset(): void {
-    m = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    m = [...home];
     first = true;
     shift = [0, 0];
   },
@@ -129,10 +166,7 @@ export const chart = {
       shift = [shift[0] + to[0] * arc, shift[1] + to[2] * arc];
       return turned;
     }
-    return (v) => {
-      const there: Vec3 = [old[0] * v[0] + old[3] * v[1] + old[6] * v[2], old[1] * v[0] + old[4] * v[1] + old[7] * v[2], old[2] * v[0] + old[5] * v[1] + old[8] * v[2]];
-      return chart.in(there);
-    };
+    return (v) => chart.in(apply(old, v));
   },
 };
 
@@ -188,7 +222,7 @@ export function keyLight(at: Vec3): KeyLight {
   const lift = (v: Vec3, least: number): Vec3 => normalize3([v[0], Math.max(v[1], least), v[2]]);
   const ring = lift(chart.in(normalize3(sub3(scale3(normalize3(add3(flat, [1e-4, 0, 0])), 1.75), up))), 0.5);
   const sun = lift(chart.in(SUN), 0.14);
-  const dir = first ? RINGS : normalize3(add3(scale3(ring, 1 - day), scale3(sun, day)));
+  const dir = chart.plain ? RINGS : normalize3(add3(scale3(ring, 1 - day), scale3(sun, day)));
   const colour: Vec3 = [NIGHT[0] + 1.02 * day * day + 0.30 * dusk, NIGHT[1] + 0.97 * day * day + 0.15 * dusk, NIGHT[2] + 0.9 * day * day + 0.07 * dusk];
   return { dir, colour, haze: hazeAt(height), day };
 }

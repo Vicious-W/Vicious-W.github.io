@@ -241,7 +241,7 @@ export class AbyssPass {
     gl.uniform1f(u.loc('uBetween'), f * f * (3 - 2 * f));
     gl.uniform1f(u.loc('uSize'), 2 ** size);
 
-    const o = chart.place(LANDMARKS.abyssOriginPos);
+    const o = chart.site(LANDMARKS.abyssOriginPos);
     const calm: Vec3 = [o[0] - p[0], o[1] - p[1], o[2] - p[2]];
     gl.uniform4f(u.loc('uCalm'), calm[0], calm[1], calm[2], len3(calm) < 30000 ? CALM_RADIUS_KM : 0);
     gl.uniform1f(u.loc('uAbove'), Math.min(1, v.flash * 0.3) * Math.exp(-Math.max(depth, 0) / 160));

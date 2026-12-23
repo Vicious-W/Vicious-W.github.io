@@ -2,6 +2,8 @@
 // come through, and what the weather was. "What was written in the notebook is all still there", it says there,
 // and so it is. Kept in the browser, on this computer. ?new=1 begins with an empty one.
 
+import type { Vec3 } from '../core/math';
+
 const KEY = 'night-flight/voyages';
 
 export interface Kept {
@@ -9,13 +11,15 @@ export interface Kept {
   written: string[];
   /** Whether all of them have been read. */
   read: boolean;
-  found: string[];
+  /** Where something was found, in the planet's frame, km. */
+  found: Vec3[];
   turns: number;
-  /** Which weather it was the last time (world/weather.ts). */
+  /** Which weather it was the last time, and which place (weather.ts, places.ts). */
   sky: number;
+  place: number;
 }
 
-const NOTHING: Kept = { written: [], read: false, found: [], turns: 0, sky: 0 };
+const NOTHING: Kept = { written: [], read: false, found: [], turns: 0, sky: 0, place: 0 };
 
 export class Memory {
   private last = '';
@@ -31,9 +35,10 @@ export class Memory {
       return {
         written: k.written.filter((s) => typeof s === 'string'),
         read: k.read === true,
-        found: Array.isArray(k.found) ? k.found.filter((s) => typeof s === 'string') : [],
+        found: Array.isArray(k.found) ? k.found.filter((p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)) : [],
         turns: Number.isFinite(k.turns) ? Math.max(0, Math.floor(k.turns!)) : 0,
         sky: Number.isFinite(k.sky) ? Math.max(0, Math.floor(k.sky!)) : 0,
+        place: Number.isFinite(k.place) ? Math.max(0, Math.floor(k.place!)) : 0,
       };
     } catch {
       return { ...NOTHING };

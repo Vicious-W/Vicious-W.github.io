@@ -168,7 +168,7 @@ export class NightFlightRenderer {
   /** The craft is somewhere else at once: nothing drawn so far holds, and the clouds have another colour. */
   newMap(): void {
     this.invalidateHistory();
-    this.stain = this.stainTo = chart.first ? [1, 1, 1] : this.stainHere();
+    this.stain = this.stainTo = chart.plain ? [1, 1, 1] : this.stainHere();
     this.shown = 1;
   }
 
@@ -176,7 +176,7 @@ export class NightFlightRenderer {
   turnMap(turn: Turn): void {
     this.atmosphere.turnMap(turn);
     this.abyssPass.turnMap(turn);
-    this.stainTo = chart.first ? [1, 1, 1] : this.stainHere();
+    this.stainTo = chart.plain ? [1, 1, 1] : this.stainHere();
   }
 
   /** The clouds' colour as one sees it from orbit over this place, against that over the first dive. */
@@ -516,7 +516,7 @@ export class NightFlightRenderer {
         this.coronaPass.render(corona, localCam.right, localCam.up, localCam.forward, TAN_HALF_FOV, aspect, this.height);
         this.cockpitPass.render(cockpitParams);
         this.holoGlobePass.render({
-          ...cockpitParams, telemetry: chart.first ? telemetry : inPlanetFrame(telemetry), here: cam.eye,
+          ...cockpitParams, telemetry: chart.plain ? telemetry : inPlanetFrame(telemetry), here: cam.eye,
           clouds: { field: this.atmosphere.fieldTexture, tops: this.cloudTops },
         });
       },

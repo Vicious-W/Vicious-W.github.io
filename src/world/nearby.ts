@@ -16,7 +16,9 @@ export interface Thing {
   out: Vec3;
 }
 
-/** The hull, as render/entityPass.ts draws it: its scale (km), and how it lies in the planet's frame. */
+/** On later voyages it is not always there (ExplorationDirector.expect). */
+export const theHull = { there: true };
+/** The hull, as render/entityPass.ts draws it: its scale (km), and how it lies in the dive's own frame. */
 export const HULL_SCALE = 8;
 export const HULL_FORWARD: Vec3 = normalize3([0.82, 0.055, 0.57]);
 export const HULL_UP: Vec3 = normalize3(cross3(cross3(HULL_FORWARD, [0, 1, 0]), HULL_FORWARD));
@@ -34,8 +36,8 @@ function round(kind: ThingKind, at: Vec3, radius: number, p: Vec3): Thing {
 }
 
 function hull(p: Vec3): Thing {
-  const at = chart.place(LANDMARKS.cigarMonolithPos);
-  const f = chart.in(HULL_FORWARD);
+  const at = chart.site(LANDMARKS.cigarMonolithPos);
+  const f = chart.siteDir(HULL_FORWARD);
   const rel = sub3(p, at);
   const x = clamp(dot3(rel, f), -HULL_HALF, HULL_HALF);
   // Its skin leans towards the ends: the way out leans with it.
@@ -49,7 +51,8 @@ function hull(p: Vec3): Thing {
 
 /** Everything within reach, the nearest first. "pods": all that hang there, Li Jun's and the others'. */
 export function nearby(p: Vec3, pods: readonly Vec3[], within: number): Thing[] {
-  const things = [round('relay', chart.place(LANDMARKS.signal1Pos), RELAY_RADIUS, p), hull(p)];
-  for (const at of pods.length ? pods : [chart.place(LANDMARKS.emptyPodPos)]) things.push(round('pod', at, POD_RADIUS, p));
+  const things = [round('relay', chart.site(LANDMARKS.signal1Pos), RELAY_RADIUS, p)];
+  if (theHull.there) things.push(hull(p));
+  for (const at of pods.length ? pods : [chart.site(LANDMARKS.emptyPodPos)]) things.push(round('pod', at, POD_RADIUS, p));
   return things.filter((t) => t.gap < within).sort((a, b) => a.gap - b.gap);
 }

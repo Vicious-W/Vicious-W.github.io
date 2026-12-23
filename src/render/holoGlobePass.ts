@@ -901,7 +901,7 @@ export class HoloGlobePass {
   private standUpright(telemetry: ShipTelemetry, mapZoom: number): void {
     const c = chart.columns;
     const far = this.mapMat.slice();
-    if (!chart.first) {
+    if (!chart.plain) {
       const scale = mapZoom > 0.01 ? lerp(1.0, clamp(telemetry.mapZoomScale ?? 1.0, 1.0, 28.0), mapZoom) : 1.0;
       const near = smoothstep(1.4, 3.4, scale);
       if (near > 0) {
