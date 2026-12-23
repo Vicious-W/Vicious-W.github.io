@@ -30,6 +30,8 @@ declare global {
     __NF?: {
       fps: number;
       frameMs: number;
+      /** Pictures drawn so far. */
+      pictures: number;
       altKm: number;
       layer: string;
       autoNav: boolean;
@@ -459,6 +461,7 @@ function bootstrap(): void {
   const state = {
     fps: 0,
     frameMs: 0,
+    pictures: 0,
     altKm: flight.altKm,
     layer: getLayerName(flight.altKm),
     autoNav: flight.autoNav,
@@ -838,6 +841,7 @@ function bootstrap(): void {
   }
 
   function present(telemetry: ShipTelemetry): void {
+    state.pictures++;
     const { pressure } = telemetry;
     const cam = flight.getCameraBasis();
     renderer.renderFrame(flight, lightning, corona, cracks, telemetry);
