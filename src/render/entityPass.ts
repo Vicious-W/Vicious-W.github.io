@@ -461,6 +461,7 @@ void main() {
 // The same craft as one's own (the same form, from cockpitPass.ts), seen from outside, with its seat.
 const POD = `${HEAD}
 const float uThrottle = 0.30;
+const float uBook = 1.0;
 ${CABIN_FORM_GLSL}
 uniform float uOwn;            // whose lights: 0 amber, 1 the green of one's own
 
@@ -564,7 +565,8 @@ void main() {
         float trace = exp(-abs(uv.y - 0.10 - 0.22 * sin(uv.x * 6.0 + uOver.w * 0.6)) * 26.0);
         col = lit * alive * (0.090 + 0.85 * line * step(edge, 0.88) + 0.9 * trace * step(edge, 0.88) + 0.5 * step(0.90, edge) * step(edge, 0.97));
       } else {
-        vec3 skin = hit.y > 8.5 ? vec3(0.085, 0.078, 0.072) : vec3(0.050, 0.052, 0.056);
+        vec3 skin = hit.y > 19.5 ? (hit.y > 21.5 ? vec3(0.20, 0.02, 0.015) : hit.y > 20.5 ? vec3(0.34, 0.29, 0.22) : vec3(0.085, 0.045, 0.026))
+                  : hit.y > 8.5 ? vec3(0.085, 0.078, 0.072) : vec3(0.050, 0.052, 0.056);
         col = skin * (0.80 + 0.4 * noise3(q * 23.0)) * light + glint * 0.05;
       }
       cover = 1.0;

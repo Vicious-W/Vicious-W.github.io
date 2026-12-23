@@ -112,6 +112,7 @@ export interface ShipTelemetry {
   mapZoomScale: number;      // 1.0 = full planetary view .. 28.0 = magnified local 3D storm sector
   mapInspectYaw: number;     // Interactive orbit yaw (rad) when zoomed in
   mapInspectPitch: number;   // Interactive orbit pitch (rad) when zoomed in
+  logbookNews: boolean;      // Something in it has not been read yet
   logbookOpen: boolean;      // True while the physical field notebook is open
   bookPageTurnSeq: number;   // Increments on physical notebook page turn for subtle paper audio
 

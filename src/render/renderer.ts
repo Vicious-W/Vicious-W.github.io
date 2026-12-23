@@ -252,6 +252,14 @@ export class NightFlightRenderer {
     });
   }
 
+  /** Whether the pointer is on the notebook in its tray. */
+  hitTestBook(normX: number, normY: number, flight: FlightController, telemetry: ShipTelemetry): boolean {
+    const { right, up, forward } = flight.getLocalHeadBasis();
+    return this.cockpitPass.hitTestBook(normX, normY, {
+      camLookRight: right, camLookUp: up, camLookForward: forward, tanHalfFov: TAN_HALF_FOV, aspect: this.width / Math.max(1, this.height), telemetry,
+    });
+  }
+
   resize(): void {
     const gl = this.gl;
     const dpr = Math.min(window.devicePixelRatio || 1, 2.0);

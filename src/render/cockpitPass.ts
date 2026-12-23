@@ -7,7 +7,7 @@
 
 import { keyLight } from '../world/chart';
 import { FULLSCREEN_VERT, UniformCache, createProgram, early } from '../core/gl';
-import { Vec3, clamp, dot3, lerp, normalize3, smoothstep } from '../core/math';
+import { Vec3, clamp, cross3, dot3, lerp, normalize3, smoothstep } from '../core/math';
 import { PLANET_RADIUS_KM } from '../world/atmosphereConfig';
 import { ShipTelemetry } from '../world/shipState';
 
@@ -31,6 +31,20 @@ const RAIL_SIN = 0.17364818;
 const RAIL_SLIDE_REAR = 0.072;
 const RAIL_SLIDE_FRONT = -0.076;
 const GRIP_OFFSET_QR: Vec3 = [-0.020, 0.102, -0.016];
+
+// The notebook lies on a small tray at the pilot's left hand, tilted towards the eye. In its own frame +X runs
+// across it, +Y out of its cover, +Z down the page.
+const BOOK_AT: Vec3 = [-0.606, -0.447, -0.892];
+const BOOK_HALF: [number, number] = [0.067, 0.093];
+const BOOK_AXES: [Vec3, Vec3, Vec3] = (() => {
+  const turn = 0.46, tilt = 0.62; // towards the pilot, and up at them (radians)
+  const x: Vec3 = [Math.cos(turn), 0, -Math.sin(turn)];
+  const z: Vec3 = [Math.sin(turn) * Math.cos(tilt), -Math.sin(tilt), Math.cos(turn) * Math.cos(tilt)];
+  return [x, cross3(z, x), z];
+})();
+/** Where the little lamp over it hangs, in the book's frame. */
+const BOOK_LAMP: Vec3 = [-0.028, 0.082, -0.066];
+const glsl3 = (v: readonly number[]) => `vec3(${v.map((x) => x.toFixed(6)).join(', ')})`;
 
 /** A direction in the world, as the craft has it: +X right, +Y up, -Z ahead. */
 export function inCraft(tel: ShipTelemetry, d: Vec3): Vec3 {
@@ -94,14 +108,17 @@ float sdOctagonY(vec3 p, float r, float h) {
 }
 `;
 
-/** The craft's own form, in metres from the pilot's eye: +X right, +Y up, -Z ahead. Needs "uThrottle". */
+/**
+ * The craft's own form, in metres from the pilot's eye: +X right, +Y up, -Z ahead. Needs "uThrottle", and
+ * "uBook": 1 when the notebook is in its place.
+ */
 export const CABIN_FORM_GLSL = `
 const vec3 SPHERE_CENTER = vec3(${GLASS_SPHERE_CENTER[0].toFixed(3)}, ${GLASS_SPHERE_CENTER[1].toFixed(3)}, ${GLASS_SPHERE_CENTER[2].toFixed(3)});
 const float SPHERE_R = ${GLASS_SPHERE_RADIUS.toFixed(3)};
 
 // Tight bounding box enclosing 100% of solid interior hardware (pedestal, elevated console, rail throttle, rear frame)
 const vec3 SOLID_BMIN = vec3(-0.80, -1.02, -1.08);
-const vec3 SOLID_BMAX = vec3( 0.80, -0.33,  0.58);
+const vec3 SOLID_BMAX = vec3( 0.80, -0.30,  0.58);
 
 const vec3 CORE_POS = vec3(0.0, -0.822, -0.56);
 const vec3 EMITTER_POS = vec3(0.0, -0.495, -0.895);
@@ -116,6 +133,14 @@ const float MAT_THROTTLE_GRIP = 5.0;
 const float MAT_COLLIMATOR = 6.0;
 const float MAT_SCREEN_L = 7.0;
 const float MAT_SCREEN_R = 8.0;
+const float MAT_COVER = 20.0;
+const float MAT_PAPER = 21.0;
+const float MAT_RIBBON = 22.0;
+
+const vec3 BOOK_AT = ${glsl3(BOOK_AT)};
+const vec3 BOOK_LAMP = ${glsl3(BOOK_LAMP)};
+const mat3 BOOK_AXES = mat3(${BOOK_AXES.map(glsl3).join(', ')});
+vec3 toBook(vec3 p) { return (p - BOOK_AT) * BOOK_AXES; }
 
 // Transform craft-local point into left (side=-1) or right (side=+1) angled planar avionics wing frame.
 // Local frame: +X outward along screen, +Y normal out of screen toward pilot, -Z upward along screen.
@@ -294,6 +319,37 @@ vec2 mapInterior(vec3 p) {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // 5. At the left hand a tray with a lamp over it, and on the tray the notebook
+  // -------------------------------------------------------------------------
+  float dTrayBound = sdBox(p - vec3(-0.575, -0.600, -0.830), vec3(0.185, 0.310, 0.215));
+  if (dTrayBound < res.x) {
+    vec3 qb = toBook(p);
+    float tray = sdBox(qb - vec3(0.0, -0.0060, 0.004), vec3(0.078, 0.0022, 0.106)) - 0.0018;
+    tray = min(tray, sdBox(qb - vec3(0.0, 0.0015, 0.1105), vec3(0.078, 0.0085, 0.0016)) - 0.0012);
+    // Its arm stands on the deck; the lamp's neck comes round from behind.
+    tray = min(tray, sdCapsule(p, BOOK_AT - BOOK_AXES[1] * 0.022, vec3(-0.455, -0.835, -0.640), 0.013));
+    float neck = min(sdCapsule(qb, vec3(-0.084, -0.004, -0.088), vec3(-0.090, 0.056, -0.098), 0.0032),
+                     sdCapsule(qb, vec3(-0.090, 0.056, -0.098), vec3(-0.056, 0.092, -0.082), 0.0032));
+    neck = min(neck, sdCapsule(qb, vec3(-0.058, 0.092, -0.083), BOOK_LAMP + vec3(0.0, 0.006, 0.0), 0.0088));
+    if (tray < res.x) res = vec2(tray, MAT_CONSOLE);
+    if (neck < res.x) res = vec2(neck, MAT_THROTTLE_METAL);
+    if (uBook > 0.5) {
+      vec2 half_ = vec2(${BOOK_HALF.map((x) => x.toFixed(4)).join(', ')});
+      float boards = min(sdBox(qb - vec3(0.0, -0.0012, 0.0), vec3(half_.x, 0.0010, half_.y)),
+                         sdBox(qb - vec3(0.0, 0.0148, 0.0), vec3(half_.x, 0.0010, half_.y))) - 0.0012;
+      boards = min(boards, sdBox(qb - vec3(-half_.x, 0.0068, 0.0), vec3(0.0010, 0.0080, half_.y)) - 0.0014);
+      // An elastic band holds it shut.
+      boards = min(boards, sdBox(qb - vec3(0.047, 0.0068, 0.0), vec3(0.0030, 0.0102, half_.y + 0.0016)) - 0.0004);
+      float leaves = sdBox(qb - vec3(0.0015, 0.0068, 0.0), vec3(half_.x - 0.0035, 0.0068, half_.y - 0.0030));
+      vec3 qr = qb - vec3(-0.016, 0.0060, 0.1020);
+      float ribbon = sdBox(vec3(qr.x - 0.05 * qr.z, qr.y + 6.0 * qr.z * qr.z, qr.z), vec3(0.0030, 0.0004, 0.0150)) * 0.8;
+      if (boards < res.x) res = vec2(boards, MAT_COVER);
+      if (leaves < res.x) res = vec2(leaves, MAT_PAPER);
+      if (ribbon < res.x) res = vec2(ribbon, MAT_RIBBON);
+    }
+  }
+
   return res;
 }
 `;
@@ -312,6 +368,8 @@ uniform float uAspect;
 
 uniform float uTime;
 uniform float uThrottle;
+uniform float uBook;
+uniform float uBookLight;       // of the little lamp over the notebook
 uniform vec3 uThrustInput;
 uniform float uBraking;
 uniform float uAutoNav;
@@ -849,6 +907,35 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
     emissive = slitCol * slit * avionicsPower();
   }
 
+  else if (matId == MAT_COVER) {
+    // Dark leather, worn pale along its edges; pressed into it a small ringed planet.
+    vec3 qb = toBook(p);
+    float grain = noise2(qb.xz * 520.0) * 0.6 + noise2(qb.xz * 1300.0) * 0.4;
+    vec2 edge = vec2(${BOOK_HALF.map((x) => x.toFixed(4)).join(', ')}) - abs(qb.xz);
+    float worn = smoothstep(0.0075, 0.0005, min(edge.x, edge.y) + 0.004 * (noise2(qb.xz * 190.0) - 0.5));
+    float scuff = smoothstep(0.66, 0.90, noise2(qb.xz * vec2(60.0, 24.0) + 3.0));
+    albedo = vec3(0.105, 0.052, 0.028) * (0.70 + 0.55 * grain) + vec3(0.12, 0.080, 0.050) * (0.55 * worn + 0.14 * scuff);
+    vec2 e = qb.xz - vec2(0.002, -0.026);
+    float globe_ = abs(length(e) - 0.0125) - 0.0008;
+    vec2 r = vec2(0.93 * e.x + 0.37 * e.y, 0.93 * e.y - 0.37 * e.x);
+    float hoop = (abs(length(r * vec2(1.0, 3.6)) - 0.0245) - 0.0012) * 0.5;
+    if (length(e) < 0.0122 && r.y < 0.0) hoop = 1.0;             // it passes behind
+    float pressed = smoothstep(0.0009, -0.0003, min(globe_, hoop)) * step(0.013, qb.y);
+    albedo *= 1.0 - 0.68 * pressed;
+    if (abs(qb.x - 0.047) < 0.0034 && qb.y > 0.0165) albedo = vec3(0.022, 0.020, 0.019) * (0.8 + 0.4 * noise2(qb.zx * vec2(1500.0, 300.0)));
+    rough = 0.58;
+    metal = 0.0;
+  } else if (matId == MAT_PAPER) {
+    vec3 qb = toBook(p);
+    albedo = vec3(0.46, 0.39, 0.29) * (0.62 + 0.55 * noise2(vec2(qb.y * 5200.0, (qb.x + qb.z) * 40.0)));
+    rough = 0.9;
+    metal = 0.0;
+  } else if (matId == MAT_RIBBON) {
+    albedo = vec3(0.32, 0.030, 0.022);
+    rough = 0.7;
+    metal = 0.0;
+  }
+
   // Physically restrained specular parameters (matte bead-blasted metal, NEVER glossy plastic!)
   vec3 f0 = mix(vec3(0.032), albedo * 1.45 + vec3(0.025), metal);
   float specPow = mix(64.0, 12.0, rough * rough);
@@ -879,6 +966,21 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
   vec3 holoCol = mix(COL_RADAR, COL_CRIMSON, clamp(uWarningLevel, 0.0, 1.0) * (1.0 - 0.88 * uCalmPocket) * 0.65);
   vec3 holoRad = holoCol * (0.045 * avionicsPower() / dHolo2);
   col += (albedo * ndlH + f0 * specH) * holoRad * (0.55 + 0.45 * ao);
+
+  // The notebook's own lamp: a warm pool of light on it, and next to nothing beyond.
+  if (uBookLight > 0.002) {
+    vec3 qb = toBook(p), toLamp = BOOK_LAMP - qb;
+    float d2 = dot(toLamp, toLamp);
+    if (d2 < 0.10) {
+      vec3 nb = n * BOOK_AXES, l = toLamp / sqrt(d2);
+      // Under its shade: it shines down the page, not into the eye.
+      float beam = smoothstep(0.30, 0.86, dot(l, normalize(vec3(-0.22, 0.90, -0.36))));
+      vec3 hL = normalize(BOOK_AXES * l + v);
+      float specL = pow(max(dot(n, hL), 0.0), specPow) * specScale;
+      vec3 warm = vec3(1.0, 0.66, 0.38) * (uBookLight * 0.0030 * beam * smoothstep(0.10, 0.03, d2) / (d2 + 0.0030));
+      col += (albedo * max(dot(nb, l), 0.0) + f0 * specL * 0.7) * warm * (0.4 + 0.6 * ao);
+    }
+  }
 
   // 4. External Lightning Flash crisp directional relief across chamfered matte titanium edges!
   float flashStrength = clamp(uNearFlash * 1.55 + uTotalFlash * 0.12, 0.0, 2.2);
@@ -1312,6 +1414,28 @@ export class CockpitPass {
     return { hit, throttleFromPointer };
   }
 
+  /** Whether a place on the screen (0..1 from the top left) is on the notebook. */
+  hitTestBook(normX: number, normY: number, params: CockpitRenderParams): boolean {
+    const { camLookRight: r, camLookUp: u, camLookForward: f } = params;
+    const corners: [number, number][] = [];
+    for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const [a, , c] = BOOK_AXES;
+      const at = [0, 1, 2].map((k) => BOOK_AT[k] + a[k] * sx * (BOOK_HALF[0] + 0.012) + c[k] * sz * (BOOK_HALF[1] + 0.014)) as Vec3;
+      const depth = dot3(at, f);
+      if (depth < 0.08) return false;
+      corners.push([0.5 + (0.5 * dot3(at, r)) / (depth * params.tanHalfFov * params.aspect), 0.5 - (0.5 * dot3(at, u)) / (depth * params.tanHalfFov)]);
+    }
+    // On the same side of all four edges.
+    let turn = 0;
+    for (let i = 0; i < 4; i++) {
+      const [x0, y0] = corners[i], [x1, y1] = corners[(i + 1) % 4];
+      const side = Math.sign((x1 - x0) * (normY - y0) - (y1 - y0) * (normX - x0));
+      if (turn !== 0 && side !== turn) return false;
+      turn = side;
+    }
+    return true;
+  }
+
   render(params: CockpitRenderParams): void {
     const gl = this.gl;
     const tel = params.telemetry;
@@ -1368,6 +1492,10 @@ export class CockpitPass {
 
     gl.uniform1f(this.u.loc('uTime'), tel.time);
     gl.uniform1f(this.u.loc('uThrottle'), tel.throttle);
+    gl.uniform1f(this.u.loc('uBook'), tel.logbookOpen ? 0 : 1);
+    // It breathes when there is something new in it.
+    const news = tel.logbookNews ? 1.05 + 0.75 * Math.sin((tel.time * 2 * Math.PI) / 3.4) : 0.55;
+    gl.uniform1f(this.u.loc('uBookLight'), news * effectivePower * (1 - smoothstep(0.02, 0.42, tel.blackoutIntensity)));
     gl.uniform3fv(this.u.loc('uThrustInput'), tel.thrustInput);
     gl.uniform1f(this.u.loc('uBraking'), tel.braking ? 1.0 : 0.0);
     gl.uniform1f(this.u.loc('uAutoNav'), tel.autoNav ? 1.0 : 0.0);

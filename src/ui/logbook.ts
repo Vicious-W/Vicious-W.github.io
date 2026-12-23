@@ -134,66 +134,6 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
 const STYLE_ID = 'nf-logbook-styles';
 
 const LOGBOOK_CSS = `
-/* Text-free whisper-subtle bottom-right notebook bookmark trigger */
-.nf-lb-tab-btn {
-  position: fixed;
-  right: 18px;
-  bottom: 18px;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 1px solid rgba(196, 174, 138, 0.24);
-  border-radius: 5px;
-  background: rgba(6, 9, 13, 0.58);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  opacity: 0.16;
-  transition: opacity 0.3s ease, border-color 0.3s ease, background 0.3s ease, transform 0.26s ease;
-  z-index: 30;
-  outline: none;
-}
-.nf-lb-tab-btn:hover,
-.nf-lb-tab-btn:focus-visible {
-  opacity: 0.72;
-  border-color: rgba(208, 182, 140, 0.56);
-  background: rgba(12, 15, 19, 0.84);
-}
-.nf-lb-tab-btn.is-open,
-.nf-lb-tab-btn.is-hidden {
-  opacity: 0;
-  pointer-events: none;
-}
-.nf-lb-tab-btn svg {
-  width: 16px;
-  height: 16px;
-  display: block;
-}
-.nf-lb-unread-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #4fa876;
-  box-shadow: 0 0 6px rgba(79, 168, 118, 0.85);
-  opacity: 0;
-  transition: opacity 0.3s ease;
-  pointer-events: none;
-}
-.nf-lb-tab-btn.has-unread .nf-lb-unread-dot {
-  opacity: 0.92;
-  animation: nf-pulse-dot 2.8s ease-in-out infinite;
-}
-@keyframes nf-pulse-dot {
-  0%, 100% { opacity: 0.35; transform: scale(0.9); }
-  50% { opacity: 0.95; transform: scale(1.15); }
-}
-
 /* Soft dark cockpit backdrop dimmer (clicking outside closes book) */
 .nf-book-backdrop {
   position: fixed;
@@ -661,7 +601,7 @@ const LOGBOOK_CSS = `
 }
 .nf-ctrl-row {
   display: grid;
-  grid-template-columns: 126px 1fr;
+  grid-template-columns: 118px 1fr;
   gap: 8px;
   align-items: baseline;
   padding-bottom: 4px;
@@ -1057,7 +997,6 @@ function altitudeToDiagramY(altKm: number): number {
 
 export class PersonalLogbook {
   private styleEl: HTMLStyleElement;
-  private tabBtn: HTMLButtonElement;
   private backdropEl: HTMLElement;
   private bookStageEl: HTMLElement;
   private leftStackEl: HTMLElement;
@@ -1090,6 +1029,7 @@ export class PersonalLogbook {
   private unlockedOrder: string[] = ['sig_01'];
   private unlockedSet: Set<string> = new Set(['sig_01']);
   private hasUnreadSignal = false;
+  private everOpened = false;
 
   private implosionActive = false;
   private implosionRevealed = false;
@@ -1107,26 +1047,7 @@ export class PersonalLogbook {
     this.styleEl.textContent = LOGBOOK_CSS;
     document.head.appendChild(this.styleEl);
 
-    // 1. Text-free bottom-right notebook bookmark glyph (opacity 0.16 idle -> 0.72 hover)
-    this.tabBtn = document.createElement('button');
-    this.tabBtn.type = 'button';
-    this.tabBtn.className = 'nf-lb-tab-btn';
-    this.tabBtn.setAttribute('aria-label', '翻开航行手记');
-    this.tabBtn.innerHTML = `
-      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <path d="M4.6 3.5H14.6C15.15 3.5 15.6 3.95 15.6 4.5V16.5H5.5C4.67 16.5 4 15.83 4 15V4.5C4 3.95 4.25 3.5 4.6 3.5Z" stroke="#c8b698" stroke-width="1.2"/>
-        <line x1="7" y1="3.8" x2="7" y2="16.2" stroke="#c8b698" stroke-width="1" stroke-opacity="0.65"/>
-        <line x1="9.2" y1="7.5" x2="13.2" y2="7.5" stroke="#c8b698" stroke-width="1" stroke-opacity="0.72"/>
-        <line x1="9.2" y1="10.5" x2="12.5" y2="10.5" stroke="#4fa876" stroke-width="1" stroke-opacity="0.78"/>
-      </svg>
-      <span class="nf-lb-unread-dot" aria-hidden="true"></span>
-    `;
-    this.tabBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.toggle();
-    });
-
-    // 2. Centered open physical hardbound expedition notebook
+    // The open notebook, held in front of one. (Shut, it lies in the cockpit: render/cockpitPass.ts.)
     this.backdropEl = document.createElement('div');
     this.backdropEl.className = 'nf-book-backdrop';
     this.backdropEl.setAttribute('aria-hidden', 'true');
@@ -1236,7 +1157,6 @@ export class PersonalLogbook {
     };
     window.addEventListener('keydown', this.boundKeyDown);
 
-    document.body.appendChild(this.tabBtn);
     document.body.appendChild(this.backdropEl);
     document.body.appendChild(this.impOverlayEl);
 
@@ -1259,13 +1179,15 @@ export class PersonalLogbook {
 
   setOpen(open: boolean): void {
     if (this.implosionActive && open) return;
+    // It opens where something has been written since.
+    if (open && this.everOpened && this.hasUnreadSignal) this.selectTab('signals');
+    if (open) this.everOpened = true;
     this.open = open;
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
     this.backdropEl.classList.toggle('is-open', open);
     this.backdropEl.setAttribute('aria-hidden', open ? 'false' : 'true');
-    this.tabBtn.classList.toggle('is-open', open);
     if (open && this.activeTab === 'signals') {
       this.clearUnreadFlag();
     }
@@ -1276,6 +1198,11 @@ export class PersonalLogbook {
 
   isOpen(): boolean {
     return this.open;
+  }
+
+  /** Whether there is something in it one has not read; at the beginning, all of it. */
+  hasNews(): boolean {
+    return !this.everOpened || this.hasUnreadSignal;
   }
 
   getPageTurnSeq(): number {
@@ -1301,7 +1228,6 @@ export class PersonalLogbook {
 
     if (!this.open || this.activeTab !== 'signals') {
       this.hasUnreadSignal = true;
-      this.tabBtn.classList.add('has-unread');
       this.idxButtons.get('signals')?.classList.add('has-new');
     }
   }
@@ -1320,7 +1246,6 @@ export class PersonalLogbook {
         if (this.open) {
           this.setOpen(false);
         }
-        this.tabBtn.classList.add('is-hidden');
         this.impOverlayEl.classList.add('is-active');
         this.impOverlayEl.setAttribute('aria-hidden', 'false');
         this.impContentEl.classList.remove('is-revealed');
@@ -1338,7 +1263,6 @@ export class PersonalLogbook {
     if (this.implosionActive) {
       this.implosionActive = false;
       this.implosionRevealed = false;
-      this.tabBtn.classList.remove('is-hidden');
       this.impOverlayEl.classList.remove('is-active');
       this.impOverlayEl.setAttribute('aria-hidden', 'true');
       this.impContentEl.classList.remove('is-revealed');
@@ -1424,7 +1348,6 @@ export class PersonalLogbook {
     this.bookStageEl.removeEventListener('pointerdown', this.boundStopProp);
     this.bookStageEl.removeEventListener('dblclick', this.boundStopProp);
     this.bookStageEl.removeEventListener('wheel', this.boundStopProp);
-    this.tabBtn.remove();
     this.backdropEl.remove();
     this.impOverlayEl.remove();
     this.styleEl.remove();
@@ -1463,6 +1386,7 @@ export class PersonalLogbook {
     this.syncTurnControls();
     if (tab === 'signals') {
       this.clearUnreadFlag();
+      this.showNewest();
     }
     if (tab === 'jovian') {
       this.lastUiSyncMs = 0;
@@ -1481,10 +1405,17 @@ export class PersonalLogbook {
     this.rightStackEl.style.width = rightWidths[idx] ?? '6px';
   }
 
+  /** The last thing written is what one wants to see. */
+  private showNewest(): void {
+    const page = this.extraSignalsContainer;
+    const cards = page.querySelectorAll<HTMLElement>('.nf-slot-card:not(.is-blank)');
+    const last = cards[cards.length - 1];
+    page.scrollTop = last ? Math.max(0, last.offsetTop + last.offsetHeight - page.clientHeight + 12) : 0;
+  }
+
   private clearUnreadFlag(): void {
     if (!this.hasUnreadSignal) return;
     this.hasUnreadSignal = false;
-    this.tabBtn.classList.remove('has-unread');
     this.idxButtons.get('signals')?.classList.remove('has-new');
   }
 
@@ -1655,8 +1586,8 @@ export class PersonalLogbook {
                       <circle cx="226" cy="58" r="5.5" stroke="#883124" stroke-width="1.1"/>
                       <line x1="223" y1="55" x2="229" y2="61" stroke="#883124" stroke-width="1"/>
                       <line x1="229" y1="55" x2="223" y2="61" stroke="#883124" stroke-width="1"/>
-                      <line x1="158" y1="74" x2="219" y2="61" stroke="#883124" stroke-opacity="0.7" stroke-width="0.8"/>
-                      <text x="58" y="79" fill="#7c2d22" font-size="10" font-family="serif">李君二号舱信号？(4.2s 脉冲)</text>
+                      <line x1="196" y1="84" x2="221" y2="64" stroke="#883124" stroke-opacity="0.7" stroke-width="0.8"/>
+                      <text x="66" y="91" fill="#7c2d22" font-size="10" font-family="serif">李君的二号舱？（4.2 秒一次）</text>
                     </svg>
                   </div>
                 </div>
@@ -1677,7 +1608,7 @@ export class PersonalLogbook {
                   <div class="nf-sketch-frame">
                     <svg viewBox="0 0 330 340" fill="none" aria-hidden="true">
                       <!-- Part A: Pod Side Elevation -->
-                      <text x="6" y="13" fill="#4a443b" font-size="9.5" font-family="monospace">FIG.1 — 球形玻璃泡舱体与 3D 雷达</text>
+                      <text x="6" y="13" fill="#4a443b" font-size="9.5" font-family="monospace">图一　我坐在哪儿</text>
                       <circle cx="88" cy="86" r="52" stroke="#1d1a16" stroke-width="1.25"/>
                       <circle cx="88" cy="86" r="48.5" stroke="#4a443b" stroke-opacity="0.45" stroke-width="0.7" stroke-dasharray="4 3"/>
                       <!-- Faceted matte pedestal -->
@@ -1698,22 +1629,22 @@ export class PersonalLogbook {
 
                       <!-- Callouts -->
                       <line x1="127" y1="73" x2="164" y2="48" stroke="#245a3d" stroke-width="0.85"/>
-                      <text x="167" y="48" fill="#1f5337" font-size="10.2" font-weight="600" font-family="serif">3D 雷达绿立体星图</text>
-                      <text x="167" y="61" fill="#4a443b" font-size="8.6" font-family="serif">点击放大 · 滚轮缩放 · 左下微缩定位球</text>
+                      <text x="167" y="48" fill="#1f5337" font-size="10.2" font-weight="600" font-family="serif">星图</text>
+                      <text x="167" y="61" fill="#4a443b" font-size="8.6" font-family="serif">点一下放大，滚轮拉远拉近</text>
 
                       <line x1="119" y1="101" x2="164" y2="94" stroke="#4a443b" stroke-width="0.8"/>
-                      <text x="167" y="94" fill="#1d1a16" font-size="10" font-family="serif">机械速度摇杆与底座</text>
-                      <text x="167" y="106" fill="#4a443b" font-size="8.7" font-family="serif">支持鼠标上下拖拽推拉 · 滚花导轨</text>
+                      <text x="167" y="94" fill="#1d1a16" font-size="10" font-family="serif">推杆</text>
+                      <text x="167" y="106" fill="#4a443b" font-size="8.7" font-family="serif">按住往前推、往后拉</text>
 
                       <line x1="101" y1="126" x2="164" y2="132" stroke="#883124" stroke-width="0.8"/>
-                      <text x="167" y="133" fill="#7c2d22" font-size="10" font-family="serif">底层引力核 / 承压护壳</text>
-                      <text x="167" y="145" fill="#4a443b" font-size="8.7" font-family="serif">超压转暗红脉动 · 雷击可能断电</text>
+                      <text x="167" y="133" fill="#7c2d22" font-size="10" font-family="serif">引力核</text>
+                      <text x="167" y="145" fill="#4a443b" font-size="8.7" font-family="serif">发红是压力太大；挨了雷会断电</text>
 
                       <!-- Divider -->
                       <line x1="6" y1="164" x2="324" y2="164" stroke="#4a443b" stroke-opacity="0.32" stroke-width="0.8" stroke-dasharray="3 3"/>
 
                       <!-- Part B: Outer Wilds Newtonian Inertial Decoupling Diagram -->
-                      <text x="6" y="182" fill="#4a443b" font-size="9.5" font-family="monospace">FIG.2 — 惯性解耦与地平翼标 (朝向 ≠ 惯性速度)</text>
+                      <text x="6" y="182" fill="#4a443b" font-size="9.5" font-family="monospace">图二　船头朝哪儿，不等于往哪儿走</text>
 
                       <!-- Craft circle at center-left + subtle outer horizon bank wings -->
                       <circle cx="116" cy="256" r="19" stroke="#1d1a16" stroke-width="1.2"/>
@@ -1724,8 +1655,8 @@ export class PersonalLogbook {
                       <!-- Craft Heading vector (dashed graphite, angled up-right) -->
                       <line x1="129" y1="242" x2="184" y2="196" stroke="#1d1a16" stroke-width="1.2" stroke-dasharray="4 2.5"/>
                       <polygon points="187,193 177,196 183,202" fill="#1d1a16"/>
-                      <text x="191" y="198" fill="#1d1a16" font-size="9.8" font-family="serif">船头朝向 (左键拖拽)</text>
-                      <text x="191" y="210" fill="#4a443b" font-size="8.8" font-family="serif">仅转动舱体，不改航向</text>
+                      <text x="191" y="198" fill="#1d1a16" font-size="9.8" font-family="serif">船头朝这边（左键拖）</text>
+                      <text x="191" y="210" fill="#4a443b" font-size="8.8" font-family="serif">只转船，不改方向</text>
 
                       <!-- Inertial Velocity vector (solid radar-green, pointing right-down) -->
                       <line x1="135" y1="260" x2="226" y2="277" stroke="#245a3d" stroke-width="1.5"/>
@@ -1735,7 +1666,7 @@ export class PersonalLogbook {
                       <circle cx="246" cy="281" r="7.5" stroke="#245a3d" stroke-width="1.25"/>
                       <line x1="246" y1="271" x2="246" y2="291" stroke="#245a3d" stroke-width="1"/>
                       <line x1="236" y1="281" x2="256" y2="281" stroke="#245a3d" stroke-width="1"/>
-                      <text x="180" y="303" fill="#1f5337" font-size="9.6" font-weight="600" font-family="serif">惯性速度矢量 · 顺行 ⊕</text>
+                      <text x="180" y="303" fill="#1f5337" font-size="9.6" font-weight="600" font-family="serif">实际往这边走 ⊕</text>
 
                       <!-- Retrograde reticle ⊗ & X braking -->
                       <line x1="97" y1="252" x2="54" y2="244" stroke="#883124" stroke-width="1.15" stroke-dasharray="2.5 2"/>
@@ -1743,14 +1674,15 @@ export class PersonalLogbook {
                       <circle cx="35" cy="240" r="7.5" stroke="#245a3d" stroke-width="1.15"/>
                       <line x1="29.5" y1="234.5" x2="40.5" y2="245.5" stroke="#245a3d" stroke-width="1.1"/>
                       <line x1="40.5" y1="234.5" x2="29.5" y2="245.5" stroke="#245a3d" stroke-width="1.1"/>
-                      <text x="12" y="266" fill="#7c2d22" font-size="9.2" font-family="serif">逆行 ⊗ / X 惯性制动</text>
-                      <text x="12" y="278" fill="#4a443b" font-size="8.6" font-family="serif">匹配行星相对速度悬停</text>
+                      <text x="12" y="266" fill="#7c2d22" font-size="9.2" font-family="serif">反方向 ⊗</text>
+                      <text x="12" y="278" fill="#4a443b" font-size="8.6" font-family="serif">按 X 停住</text>
 
                       <!-- Angle arc between heading and velocity -->
                       <path d="M148 232 A 44 44 0 0 1 157 264" stroke="#4a443b" stroke-width="0.9" stroke-dasharray="2 2"/>
-                      <text x="12" y="328" fill="#4a443b" font-size="9.1" font-family="serif">※ F 键一键对齐巨星地平线回平姿态，不改变船头指向与惯性航向。</text>
+                      <text x="12" y="328" fill="#4a443b" font-size="9.1" font-family="serif">※ 晕了就按 F，它会把船摆平。</text>
                     </svg>
                   </div>
+                  <p class="nf-nb-p" style="margin-top:8px;font-size:11.6px;line-height:1.72;">挨着东西的时候，它自己会慢下来，手一松就停在那儿，可以慢慢绕着看。推进要借巨星的力：离它太远，就推不动了。</p>
                 </div>
                 <footer class="nf-page-foot">
                   <span class="nf-page-num">— 03 —</span>
@@ -1759,57 +1691,69 @@ export class PersonalLogbook {
 
               <article class="nf-page nf-page-right is-grid">
                 <header class="nf-page-head">
-                  <span class="nf-page-kicker">驾驶与星图速记</span>
+                  <span class="nf-page-kicker">怎么飞 · 写给自己</span>
                   <span class="nf-page-code">PILOT GUIDE</span>
                 </header>
                 <div class="nf-page-content">
                   <div class="nf-ctrl-list">
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">左键拖拽</span>
-                      <span class="nf-ctrl-desc">转动飞行器 3D 朝向（无万向锁，<strong>不改变</strong>当前惯性航向）</span>
+                      <span class="nf-ctrl-key">左键拖</span>
+                      <span class="nf-ctrl-desc">转船头。船还是往原来的方向走。</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">右键 / Alt+左键</span>
-                      <span class="nf-ctrl-desc">360° 舱内自由环视（松手停驻，双击或 <strong>R</strong> 平滑回正）</span>
+                      <span class="nf-ctrl-key">右键拖</span>
+                      <span class="nf-ctrl-desc">转头看四周。双击，或按 <strong>R</strong>，看回前方。</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">WASD · 升降键</span>
-                      <span class="nf-ctrl-desc">六自由度引力推进（<strong>Space</strong> 上升 / <strong>Shift</strong> 下潜）</span>
+                      <span class="nf-ctrl-key">W　S</span>
+                      <span class="nf-ctrl-desc">往前推，往后推。推着，才会越走越快。</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">Q/E · 中键 · F</span>
-                      <span class="nf-ctrl-desc">自由滚转调整舱体姿态；<strong>F 键一键对齐行星地平线</strong>（不改船头指向与速度）</span>
+                      <span class="nf-ctrl-key">A　D　空格　Shift</span>
+                      <span class="nf-ctrl-desc">往左、往右、往上、往下。</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">X · 右侧推杆</span>
-                      <span class="nf-ctrl-desc"><strong>X 惯性制动</strong>至相对行星悬停；<strong>鼠标拖拽右侧实体推杆</strong>或滚轮调速</span>
+                      <span class="nf-ctrl-key">X</span>
+                      <span class="nf-ctrl-desc">停住。</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">G 键</span>
-                      <span class="nf-ctrl-desc">切换自动导航（<strong>W/S</strong> 调速，手动操控即自然接管）</span>
+                      <span class="nf-ctrl-key">G</span>
+                      <span class="nf-ctrl-desc">让它自己跟着信号走。再按一次，还给我。</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">点击 3D 星图</span>
-                      <span class="nf-ctrl-desc">放大后拖拽旋转、滚轮缩放；云层内左下同步显示<strong>全局七万公里行星微缩定位球</strong></span>
+                      <span class="nf-ctrl-key">滚轮</span>
+                      <span class="nf-ctrl-desc">快一点，慢一点。扳右手的推杆也行。</span>
                     </div>
                     <div class="nf-ctrl-row">
-                      <span class="nf-ctrl-key">Tab/L · M</span>
-                      <span class="nf-ctrl-desc">翻开/合上手记（<strong>A/D</strong> 或 <strong>←/→</strong> 翻页）；<strong>M</strong> 静音切换</span>
+                      <span class="nf-ctrl-key">F　Q　E</span>
+                      <span class="nf-ctrl-desc">摆平；向左翻、向右翻。</span>
+                    </div>
+                    <div class="nf-ctrl-row">
+                      <span class="nf-ctrl-key">V</span>
+                      <span class="nf-ctrl-desc">放大星图，点它也行。滚轮拉远拉近，拖着转。</span>
+                    </div>
+                    <div class="nf-ctrl-row">
+                      <span class="nf-ctrl-key">Tab</span>
+                      <span class="nf-ctrl-desc">拿起这本手记，放下。</span>
+                    </div>
+                    <div class="nf-ctrl-row">
+                      <span class="nf-ctrl-key">M</span>
+                      <span class="nf-ctrl-desc">关掉声音。</span>
                     </div>
                   </div>
 
                   <div class="nf-ink-legend">
                     <div class="nf-ink-legend-row">
                       <span class="nf-ink-sym" style="color:#245a3d;">⊕ ⊗</span>
-                      <span>顺/逆行矢量准星；外缘地平线翼标 <strong>— —</strong> 指示相对巨星横滚角</span>
+                      <span>玻璃上：正往哪边走；反过来是哪边</span>
                     </div>
                     <div class="nf-ink-legend-row">
-                      <span class="nf-ink-sym" style="color:#245a3d;">✦→</span>
-                      <span>雷达绿微小标点：自身实时位置与速度箭头（含左下全局微缩球）</span>
+                      <span class="nf-ink-sym" style="color:#245a3d;">⌜ ⌟</span>
+                      <span>玻璃上的方框：信号从那边来</span>
                     </div>
                     <div class="nf-ink-legend-row">
-                      <span class="nf-ink-sym" style="color:#883124;">◌ !</span>
-                      <span>暗红壳层脉动与玻璃裂纹：超压警报区，继续下潜将导致内爆</span>
+                      <span class="nf-ink-sym" style="color:#883124;">!</span>
+                      <span>表盘发红、玻璃开裂：压不住了，往上走</span>
                     </div>
                   </div>
                 </div>
@@ -1978,11 +1922,11 @@ export class PersonalLogbook {
                       <line x1="31" y1="45" x2="159" y2="45" stroke="#245a3d" stroke-width="0.85"/>
                       <line x1="31" y1="41" x2="31" y2="49" stroke="#245a3d" stroke-width="0.85"/>
                       <line x1="159" y1="41" x2="159" y2="49" stroke="#245a3d" stroke-width="0.85"/>
-                      <text x="95" y="56" text-anchor="middle" fill="#1f5337" font-size="9" font-family="monospace">T = 4.20 s (恒定相位)</text>
+                      <text x="31" y="57" fill="#1f5337" font-size="9" font-family="monospace">4.20 s</text>
 
                       <!-- Circled Pod-02 response tail -->
                       <ellipse cx="85" cy="22" rx="11" ry="8" stroke="#883124" stroke-width="1" stroke-dasharray="3 1.5"/>
-                      <line x1="94" y1="28" x2="148" y2="67" stroke="#883124" stroke-opacity="0.75" stroke-width="0.8"/>
+                      <path d="M91 29 Q 100 62 148 68" stroke="#883124" stroke-opacity="0.75" stroke-width="0.8" fill="none"/>
                       <text x="152" y="71" fill="#7c2d22" font-size="9.2" font-family="serif">← 李君二号舱应答尾音</text>
                     </svg>
                   </div>

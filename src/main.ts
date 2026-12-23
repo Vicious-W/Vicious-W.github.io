@@ -309,6 +309,10 @@ function bootstrap(): void {
         setMapZoomed(!mapZoomed);
         return true;
       }
+      if (!mapZoomed && renderer.hitTestBook(nx, ny, flight, latestTelemetry)) {
+        logbook.setOpen(true);
+        return true;
+      }
       return false;
     },
     onWheel: (e: WheelEvent): boolean => {
@@ -341,6 +345,10 @@ function bootstrap(): void {
     }
     if (!mapZoomed && renderer.hitTestThrottle(nx, ny, flight, latestTelemetry).hit) {
       canvas.style.cursor = 'ns-resize';
+      return;
+    }
+    if (!mapZoomed && renderer.hitTestBook(nx, ny, flight, latestTelemetry)) {
+      canvas.style.cursor = 'pointer';
       return;
     }
     canvas.style.cursor = '';
@@ -545,7 +553,7 @@ function bootstrap(): void {
   };
   window.__NF = state;
   // For looking into things by hand while developing; not in the finished page.
-  if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(window, { __dev: { flight, renderer, director, lightning, chart } });
+  if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(window, { __dev: { flight, renderer, director, lightning, chart, logbook } });
 
   let lastTime = performance.now();
   let fpsFrames = 0;
@@ -740,6 +748,7 @@ function bootstrap(): void {
       mapInspectYaw,
       mapInspectPitch,
       logbookOpen: logbook.isOpen(),
+      logbookNews: logbook.hasNews(),
       bookPageTurnSeq: logbook.getPageTurnSeq(),
       newLightningEvents: lightning.drainAudioEvents(),
 
