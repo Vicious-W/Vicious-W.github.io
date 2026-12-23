@@ -45,10 +45,12 @@ uniform float uFrame;
 
 vec2 grain(vec3 p) { return textureLod(uShapeTex, p, 0.0).rg; }
 
-const vec3 UPRIGHT = vec3(1.0, 0.55, 1.0);
+// Drawn out along the plumb line: masses that rise, and in the metal columns.
+float slack;
+vec3 drawnOut(vec3 p) { return p - uUpwards * dot(p, uUpwards) * slack; }
 
 float mass(vec3 p) {
-  vec3 q = p * UPRIGHT;
+  vec3 q = drawnOut(p);
   vec3 a = uFine.xyz + q * uFine.w, b = uBroad.xyz + q * uBroad.w;
   vec2 a1 = grain(a), b1 = grain(b);
   float fa = a1.x * 0.60 + a1.y * 0.12 + grain(a * 3.0 + 0.37).x * 0.28;
@@ -56,7 +58,7 @@ float mass(vec3 p) {
   return mix(fa, fb, uBetween);
 }
 float broadly(vec3 p) {
-  vec3 q = p * UPRIGHT;
+  vec3 q = drawnOut(p);
   return mix(grain(uFine.xyz + q * uFine.w).x, grain(uBroad.xyz + q * uBroad.w).x, uBetween) * 0.72 + 0.14;
 }
 
@@ -71,8 +73,11 @@ void main() {
   vec3 ember = mix(vec3(0.120, 0.0125, 0.0045), vec3(0.215, 0.058, 0.0165), smoothstep(1800.0, 11000.0, uDepth));
   vec3 pale = vec3(0.086, 0.086, 0.132);
   vec3 heat = mix(ember, pale, metal) * glow;
+  slack = mix(0.45, 0.68, metal);
 
   float below = 0.5 - 0.5 * up;
+  // The light comes up from below. Overhead there is nothing hot enough to shine.
+  float side = smoothstep(-0.55, 0.80, -up);
   // What shows where nothing stands before it.
   vec3 back = heat * (0.10 + 1.55 * below * below * below) + vec3(0.0011, 0.0016, 0.0026);
   back += vec3(0.020, 0.030, 0.052) * uAbove * smoothstep(-0.2, 0.9, up);
@@ -99,8 +104,8 @@ void main() {
     float lean = broadly(p) - broadly(p - uUpwards * uSize * 0.42);
     float lit = clamp(0.26 + lean * 3.1, 0.0, 1.0);
     float k = exp(-m * ds / uSize * 3.4);
-    vec3 e = heat * (0.018 + 1.25 * lit * lit * lit * (0.30 + 0.70 * below));
-    sum += through * ((1.0 - k) * e + thread * heat * vec3(1.10, 1.10, 1.30) * 0.55 * (ds / uSize));
+    vec3 e = heat * (0.018 + 1.30 * lit * lit * lit * mix(0.13, 1.0, side) + 0.07 * side * side);
+    sum += through * ((1.0 - k) * e + thread * heat * vec3(1.10, 1.10, 1.30) * mix(0.10, 0.92, side) * (ds / uSize));
     away += through * (1.0 - k) * (t - ds * 0.5);
     weight += through * (1.0 - k);
     through *= k;

@@ -455,6 +455,8 @@ export class FlightController {
     let cap = Infinity;
     // Towards the source everything slows down: hard at first, then more and more gently.
     if (dOrigin < 14000.0) cap = 0.35 + Math.min(dOrigin, 120) * 0.13 + clamp(dOrigin - 120, 0, 640) * 0.21 + Math.max(dOrigin - 760, 0) * 0.34;
+    // The further into the metal, the harder it is to push aside: one is to feel the pressure rise.
+    if (this.altKm < -15000) cap = Math.min(cap, 60 + 0.09 * Math.max(0, PLANET_RADIUS_KM + this.altKm - 10000));
     if (auto) return cap;
     // Beside something small one moves at a walking pace, and along the hull not much faster. Whoever pushes away
     // from it goes faster and faster, so it holds nobody who wants to leave.
@@ -883,6 +885,24 @@ export class FlightController {
     if (rising > most) this.vel = scale3(this.vel, most / rising);
   }
 
+  /**
+   * Below the clouds the craft hangs in the planet's own field: as it goes round the middle, "down" goes with it.
+   * At the speeds of the deep it would otherwise be somewhere else within seconds, and whoever dives would come
+   * up again on the other side. In open space a straight line is a straight line.
+   */
+  private hang(was: Vec3): void {
+    const k = smoothstep(-150, -900, this.altKm);
+    if (k <= 0) return;
+    const a = normalize3(sub3(was, PLANET_CENTER)), b = normalize3(sub3(this.pos, PLANET_CENTER));
+    const axis = cross3(a, b), s = len3(axis);
+    if (s < 1e-9) return;
+    const angle = k * Math.atan2(s, dot3(a, b)), n = scale3(axis, 1 / s), c = Math.cos(angle), d = Math.sin(angle);
+    const turn: Turn = (v) => add3(add3(scale3(v, c), scale3(cross3(n, v), d)), scale3(n, dot3(n, v) * (1 - c)));
+    this.vel = turn(this.vel);
+    this.craftQuat = quatFromBasis(turn(this.craftRight), turn(this.craftUp), turn(this.craftForward));
+    this.syncBasisFromQuat();
+  }
+
   /** How far it is along the ground, km. */
   private arcTo(target: Vec3): number {
     return Math.acos(clamp(dot3(normalize3(sub3(this.pos, PLANET_CENTER)), normalize3(sub3(target, PLANET_CENTER))), -1, 1)) * PLANET_RADIUS_KM;
@@ -1124,10 +1144,12 @@ export class FlightController {
     this.easeIntoRings();
 
     // 6. Integrate inertial position relative to Jupiter + gentle landmark repulsion buffer
+    const was: Vec3 = [...this.pos];
     this.pos[0] += this.vel[0] * dt;
     this.pos[1] += this.vel[1] * dt;
     this.pos[2] += this.vel[2] * dt;
     this.keepWithin();
+    this.hang(was);
     this.stopAtThings();
     this.altKm = getSphericalAltKm(this.pos);
 
