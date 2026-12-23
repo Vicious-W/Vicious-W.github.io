@@ -121,6 +121,28 @@ vec3 deepSky(vec3 rd) {
 }
 
 // Dust and ice in a plane, in a thousand ringlets. rgb is light, a what it hides.
+// Blocks of ice strewn over a sheet: in cells of "size" km, anywhere in them, a few large and many small. "foot"
+// is what a pixel covers. On the whole neither brighter nor darker than an even sheet.
+float gravel(vec2 g, float size, float foot) {
+  g /= size;
+  vec2 id = floor(g - 0.5);
+  float soft = max(foot / size, 0.02), there = 0.0, lit = 1.0;
+  for (int i = 0; i < 4; i++) {
+    vec2 c = id + vec2(i & 1, i >> 1);
+    vec3 h = hash33(vec3(c, size * 1000.0));
+    if (h.z < 0.30) continue;
+    vec2 off = g - c - h.xy;
+    float d = length(off), r = 0.07 + 0.33 * pow((h.z - 0.30) / 0.70, 2.5);
+    if (d > r * 1.3 + soft) continue;
+    float ang = atan(off.y, off.x);
+    r *= 1.0 + 0.17 * sin(ang * 3.0 + h.x * 40.0) + 0.11 * sin(ang * 7.0 + h.y * 60.0);
+    float k = smoothstep(r + soft, r - soft, d);
+    // The sun's side of it is the brighter.
+    if (k > there) { there = k; lit = 1.0 + 0.5 * dot(off / r, vec2(0.8, 0.6)); }
+  }
+  return mix(0.66, 2.2 * lit, there);
+}
+
 vec4 rings(vec3 oc, vec3 rd, out float t) {
   t = -1.0;
   float d = dot(rd, AXIS), h = abs(uRingAt.x);
@@ -196,13 +218,16 @@ vec4 rings(vec3 oc, vec3 rd, out float t) {
   // Flat along it, no brighter than its own ice.
   float lit = uRingAt.x * dot(SUN, AXIS) > 0.0 ? 0.52 : 0.27;       // the side the sun is on
   float close = smoothstep(14.0, 2.0, at) * step(0.001, uRingAt.w);
-  // Block by block it is no longer to be made out, but it is uneven still.
+  // From some kilometres off the largest blocks begin to tell, then smaller ones between them.
   float grit = 1.0;
-  if (close > 0.0) {
+  if (foot < 0.011) {
     vec2 g = uWakeAt + vec2(dot(to, uWake.xy), dot(to, uWake.zw));
-    float lie = textureLod(uShapeTex, vec3(g / 0.1875, 0.4), 0.0).b * 0.6 + textureLod(uShapeTex, vec3(g / 0.75, 0.7), 0.0).b * 0.4;
+    vec2 g2 = vec2(0.6 * g.x + 0.8 * g.y, 0.6 * g.y - 0.8 * g.x);
+    grit = mix(1.0, gravel(g2, 0.034, foot), smoothstep(0.011, 0.0035, foot));
+    if (foot < 0.0045) grit *= mix(1.0, gravel(g, 0.013, foot), smoothstep(0.0045, 0.0014, foot));
+    if (foot < 0.0018) grit *= mix(1.0, gravel(g2.yx, 0.0057, foot), smoothstep(0.0018, 0.0006, foot));
     float edge_ = textureLod(uShapeTex, rd * 37.0, 0.0).b;
-    grit = mix(1.0, mix(clamp(1.0 + 2.6 * (lie - 0.5), 0.3, 1.8), 0.45 + 1.1 * edge_, band), close);
+    grit = mix(grit, 0.45 + 1.1 * edge_, band * close);
   }
   col = mix(col, ice * (1.0 - through) * mix(0.008, mix(0.27, lit, close) + 0.5 * back, sun) * mix(1.0, uneven, 0.55) * grit, flat_);
   float ends = uRingAt.w > 0.0 ? smoothstep(uRingAt.w * 0.55, uRingAt.w * 0.98, at) : 1.0;
