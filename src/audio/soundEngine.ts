@@ -148,6 +148,17 @@ export class SoundEngine {
   setMuted(muted: boolean): void {
     this.muted = muted;
   }
+  /** Nobody is looking: time stands still out there, so nothing is heard either. */
+  setAway(away: boolean): void {
+    const { ctx } = this;
+    if (!ctx) return;
+    if (!away) void ctx.resume();
+    else {
+      this.master.gain.setTargetAtTime(0, ctx.currentTime, 0.04);
+      setTimeout(() => document.hidden && void ctx.suspend(), 250);
+    }
+  }
+
   isMuted(): boolean {
     return this.muted;
   }

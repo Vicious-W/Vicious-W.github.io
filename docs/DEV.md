@@ -38,6 +38,7 @@
 | `node tools/views.mjs 名字 "at=x,高度,z&head=度&tilt=度" ... --extra=""` | 任意位置的静止画面 |
 | `node tools/play.mjs --query="event=blackout" --at=1.6,1.7` | 固定步长到某个时刻 |
 | `node tools/bench.mjs "layer=storm"` / `node tools/pace.mjs "layer=storm"` | 每帧耗时（无窗口）/ 在笔记本屏上开窗实测（会弹出窗口） |
+| `node tools/hitches.mjs` | 整段旅程逐帧计时，列出突然变慢的帧（几分钟，放后台） |
 | `node tools/listen.mjs 名字 "layer=storm"` | 录音、频谱图、各频段响度 |
 | `node tools/forge.mjs thunder:2:1 crack:0.8` / `node tools/craft.mjs 名字 "air=.8,rough=.5"` | 单独试一个声音 |
 | `node tools/steps.mjs`、`lab.mjs` | 步进次数热图、噪声和云形的实验页 |
@@ -51,4 +52,5 @@
 - 自动导航接近目标时，跟随物（光球）要先随飞船平移再收拢间距，否则永远落后一大截。
 - 声音的共振器要按 `sin(频率)` 归一，不然低频会大上几十分贝。
 - 可见窗口必须在最前面，否则 Chrome 把动画限到每秒一两帧。
+- 着色器第一次真正用来画的时候还会再停几百毫秒，所以第二帧（还是黑屏）把所有东西各画一个像素（`rehearse`、`everyone`）。云的体积从 1100 公里高度起每帧填一点。
 - 着色器在启动时一起提交编译（`early`/`startPrograms`），新增着色器记得登记，否则首次启动会慢几秒。

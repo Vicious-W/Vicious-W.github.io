@@ -356,6 +356,7 @@ function bootstrap(): void {
     }
   };
   window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
+  document.addEventListener('visibilitychange', () => soundEngine.setAway(document.hidden));
   window.addEventListener('keydown', (e: KeyboardEvent) => {
     unlockAudioOnce();
     if (e.code === 'KeyM' && !e.repeat) {
@@ -526,6 +527,11 @@ function bootstrap(): void {
   let held = params.get('hold') === '1';
 
   function tick(now: number): void {
+    // Eighty or ninety pictures a second are plenty; more would only heat the graphics card.
+    if (now - lastTime < 9.4 && !held) {
+      requestAnimationFrame(tick);
+      return;
+    }
     const rawDt = (now - lastTime) * 0.001;
     lastTime = now;
 

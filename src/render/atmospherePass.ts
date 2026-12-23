@@ -655,6 +655,8 @@ export class AtmospherePass {
   private uResolve: UniformCache;
   private uProbe: UniformCache;
 
+  /** How many layers have been filled on the way down. */
+  private readied = 0;
   /** The march's picture, and the one before it. */
   private raws: (RenderTarget | null)[] = [null, null];
   private lastJitter: [number, number] = [0, 0];
@@ -758,10 +760,11 @@ export class AtmospherePass {
   }
 
   /** Keeps the volumes up with the craft, the storms and the lightning. */
-  private updateVolumes(p: AtmosphereParams): void {
+  /** "gently": only the share of one frame, even if nothing in them is any good yet. */
+  private updateVolumes(p: AtmosphereParams, gently: boolean): void {
     const gl = this.gl;
     const jumped = !this.center || Math.hypot(this.center[0] - p.camPos[0], this.center[1] - p.camPos[2]) > 40;
-    const all = this.stale || jumped;
+    const all = !gently && (this.stale || jumped);
     this.stale = false;
     this.center = [p.camPos[0], p.camPos[2]];
 
@@ -833,12 +836,40 @@ export class AtmospherePass {
         gl.clearBufferfv(gl.COLOR, 1, [FIELD_REACH, 0, 0, 1]);
       }
       this.prev = null;
-      this.stale = true;
+      // Coming down from orbit, the volumes are filled a little with every frame, before any of it shows.
+      if (p.altKm > 200 && p.altKm < 1100) {
+        this.updateVolumes(p, true);
+        this.readied += FIELD_LAYERS_PER_FRAME;
+        this.frame++;
+        this.stale = this.readied < FIELD.layers * 1.1;
+      } else {
+        this.readied = 0;
+        this.stale = true;
+      }
       return;
     }
 
     this.blank = false;
-    this.updateVolumes(p);
+    this.updateVolumes(p, false);
+    this.march(p, fade);
+    this.frame++;
+  }
+
+  /** Everything once, on a single pixel: a program's first use takes long, and nobody should have to see that. */
+  rehearse(p: AtmosphereParams): void {
+    const gl = this.gl;
+    if (!this.raws[0] || !this.history[0]) return;
+    this.updateVolumes(p, true);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, 0, 1, 1);
+    this.march(p, 0);
+    gl.disable(gl.SCISSOR_TEST);
+    this.invalidate();
+    this.blank = false;
+  }
+
+  private march(p: AtmosphereParams, fade: number): void {
+    const gl = this.gl;
     const [jx, jy] = scatter(this.frame);
     const lightning = p.lightning;
 
@@ -924,7 +955,6 @@ export class AtmospherePass {
 
     this.write = 1 - this.write;
     this.prev = { pos: [...p.camPos], right: [...p.right], up: [...p.up], forward: [...p.forward] };
-    this.frame++;
   }
 
   /** The answers to the last probes, in the order they were asked; null until new ones have come. */

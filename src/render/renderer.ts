@@ -30,7 +30,7 @@ import { Corona } from '../world/corona';
 import { Cracks } from '../world/cracks';
 import { FlightController } from '../world/flightController';
 import { LightningSystem } from '../world/lightningSystem';
-import { ShipTelemetry } from '../world/shipState';
+import { ShipTelemetry, WorldEntityKind, WorldEntityRenderItem } from '../world/shipState';
 import { VolumeTextures, createVolumeTextures } from '../world/volumeTextures';
 import { AbyssPass } from './abyssPass';
 import { BoltPass } from './boltPass';
@@ -283,7 +283,7 @@ export class NightFlightRenderer {
     const farEnd = otherMouth(mouthNear(cam.eye));
     const source = telemetry.worldEntities.find((e) => e.kind === 'abyss_origin');
     if (source) this.gateSky.paint(farEnd, this.skyPass, this.abyssPass, this.volumes, flight.elapsed, len3(sub3(source.pos, cam.eye)));
-    const deep = AbyssPass.reaches(cam.eye);
+    const deep = AbyssPass.reaches(cam.eye) || this.frameCount === 1;
     if (deep) {
       this.abyssPass.render({
         shapeTex: this.volumes.shapeTex3D,
@@ -321,7 +321,7 @@ export class NightFlightRenderer {
 
     // 2. The clouds: volumes that follow the craft, the march, the full-resolution resolve.
     gl.bindVertexArray(this.emptyVao);
-    this.atmosphere.render({
+    const air = {
       volumes: this.volumes,
       lightning,
       camPos: cam.eye,
@@ -337,7 +337,9 @@ export class NightFlightRenderer {
       being: this.hideEntities ? null : telemetry.being,
       key,
       stain: this.stain,
-    });
+    };
+    if (this.frameCount === 1) this.atmosphere.rehearse(air);
+    this.atmosphere.render(air);
 
     // 4. Full-res Additive Exterior FX: 3D Branching Lightning Bolts + Near-Field Vapor/Ice Advection
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fxRT.fbo);
@@ -398,6 +400,9 @@ export class NightFlightRenderer {
       renderHdrOverlay: () => {
         // 1. World-space 3D anomalies & entities in Linear HDR (cloud-depth occluded, lightning backlit,
         //    Einstein gravitational lensing, pre-bloom) strictly BEFORE glass dome & cockpit hardware!
+        // In the black before the beginning everything one will meet is drawn once, unseen: the first use of
+        // a program takes a moment.
+        const rehearsal = this.frameCount === 1;
         if (!this.hideEntities) this.entityPass.render({
           camPos: cam.eye,
           right: cam.right,
@@ -412,10 +417,10 @@ export class NightFlightRenderer {
           shapeTex: this.volumes.shapeTex3D,
           cloudTex: this.atmosphere.colour,
           lightning,
-          entities: telemetry.worldEntities,
+          entities: rehearsal ? this.everyone(cam.eye, cam.forward) : telemetry.worldEntities,
           key,
           backTex: this.skyRT!.textures[0],
-          gate: { sky: this.gateSky.texture, ready: this.gateSky.ready(farEnd), mouth: otherMouth(farEnd) },
+          gate: { sky: this.gateSky.texture, ready: rehearsal || this.gateSky.ready(farEnd), mouth: otherMouth(farEnd) },
           lamp: { dir: cam.forward, level: 0 },
         });
         gl.bindVertexArray(this.emptyVao);
@@ -441,6 +446,14 @@ export class NightFlightRenderer {
     });
 
     this.frameCount++;
+  }
+
+  /** One of each kind, small and as good as invisible, ahead. */
+  private everyone(eye: Vec3, ahead: Vec3): WorldEntityRenderItem[] {
+    const kinds: WorldEntityKind[] = ['uap_orb', 'beacon_lijun', 'cigar', 'triangle', 'empty_pod', 'abyss_origin', 'lantern'];
+    return kinds.map((kind) => ({
+      kind, pos: [0, 1, 2].map((i) => eye[i] + ahead[i] * 8) as Vec3, forward: [0, 0, -1], up: [0, 1, 0], radiusKm: 0.05, alpha: 0.005, phase: 0, accent: 0,
+    }));
   }
 
   /** The eye: it opens a little in the dim hollow, and after a flash close by it sees less for a moment. */
