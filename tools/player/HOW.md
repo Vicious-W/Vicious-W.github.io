@@ -21,7 +21,7 @@ Moves, one after another, separated by `;` (at most 60 seconds of game time per 
 | `wheel n` | turn the wheel n notches where the mouse is: positive is away from you, negative towards you |
 | `closeup x y w h` | an extra picture of a part of the screen at full sharpness |
 | `snap` | an extra picture of the whole screen at that moment |
-| `reload` | the browser's reload button: the game begins again |
+| `reload` | the browser's reload button; also what closing the page and opening it again another evening would be |
 
 Every key works: A–Z, 0–9, Space, Enter, Esc, Tab, Shift, Ctrl, Alt, Left, Right, Up, Down, F1–F12, and so on.
 (Whether the game does anything with them is another question.)

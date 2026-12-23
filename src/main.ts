@@ -138,11 +138,14 @@ function bootstrap(): void {
   const soundEngine = new SoundEngine();
   const logbook = new PersonalLogbook();
 
-  // Not for the checking tools, nor when one jumps right into the middle.
-  const whole = !['hold', 'event', 'layer', 't', 'site', 'at', 'turns', 'sky'].some((k) => params.has(k));
+  // ?hold=1: the clock stands still until a checking tool turns it, chance deals the same every time, and
+  // nothing is remembered. ?hold=play: only the clock, all else as it is for a player (tools/player).
+  const checking = params.get('hold') === '1';
+  // Not when one jumps right into the middle.
+  const whole = !checking && !['event', 'layer', 't', 'site', 'at', 'turns', 'sky'].some((k) => params.has(k));
   const memory = whole ? new Memory(params.has('new')) : null;
   // The weather: the first time as the way was composed; whoever comes again finds other clouds.
-  const chance = () => (params.get('hold') === '1' ? 0.37 : Math.random());
+  const chance = () => (checking ? 0.37 : Math.random());
   let sky = Math.max(0, Math.floor(Number(params.get('sky') ?? params.get('turns') ?? 0) || 0));
   if (memory) {
     const kept = memory.recall();
@@ -161,7 +164,7 @@ function bootstrap(): void {
   }
 
   // Every voyage has its own chances; with the clock in hand (the checking tools) always the same.
-  if (params.get('hold') !== '1') director.chance(Math.random());
+  if (!checking) director.chance(Math.random());
 
   let hullImploded = false;
   flight.setInputSuppressed(() => logbook.isOpen() || hullImploded);
@@ -415,7 +418,7 @@ function bootstrap(): void {
 
   // Trigger opening atmospheric superbolt if starting inside/near cloud layers
   const initialCam = flight.getCameraBasis();
-  lightning.seed(params.get('hold') === '1' ? flight.altKm * 13 + flight.pos[2] * 7 + 42 + sky * 977 : Math.random() * 1e5);
+  lightning.seed(checking ? flight.altKm * 13 + flight.pos[2] * 7 + 42 + sky * 977 : Math.random() * 1e5);
   lightning.triggerShowcaseFlash(initialCam.eye, initialCam.forward);
   if (flight.altKm < 210 && flight.altKm > -200) {
     setTimeout(() => {
@@ -586,7 +589,7 @@ function bootstrap(): void {
   let prevCorePower = 1.0;
   let struck = false;
   let lastAsked = -1;
-  let held = params.get('hold') === '1';
+  let held = params.has('hold');
 
   function tick(now: number): void {
     // Eighty or ninety pictures a second are plenty; more would only heat the graphics card.

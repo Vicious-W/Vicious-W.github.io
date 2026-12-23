@@ -74,7 +74,8 @@ const POINTER = `(() => {
 const settle = () => page.eval(`Promise.race([Promise.all(document.getAnimations().map((a) => a.finished.catch(() => 0))), new Promise((r) => setTimeout(r, 1800))]).then(() => 0)`);
 
 async function start() {
-  await page.goto(`http://127.0.0.1:${WEB}/?hold=1`);
+  // Only the clock is in our hands: chance, the weather and the notebook that is kept are as for any player.
+  await page.goto(`http://127.0.0.1:${WEB}/?hold=play`);
   await page.ready();
   await page.eval(POINTER);
   await settle();
