@@ -2,7 +2,10 @@
 // keys, the clock standing still between the moves. The player gets a folder with HOW.md, play.mjs, a sealed list
 // of the controls and the pictures; what was really going on goes to a log of our own (captures/player/log.txt).
 //   node tools/player/host.mjs --folder=<an empty folder for the player>     (in the background)
+//   node tools/player/host.mjs --folder=.. --keep --step=158 --kept='{"written":[..],..}'
+//     (to go on after something broke: the same build, the count of steps, and what the notebook held)
 //   node tools/player/host.mjs stop
+// Leave the graphics card some air while someone plays: once a heavy test beside it took the player's window away.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -25,8 +28,10 @@ if (process.argv[2] === 'stop') {
 mkdirSync(PICTURES, { recursive: true });
 for (const f of ['HOW.md', 'play.mjs', 'controls.md']) copyFileSync(join(here, f), join(FOLDER, f));
 // A copy of the game as it is now: what is changed in the meantime does not disturb the player.
-const built = spawnSync(process.execPath, [join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'build', '--outDir', SITE, '--emptyOutDir'], { cwd: root, encoding: 'utf8' });
-if (built.status !== 0) throw new Error(built.stderr);
+if (!options.keep) {
+  const built = spawnSync(process.execPath, [join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'build', '--outDir', SITE, '--emptyOutDir'], { cwd: root, encoding: 'utf8' });
+  if (built.status !== 0) throw new Error(built.stderr);
+}
 const note = (s) => appendFileSync(LOG, `${s}\n`);
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -39,11 +44,21 @@ createServer((req, res) => {
 }).listen(WEB, '127.0.0.1');
 
 const W = 1280, H = 800;
-const chrome = await launch({ unlocked: true });
-const desk = await chrome.open({ width: 800, height: 600, dpr: 1 });
-const page = await chrome.open({ width: W, height: H, dpr: 2 });
+let chrome, desk, page;
+/** The browser and its two pages: the game, and a desk for putting the pictures together. */
+async function openWindow(kept) {
+  chrome = await launch({ unlocked: true });
+  desk = await chrome.open({ width: 800, height: 600, dpr: 1 });
+  page = await chrome.open({ width: W, height: H, dpr: 2 });
+  if (!kept) return;
+  await page.goto(`http://127.0.0.1:${WEB}/?hold=1`);
+  await page.ready();
+  await page.eval(`localStorage.setItem('night-flight/voyages', ${JSON.stringify(kept)})`);
+}
+await openWindow(options.kept);
 
-let clock = 0, step = 0, next = Infinity, every = 1, tiles = [], extras = [];
+let clock = 0, step = Number(options.step ?? 0), next = Infinity, every = 1, tiles = [], extras = [];
+let kept = options.kept ?? null;
 let pointer = { x: 1010, y: 90, at: -99 }, held = new Set(), dragging = false;
 
 const STATE = `({ alt: __NF.altKm, v: __NF.speedKmS, auto: __NF.autoNav, st: __NF.stage, sig: __NF.signalKm, thr: __NF.throttle, cloud: __NF.cloudDensity, ents: __NF.entityKinds.join('+'), roll: __NF.horizonRollDeg, fwd: __NF.craftForward, vel: __NF.vel, warn: __NF.warningLevel, dark: __NF.blackout, broken: __NF.imploded, book: __NF.logbookOpen, map: __NF.mapZoomed, zoom: __NF.mapZoomScale, scan: __NF.beaconScan })`;
@@ -266,6 +281,7 @@ async function act({ moves, every: asked }) {
   if (tiles.length > 9) { const n = tiles.length; tiles = tiles.filter((_, i) => i % Math.ceil(n / 9) === 0); }
   const file = await compose(last);
   note(`${clock.toFixed(1).padStart(7)} ${JSON.stringify(await page.eval(STATE))}  END`);
+  kept = await page.eval(`localStorage.getItem('night-flight/voyages')`);
   for (const p of page.problems.splice(0).filter((p) => !/404 \(|READ-usage|too many active/.test(p))) note(`!! ${p.slice(0, 600)}`);
   const names = { default: 'an arrow', auto: 'an arrow', none: 'hidden', 'zoom-in': 'a magnifier with a plus', grab: 'an open hand', grabbing: 'a closed hand', 'ns-resize': 'an up-and-down arrow', pointer: 'a pointing hand' };
   return [
@@ -289,7 +305,16 @@ createServer((req, res) => {
         const asked = JSON.parse(body);
         if (asked.moves === '__stop') { res.end('stopped'); await chrome.close(); process.exit(0); }
         if (asked.moves === '__js') { res.end(JSON.stringify(await page.eval(asked.code))); return; }
-        res.end(await act(asked));
+        let late;
+        const answer = await Promise.race([act(asked), new Promise((r) => { late = setTimeout(() => r(null), 230000); })]);
+        clearTimeout(late);
+        if (answer !== null) { res.end(answer); return; }
+        // It hangs: another window, with the notebook as it was last seen.
+        note('!! no answer; the window is opened anew');
+        await Promise.race([chrome.close().catch(() => 0), new Promise((r) => setTimeout(r, 5000))]);
+        await openWindow(kept);
+        await start();
+        res.end("The game's window had stopped answering and was opened anew: it is at its beginning, the notebook as it was. Go on from there.");
       } catch (e) {
         note(`!! ${e.stack}`);
         res.end(`The game did not answer (${e.message.slice(0, 200)}). Try: reload`);
