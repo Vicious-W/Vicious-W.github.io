@@ -1,13 +1,16 @@
 // 3D Radar-Green Planetary Spatial Map (M2.5 Multi-Scale Tactical Upgrade) in craft-local 3D space.
 // Monochrome P31 aviation/radar phosphor-green hierarchy, surgical pinpoint craft telemetry
 // (true 3D inertial velocity arrow vs. nose heading tick, radial depth plumb-line & active radius ring),
-// click-to-zoom 3D inspection with scroll-wheel 1x..28x local 3D storm-sector magnification
-// (curved +96/+34/-28/-140 km cloud-deck strata + rotating Jovian storm cyclone vortices),
+// click-to-zoom 3D inspection with scroll-wheel 1x..28x magnification, up close with the real cloud tops
+// around the craft (mapRelief.ts) between the rims of the four decks,
 // calibrated 7-layer vertical depth bar, and screen-space hit testing. Pure WebGL2, zero text.
 
 import { UniformCache, createProgram, early } from '../core/gl';
-import { Vec3, clamp, cross3, lerp, normalize3, smoothstep } from '../core/math';
-import { LANDMARKS, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from '../world/atmosphereConfig';
+import { Vec3, clamp, cross3, lerp, normalize3, quatFromBasis, quatSlerp, quatToBasis, smoothstep } from '../core/math';
+import { PLANET_RADIUS_KM, PLANET_RING_NORMAL } from '../world/atmosphereConfig';
+import { chart } from '../world/chart';
+import { CloudTops } from './cloudTops';
+import { MapRelief } from './mapRelief';
 import { JovianLayerId, ShipTelemetry } from '../world/shipState';
 
 export interface HoloGlobeRenderParams {
@@ -17,6 +20,10 @@ export interface HoloGlobeRenderParams {
   tanHalfFov: number;
   aspect: number;
   telemetry: ShipTelemetry;
+  /** The clouds, as they are drawn outside. */
+  clouds?: { field: WebGLTexture; tops: CloudTops };
+  /** The craft on the map in use; the telemetry gives it in the planet's frame. */
+  here?: Vec3;
 }
 
 // Compact (mapZoom = 0, aligned 2.2cm above elevated -0.495m collimator bay)
@@ -70,14 +77,6 @@ const CLOUD_DECK_STRATA: readonly { altKm: number; major: boolean }[] = [
   { altKm: 34.0, major: false },  // NH4SH Inter-Deck Chasm Ceiling
   { altKm: -28.0, major: false }, // Deep Water-Storm Top
   { altKm: -140.0, major: true }, // Supercritical H2 Base
-];
-
-// Named Jovian storm vortex systems inside the dive sector.
-const STORM_VORTICES: readonly { center: Vec3; radiusKm: number; spin: number; heightKm: number }[] = [
-  { center: LANDMARKS.supercellCenter, radiusKm: 85.0, spin: 0.34, heightKm: 26.0 },
-  { center: LANDMARKS.fastVortexCenter, radiusKm: 26.0, spin: 0.95, heightKm: 18.0 },
-  { center: LANDMARKS.vortexCenter, radiusKm: 58.0, spin: -0.28, heightKm: 28.0 },
-  { center: LANDMARKS.twinStormCenter, radiusKm: 64.0, spin: 0.31, heightKm: 24.0 },
 ];
 
 // Piecewise vertical 7-layer Jovian depth bar mapping altKm -> normalized [-1.0 .. +1.0].
@@ -699,6 +698,9 @@ export class HoloGlobePass {
   private viewProjMat = new Float32Array(16);
 
   private mapMat = new Float32Array(9);
+  /** The same for directions on the map in use (world/chart.ts). */
+  private nearMat = new Float32Array(9);
+  private relief: MapRelief;
   private lastFwdHorizX = 0;
   private lastFwdHorizZ = -1;
 
@@ -715,6 +717,7 @@ export class HoloGlobePass {
     this.backdropProg = createProgram(gl, BACKDROP_VERT, BACKDROP_FRAG, 'holoGlobeBackdrop');
     this.shellProg = createProgram(gl, SHELL_VERT, SHELL_FRAG, 'holoGlobeShell');
     this.lineProg = createProgram(gl, LINE_VERT, LINE_FRAG, 'holoGlobeLine');
+    this.relief = new MapRelief(gl, LINE_FRAG);
     this.uBackdrop = new UniformCache(gl, this.backdropProg);
     this.uShell = new UniformCache(gl, this.shellProg);
     this.uLine = new UniformCache(gl, this.lineProg);
@@ -866,7 +869,10 @@ export class HoloGlobePass {
     const sy = hx;
 
     const iy = telemetry.mapInspectYaw * mapZoom;
-    const ip = telemetry.mapInspectPitch * mapZoom;
+    // The land of clouds is looked down upon, the planet as a whole from the side.
+    const scale = mapZoom > 0.01 ? lerp(1.0, clamp(telemetry.mapZoomScale ?? 1.0, 1.0, 28.0), mapZoom) : 1.0;
+    const down = 0.42 * smoothstep(1.6, 4.0, scale) * (1.0 - smoothstep(1050.0, 1800.0, Math.abs(telemetry.altKm)));
+    const ip = clamp((telemetry.mapInspectPitch + down) * mapZoom, -1.4, 1.4);
     const ciy = Math.cos(iy);
     const siy = Math.sin(iy);
     const cip = Math.cos(ip);
@@ -880,6 +886,36 @@ export class HoloGlobePass {
     m[3] = sip * sTot;  m[4] = cip; m[5] = -sip * cTot;
     m[6] = -cip * sTot; m[7] = sip; m[8] = cip * cTot;
   }
+
+  /**
+   * Seen whole, the planet stands as it stands in space. Drawn up close it is turned until the ground one is
+   * over lies level, wherever on it that is.
+   */
+  private standUpright(telemetry: ShipTelemetry, mapZoom: number): void {
+    const c = chart.columns;
+    const far = this.mapMat.slice();
+    if (!chart.first) {
+      const scale = mapZoom > 0.01 ? lerp(1.0, clamp(telemetry.mapZoomScale ?? 1.0, 1.0, 28.0), mapZoom) : 1.0;
+      const near = smoothstep(1.4, 3.4, scale);
+      if (near > 0) {
+        const kept: [number, number] = [this.lastFwdHorizX, this.lastFwdHorizZ];
+        [this.lastFwdHorizX, this.lastFwdHorizZ] = this.nearHeading;
+        this.updateMapRotationMatrix({ ...telemetry, craftForward: chart.in(telemetry.craftForward), craftRight: chart.in(telemetry.craftRight) }, mapZoom);
+        this.nearHeading = [this.lastFwdHorizX, this.lastFwdHorizZ];
+        [this.lastFwdHorizX, this.lastFwdHorizZ] = kept;
+        // From there to here, then as the map lies here.
+        const l = this.mapMat.slice();
+        const n = new Float32Array(9);
+        for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) n[r * 3 + k] = l[r * 3] * c[k] + l[r * 3 + 1] * c[3 + k] + l[r * 3 + 2] * c[6 + k];
+        const q = (m: Float32Array) => quatFromBasis([m[0], m[3], m[6]], [m[1], m[4], m[7]], [-m[2], -m[5], -m[8]]);
+        const b = quatToBasis(quatSlerp(q(far), q(n), near));
+        this.mapMat.set([b.right[0], b.up[0], -b.forward[0], b.right[1], b.up[1], -b.forward[1], b.right[2], b.up[2], -b.forward[2]]);
+      }
+    }
+    const m = this.mapMat;
+    for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) this.nearMat[r * 3 + k] = m[r * 3] * c[k * 3] + m[r * 3 + 1] * c[k * 3 + 1] + m[r * 3 + 2] * c[k * 3 + 2];
+  }
+  private nearHeading: [number, number] = [0, -1];
 
   private transformMapDir(wx: number, wy: number, wz: number, out: Vec3): void {
     const m = this.mapMat;
@@ -1274,154 +1310,43 @@ export class HoloGlobePass {
     this.pushDynLine(p2[0], p2[1], p2[2], p1[0], p1[1], p1[2], COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2], 0.82 * hudVis, 0.92 * hudVis, 7.0);
   }
 
-  private buildLocalStormSector(telemetry: ShipTelemetry, mapZoom: number, clipOuterR: number): void {
-    const altKm = telemetry.altKm;
-    const sectorVis =
-      smoothstep(0.35, 0.72, mapZoom) *
-      smoothstep(1.5, 3.0, this.zoomMag) *
-      (1.0 - smoothstep(1050.0, 1800.0, Math.abs(altKm)));
-    if (sectorVis <= 0.005) return;
+  /** How much the map shows of what is close around the craft, 0..1. */
+  private sectorShown(mapZoom: number, altKm: number): number {
+    return smoothstep(0.35, 0.72, mapZoom) * smoothstep(1.5, 3.0, this.zoomMag) * (1.0 - smoothstep(1050.0, 1800.0, Math.abs(altKm)));
+  }
 
-    const t = telemetry.time;
-    const cxKm = telemetry.pos[0];
-    const czKm = telemetry.pos[2];
-    const visibleRadiusKm = (clipOuterR * 1.08) / Math.max(this.kmToMeters, 1e-8);
-    const patchR = clamp(visibleRadiusKm, 36.0, 320.0);
-    const gridStep = patchR < 95.0 ? 20.0 : patchR < 190.0 ? 40.0 : 80.0;
-    const snapX = Math.floor(cxKm / gridStep) * gridStep;
-    const snapZ = Math.floor(czKm / gridStep) * gridStep;
-    const maxLines = Math.ceil(patchR / gridStep);
-
-    const pA: Vec3 = [0, 0, 0];
-    const pB: Vec3 = [0, 0, 0];
-
-    // 1. Curved Local Spherical Cloud-Deck Strata (+96, +34, -28, -140 km)
+  /** The rims of the cloud decks around the craft, one above the other: how high one is among them. */
+  private buildDeckRims(telemetry: ShipTelemetry, mapZoom: number, clipOuterR: number): void {
+    const shown = this.sectorShown(mapZoom, telemetry.altKm);
+    if (shown <= 0.005) return;
+    const reach = this.sectorReach(clipOuterR);
+    const a: Vec3 = [0, 0, 0];
+    const b: Vec3 = [0, 0, 0];
     for (const deck of CLOUD_DECK_STRATA) {
-      const distAlt = Math.abs(altKm - deck.altKm);
-      const nearBoost = 1.0 - smoothstep(15.0, 95.0, distAlt);
-      const col = nearBoost > 0.35 ? COL_PHOSPHOR_MID : COL_PHOSPHOR_DIM;
-      const baseAlpha = (deck.major ? 0.36 : 0.26) * (1.0 + 0.55 * nearBoost) * sectorVis;
-
-      // World-anchored curved X & Z grid lines inside the active sector radius
-      for (let k = -maxLines; k <= maxLines; k++) {
-        const lineX = snapX + k * gridStep;
-        const dx = lineX - cxKm;
-        if (Math.abs(dx) < patchR - 2.0) {
-          const zSpan = Math.sqrt(patchR * patchR - dx * dx);
-          const segs = 6;
-          for (let s = 0; s < segs; s++) {
-            const z0 = czKm + lerp(-zSpan, zSpan, s / segs);
-            const z1 = czKm + lerp(-zSpan, zSpan, (s + 1) / segs);
-            const r0 = Math.hypot(dx, z0 - czKm) / patchR;
-            const r1 = Math.hypot(dx, z1 - czKm) / patchR;
-            const fade0 = 1.0 - r0 * r0 * 0.78;
-            const fade1 = 1.0 - r1 * r1 * 0.78;
-            this.sphericalHorizKmToHolo(lineX, z0, deck.altKm, pA);
-            this.sphericalHorizKmToHolo(lineX, z1, deck.altKm, pB);
-            this.pushDynLine(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], col[0], col[1], col[2], baseAlpha * fade0, baseAlpha * fade1, 5.0);
-          }
+      const near = 1.0 - smoothstep(15.0, 95.0, Math.abs(telemetry.altKm - deck.altKm));
+      const alpha = (deck.major ? 0.30 : 0.18) * (1.0 + 0.6 * near) * shown;
+      for (let i = 0; i < 96; i += 2) {
+        for (const [k, out] of [[i, a], [i + 1, b]] as [number, Vec3][]) {
+          const w = (k / 96) * Math.PI * 2;
+          this.besideCraft(Math.cos(w) * reach, deck.altKm - telemetry.altKm, Math.sin(w) * reach, out);
         }
-
-        const lineZ = snapZ + k * gridStep;
-        const dz = lineZ - czKm;
-        if (Math.abs(dz) < patchR - 2.0) {
-          const xSpan = Math.sqrt(patchR * patchR - dz * dz);
-          const segs = 6;
-          for (let s = 0; s < segs; s++) {
-            const x0 = cxKm + lerp(-xSpan, xSpan, s / segs);
-            const x1 = cxKm + lerp(-xSpan, xSpan, (s + 1) / segs);
-            const r0 = Math.hypot(x0 - cxKm, dz) / patchR;
-            const r1 = Math.hypot(x1 - cxKm, dz) / patchR;
-            const fade0 = 1.0 - r0 * r0 * 0.78;
-            const fade1 = 1.0 - r1 * r1 * 0.78;
-            this.sphericalHorizKmToHolo(x0, lineZ, deck.altKm, pA);
-            this.sphericalHorizKmToHolo(x1, lineZ, deck.altKm, pB);
-            this.pushDynLine(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], col[0], col[1], col[2], baseAlpha * fade0, baseAlpha * fade1, 5.0);
-          }
-        }
-      }
-
-      // Dashed circular patch rim on each cloud deck
-      const rimSegs = 48;
-      for (let i = 0; i < rimSegs; i += 2) {
-        const a0 = (i / rimSegs) * Math.PI * 2;
-        const a1 = ((i + 1) / rimSegs) * Math.PI * 2;
-        this.sphericalHorizKmToHolo(cxKm + Math.cos(a0) * patchR, czKm + Math.sin(a0) * patchR, deck.altKm, pA);
-        this.sphericalHorizKmToHolo(cxKm + Math.cos(a1) * patchR, czKm + Math.sin(a1) * patchR, deck.altKm, pB);
-        this.pushDynLine(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], col[0], col[1], col[2], baseAlpha * 0.68, baseAlpha * 0.68, 5.0);
+        this.pushDynLine(a[0], a[1], a[2], b[0], b[1], b[2], COL_PHOSPHOR_DIM[0], COL_PHOSPHOR_DIM[1], COL_PHOSPHOR_DIM[2], alpha, alpha, 5.0);
       }
     }
+  }
 
-    // 2. Rotating Concentric 3D Storm Cyclone Vortex Rings (LANDMARKS)
-    const hcx = this.holoCenter[0];
-    const hcy = this.holoCenter[1];
-    const hcz = this.holoCenter[2];
-    const vortexClipR = clipOuterR * 1.12;
-    for (const v of STORM_VORTICES) {
-      const vx = v.center[0];
-      const vy = v.center[1];
-      const vz = v.center[2];
-      if (Math.hypot(vx - cxKm, vz - czKm) - v.radiusKm > visibleRadiusKm * 1.35) continue;
+  private sectorReach(clipOuterR: number): number {
+    return clamp((clipOuterR * 1.02) / Math.max(this.kmToMeters, 1e-8), 36.0, 2600.0);
+  }
 
-      const vAlt = Math.hypot(vx, vy + PLANET_RADIUS_KM, vz) - PLANET_RADIUS_KM;
-
-      // Vertical vortex core axis spine across the storm tower
-      this.sphericalHorizKmToHolo(vx, vz, vAlt - v.heightKm, pA);
-      this.sphericalHorizKmToHolo(vx, vz, vAlt + v.heightKm, pB);
-      if (this.clipSegmentToSphere(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], hcx, hcy, hcz, vortexClipR)) {
-        const [t0, t1] = this.segClipT;
-        this.pushDynLine(
-          lerp(pA[0], pB[0], t0), lerp(pA[1], pB[1], t0), lerp(pA[2], pB[2], t0),
-          lerp(pA[0], pB[0], t1), lerp(pA[1], pB[1], t1), lerp(pA[2], pB[2], t1),
-          COL_PHOSPHOR_MID[0], COL_PHOSPHOR_MID[1], COL_PHOSPHOR_MID[2],
-          0.38 * sectorVis, 0.52 * sectorVis, 5.0
-        );
-      }
-
-      // 3 concentric rotating radar vortex rings (outer wall, mid spiral band, inner eye wall)
-      const rings: [number, number, Vec3, number][] = [
-        [1.00, 32, COL_PHOSPHOR_SUB, 0.60],
-        [0.62, 24, COL_PHOSPHOR_MID, 0.48],
-        [0.26, 16, COL_PHOSPHOR_HI,  0.66],
-      ];
-      for (const [rFrac, segs, col, alpha] of rings) {
-        const rk = v.radiusKm * rFrac;
-        const rot = t * v.spin * (1.35 - 0.5 * rFrac);
-        for (let i = 0; i < segs; i++) {
-          if (rFrac > 0.4 && i % 2 === 1) continue;
-          const a0 = rot + (i / segs) * Math.PI * 2;
-          const a1 = rot + ((i + 0.82) / segs) * Math.PI * 2;
-          this.sphericalHorizKmToHolo(vx + Math.cos(a0) * rk, vz + Math.sin(a0) * rk, vAlt, pA);
-          this.sphericalHorizKmToHolo(vx + Math.cos(a1) * rk, vz + Math.sin(a1) * rk, vAlt, pB);
-          if (!this.clipSegmentToSphere(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], hcx, hcy, hcz, vortexClipR)) continue;
-          const [t0, t1] = this.segClipT;
-          this.pushDynLine(
-            lerp(pA[0], pB[0], t0), lerp(pA[1], pB[1], t0), lerp(pA[2], pB[2], t0),
-            lerp(pA[0], pB[0], t1), lerp(pA[1], pB[1], t1), lerp(pA[2], pB[2], t1),
-            col[0], col[1], col[2], alpha * sectorVis, alpha * sectorVis, 5.0
-          );
-        }
-      }
-
-      // 4 curved inflow spiral arms indicating CW / CCW cyclone rotation direction
-      const armRot = t * v.spin;
-      const spinSign = v.spin >= 0 ? 1 : -1;
-      for (let arm = 0; arm < 4; arm++) {
-        const baseA = armRot + (arm * 0.5) * Math.PI;
-        const aOuter = baseA - spinSign * 0.52;
-        const aInner = baseA;
-        this.sphericalHorizKmToHolo(vx + Math.cos(aOuter) * v.radiusKm, vz + Math.sin(aOuter) * v.radiusKm, vAlt, pA);
-        this.sphericalHorizKmToHolo(vx + Math.cos(aInner) * (v.radiusKm * 0.42), vz + Math.sin(aInner) * (v.radiusKm * 0.42), vAlt, pB);
-        if (!this.clipSegmentToSphere(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], hcx, hcy, hcz, vortexClipR)) continue;
-        const [t0, t1] = this.segClipT;
-        this.pushDynLine(
-          lerp(pA[0], pB[0], t0), lerp(pA[1], pB[1], t0), lerp(pA[2], pB[2], t0),
-          lerp(pA[0], pB[0], t1), lerp(pA[1], pB[1], t1), lerp(pA[2], pB[2], t1),
-          COL_PHOSPHOR_MID[0], COL_PHOSPHOR_MID[1], COL_PHOSPHOR_MID[2],
-          lerp(0.24, 0.54, t0) * sectorVis, lerp(0.24, 0.54, t1) * sectorVis, 5.0
-        );
-      }
-    }
+  /** A place beside the craft (km along the map in use, km higher) in the hologram. */
+  private besideCraft(dx: number, dh: number, dz: number, out: Vec3): void {
+    const m = this.nearMat;
+    const s = this.kmToMeters;
+    const y = dh * this.reliefMag - (dx * dx + dz * dz) / (2 * PLANET_RADIUS_KM);
+    out[0] = this.holoCenter[0] + (m[0] * dx + m[1] * y + m[2] * dz) * s;
+    out[1] = this.holoCenter[1] + (m[3] * dx + m[4] * y + m[5] * dz) * s;
+    out[2] = this.holoCenter[2] + (m[6] * dx + m[7] * y + m[8] * dz) * s;
   }
 
   private buildGlobalPlanetInset(
@@ -1753,7 +1678,7 @@ export class HoloGlobePass {
     }
 
     // Local 3D curved cloud-deck strata & rotating storm cyclones when zoomed into atmospheric sector
-    this.buildLocalStormSector(telemetry, mapZoom, clipOuterR);
+    this.buildDeckRims(telemetry, mapZoom, clipOuterR);
 
     // Craft position in hologram space (with subtle analog sensor drift under UAP distortion)
     const distort = clamp(telemetry.instrumentDistortion ?? 0, 0, 1);
@@ -2519,6 +2444,7 @@ export class HoloGlobePass {
     mulMat4Into(this.viewProjMat, this.projMat, this.viewMat);
 
     this.updateMapRotationMatrix(telemetry, mapZoom);
+    this.standUpright(telemetry, mapZoom);
 
     const craftRelY = telemetry.pos[1] + PLANET_RADIUS_KM;
     const craftDistKm = Math.hypot(telemetry.pos[0], craftRelY, telemetry.pos[2]);
@@ -2774,6 +2700,42 @@ export class HoloGlobePass {
       gl.drawArrays(gl.LINES, 0, this.staticWireVertCount);
     }
 
+    // --- The clouds around the craft, as they are ---
+    const shown = this.sectorShown(mapZoom, altKm);
+    if (shown > 0.005 && params.clouds) {
+      const n = this.nearMat;
+      const s = this.kmToMeters;
+      this.relief.render({
+        ...params.clouds,
+        viewProj: this.viewProjMat,
+        at: params.here ?? telemetry.pos,
+        altKm,
+        turn: [n[0] * s, n[3] * s, n[6] * s, n[1] * s, n[4] * s, n[7] * s, n[2] * s, n[5] * s, n[8] * s],
+        centre: this.holoCenter,
+        lift: this.reliefMag,
+        reachKm: this.sectorReach(clipOuterR),
+        heading: chart.in(telemetry.craftForward),
+        strength: shown,
+        clip: (u) => {
+          gl.uniform3fv(u.loc('uHoloCenter'), this.holoCenter);
+          gl.uniform3fv(u.loc('uScopeUp'), scopeUp);
+          gl.uniform1f(u.loc('uCrtCollapse'), crtCollapse);
+          gl.uniform3fv(u.loc('uScopeAxis'), scopeAxis);
+          gl.uniform1f(u.loc('uScopeMaxTan'), scopeMaxTan);
+          gl.uniform3fv(u.loc('uInsetAxis'), insetAxis);
+          gl.uniform1f(u.loc('uInsetMaxTan'), insetMaxTan);
+          gl.uniform1f(u.loc('uInsetOcc'), insetFade);
+          gl.uniform1f(u.loc('uDistortion'), distort);
+          gl.uniform1f(u.loc('uMapZoom'), mapZoom);
+          gl.uniform1f(u.loc('uTime'), t);
+          gl.uniform1f(u.loc('uPower'), power);
+          gl.uniform1f(u.loc('uClipOuterR'), clipOuterR);
+          gl.uniform1f(u.loc('uFloorY'), floorY);
+        },
+      });
+      gl.useProgram(this.lineProg);
+    }
+
     // --- Pass 3: Dynamic Strata, Vortices, Depth Bar, Vectors, Route, Trail & Beacons ---
     gl.uniform1f(this.uLine.loc('uUsePlanetModel'), 0.0);
 
@@ -2819,9 +2781,11 @@ export class HoloGlobePass {
     gl.deleteProgram(this.backdropProg);
     gl.deleteProgram(this.shellProg);
     gl.deleteProgram(this.lineProg);
+    this.relief.dispose();
   }
 }
 
 early(BACKDROP_VERT, BACKDROP_FRAG);
 early(SHELL_VERT, SHELL_FRAG);
 early(LINE_VERT, LINE_FRAG);
+MapRelief.register(LINE_FRAG);

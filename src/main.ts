@@ -97,11 +97,11 @@ function formatPressure(bar: number): string {
   return `${(bar / 1_000_000).toFixed(2)} Mbar`;
 }
 
-function defaultRadarScaleForAlt(altKm: number): number {
-  // Inside the 238 km atmospheric cloud layers, automatically open zoomed radar at 10x local sector magnification
-  // so cloud-deck strata, giant cyclones, 3D route, and signal target read clearly!
-  if (altKm > -600 && altKm < 900) return 10.0;
-  return 1.0;
+/** How closely the map is drawn when nobody has set it: the clouds around and the way down to them fill it. */
+function mapScaleFor(altKm: number): number {
+  if (altKm < -600 || altKm > 1500) return 1;
+  const reach = Math.max(300, 160 + 1.55 * (altKm - 60));
+  return 10 * (320 / reach) ** (1 / 2.35);
 }
 
 function bootstrap(): void {
@@ -215,8 +215,9 @@ function bootstrap(): void {
     mapScaleParam !== null && !Number.isNaN(Number(mapScaleParam))
       ? clamp(Number(mapScaleParam), 1.0, 28.0)
       : openMapAtStart
-        ? defaultRadarScaleForAlt(flight.altKm)
+        ? mapScaleFor(flight.altKm)
         : 1.0;
+  let mapScaleOwn = mapScaleParam !== null; // the wheel has set it: from then on it stays
   let mapZoomScaleTarget = initialMapScale;
   let mapZoomScale = initialMapScale;
   let mapInspectYaw = 0.0;
@@ -231,9 +232,7 @@ function bootstrap(): void {
   const setMapZoomed = (next: boolean) => {
     mapZoomed = next;
     if (next) {
-      if (mapScaleParam === null) {
-        mapZoomScaleTarget = defaultRadarScaleForAlt(flight.altKm);
-      }
+      mapScaleOwn = mapScaleParam !== null;
     } else {
       mapInspectYaw = 0;
       mapInspectPitch = 0.18;
@@ -313,6 +312,7 @@ function bootstrap(): void {
       if (!mapZoomed) return false;
       const step = -Math.sign(e.deltaY);
       if (step !== 0) {
+        mapScaleOwn = true;
         mapZoomScaleTarget = clamp(mapZoomScaleTarget * Math.pow(1.25, step), 1.0, 28.0);
       }
       return true;
@@ -504,6 +504,7 @@ function bootstrap(): void {
     toggleLogbook: () => logbook.toggle(),
     toggleMapZoom: () => setMapZoomed(!mapZoomed),
     setMapZoomScale: (s: number) => {
+      mapScaleOwn = true;
       mapZoomScaleTarget = clamp(s, 1.0, 28.0);
     },
     hold: (on: boolean) => {
@@ -600,6 +601,7 @@ function bootstrap(): void {
     mapZoom = damp(mapZoom, mapZoomed ? 1.0 : 0.0, 9.5, dt);
     if (mapZoom < 0.002 && !mapZoomed) mapZoom = 0.0;
     if (mapZoom > 0.998 && mapZoomed) mapZoom = 1.0;
+    if (mapZoomed && !mapScaleOwn) mapZoomScaleTarget = mapScaleFor(flight.altKm);
     mapZoomScale = damp(mapZoomScale, mapZoomed ? mapZoomScaleTarget : 1.0, 8.5, dt);
 
     const cam = flight.getCameraBasis();

@@ -13,6 +13,7 @@ import { CLOUD_FIELD_GLSL } from '../world/cloudField';
 
 const SIDE = 2048;
 const WIDTH = 8192; // km
+export const TOPS_WIDTH = WIDTH;
 /** How far sideways it can be used, km. */
 export const TOPS_REACH = 3900;
 const ROWS_PER_FRAME = 96;

@@ -449,7 +449,10 @@ export class NightFlightRenderer {
         );
         this.coronaPass.render(corona, localCam.right, localCam.up, localCam.forward, TAN_HALF_FOV, aspect, this.height);
         this.cockpitPass.render(cockpitParams);
-        this.holoGlobePass.render(chart.first ? cockpitParams : { ...cockpitParams, telemetry: inPlanetFrame(telemetry) });
+        this.holoGlobePass.render({
+          ...cockpitParams, telemetry: chart.first ? telemetry : inPlanetFrame(telemetry), here: cam.eye,
+          clouds: { field: this.atmosphere.fieldTexture, tops: this.cloudTops },
+        });
       },
     });
 
