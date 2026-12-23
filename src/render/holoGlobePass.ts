@@ -374,7 +374,8 @@ void main() {
       float side = dot(rotated, toCamCenter);
       float frontMix = smoothstep(-0.85, 0.55, side);
       col = mix(vec3(0.016, 0.14, 0.062), col, frontMix);
-      alpha *= mix(0.40, 1.0, frontMix);
+      // Near the planet, when its image fills the stand, they reach far out over it: then only a hint of them.
+      alpha *= mix(0.40, 1.0, frontMix) * mix(1.0, 0.36, smoothstep(0.045, 0.080, uPlanetRadius));
     } else if (aGroup < 2.5) {
       alpha *= mix(0.45, 1.0, smoothstep(-0.35, 0.40, facing)) * (0.72 + 0.35 * uDepthFactor);
     } else if (aGroup < 3.5) {

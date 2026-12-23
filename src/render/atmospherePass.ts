@@ -157,7 +157,12 @@ float relief(vec3 q, float t, float ribbon, float base, float foot) {
     float close = smoothstep(16.0, 4.0, t);
     if (close > 0.0) {
       vec4 e = textureLod(uShapeTex, p / 2.1 + 0.11, 0.0);
-      d += (0.5 * e.g + 0.5 * e.a - 0.5) * 1.1 * close;
+      d += (mix(e.b, 0.5 * e.g + 0.5 * e.a, 0.35 + 0.5 * ribbon) - 0.5) * 1.5 * close;
+      float closer = smoothstep(6.0, 1.5, t);
+      if (closer > 0.0) {
+        vec4 g = textureLod(uShapeTex, p / 0.53 + 0.29 + 0.10 * (e.rgb - 0.5), 0.0);
+        d += (0.6 * g.b + 0.4 * g.a - 0.5) * 0.50 * closer;
+      }
     }
   }
   return d;
@@ -173,7 +178,13 @@ float hollows(vec3 q) {
 }
 
 const float THICK = 0.46;   // the most a cloud takes from a ray, per km
-float cloudBody(float d) { float b = smoothstep(0.0, 6.0, d); return THICK * b * (0.35 + 0.65 * b); }
+// Far off a cloud has a soft hem some kilometres deep: long strides find it. Close by it has a face: were the
+// hem as soft there, one would see nothing of its relief, only a blur like modelling clay. "t": how far off.
+float hemAt(float t) { return smoothstep(2.0, 30.0, t); }
+float cloudBody(float d, float hem) {
+  float b = smoothstep(mix(2.3, 0.0, hem), mix(3.7, 6.0, hem), d);
+  return mix(1.05, THICK, hem) * b * (0.35 + 0.65 * b);
+}
 `;
 
 const MARCH_FRAG = `#version 300 es
@@ -451,10 +462,11 @@ void main() {
         d = mix(d, min(d, hollows(q)), inner);
         base = mix(base, d * 2.4 - 3.8, inner);     // what light there is comes in along them
       }
-      if (d <= 0.0) {
-        ds = max(fine * 1.7, -d * (0.55 + 0.30 * rnd.y));
+      float hem = hemAt(t), outer = mix(2.3, 0.0, hem);
+      if (d <= outer) {
+        ds = max(fine * 1.7, (outer - d) * (0.55 + 0.30 * rnd.y));
       } else {
-        body = cloudBody(d);
+        body = cloudBody(d, hem);
         // Short steps where the cloud is getting thick and still in plain view; longer in its thin
         // hem, deep inside, and behind what already hides it.
         ds = fine * (mix(2.3, 1.0, smoothstep(0.0, 0.10, body)) + 1.1 * smoothstep(0.6, 0.1, through));
@@ -502,8 +514,9 @@ void main() {
     vec3 lit = air * seen + flash * (0.55 * seenFlash);
     if (cloud) {
       float fineness = d - base;
-      float r0 = clamp(g0 + fineness * 0.045, 0.0, 1.0);
-      float r1 = clamp(g1 + fineness * 0.060, 0.0, 1.0);
+      float carved = mix(0.38, 0.045, smoothstep(1.0, 42.0, t));     // close by its lumps throw more shade
+      float r0 = clamp(g0 + fineness * carved, 0.0, 1.0);
+      float r1 = clamp(g1 + fineness * (carved + 0.015), 0.0, 1.0);
       float within = exp(-max(d, 0.0) * 0.16);
       lit = sky * (0.30 + 0.95 * r0) * (0.45 + 0.55 * within)
           + deep * mix(1.35 - 0.85 * r0, 0.45 + 1.1 * r0, inner) * (0.5 + 0.5 * within)
@@ -650,7 +663,7 @@ void main() {
   vec4 f = fieldAt(q);
   float d = f.x + relief(q, 2.0, f.y, f.x, 0.0);
   float in_ = step(${n1(FIELD.bottom)}, q.y) * step(q.y, 110.0);
-  fragColor = vec4(f.x, d, cloudBody(d) / THICK * in_, f.w * in_);
+  fragColor = vec4(f.x, d, cloudBody(d, 1.0) / THICK * in_, f.w * in_);
 }
 `;
 export const PROBES = 32;
