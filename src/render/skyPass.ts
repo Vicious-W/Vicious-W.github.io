@@ -184,6 +184,29 @@ vec3 winding(vec3 n, out Storms s) {
   float e = storm(n, normalize(vec3(0.16, 0.90, -0.40)), vec2(0.060, 0.054), -4.4);
   s.pearl = max(a, max(b, c));
   s.polar = max(d, e);
+  // At either pole one storm sits in the middle and others stand around it, eight here and five there.
+  float up = dot(n, AXIS);
+  if (abs(up) > 0.955) {
+    vec3 e1 = normalize(cross(vec3(0.0, 1.0, 0.0), AXIS)), e2 = cross(e1, AXIS);
+    float side = sign(up), many = side > 0.0 ? 8.0 : 5.0;
+    float ring = side > 0.0 ? 0.150 : 0.128;
+    vec2 at = vec2(dot(n, e1), dot(n, e2));
+    float size = side > 0.0 ? 0.044 : 0.058;
+    // The two nearest of the ring and the one in the middle, each as if it were alone, and what they do added
+    // up: so there is no line where the reach of one ends.
+    float where_ = (atan(at.y, at.x) / 6.2831853 + 0.5) * many, k = floor(where_) + 0.5;
+    vec3 moved = vec3(0.0);
+    for (int i = 0; i < 3; i++) {
+      float j = i == 0 ? k : k + (where_ > k ? 1.0 : -1.0);
+      j -= many * floor(j / many);
+      float angle = (j / many - 0.5) * 6.2831853 + 0.10 * sin(j * 5.0);
+      vec3 c = i == 2 ? e1 * 0.012 : (e1 * cos(angle) + e2 * sin(angle)) * ring * (1.0 + 0.07 * sin(j * 3.7));
+      vec3 own = n;
+      s.polar = max(s.polar, storm(own, normalize(AXIS * side + c), vec2(size), 4.7 * side));
+      moved += own - n;
+    }
+    n = normalize(n + moved);
+  }
   return n;
 }
 
@@ -194,6 +217,16 @@ const float GROUND = TILES / TAU;            // tiles per radian on the ground
 vec4 onPaint(vec3 n, mat3 globe) {
   vec3 q = n * globe;
   return vec4(atan(q.z, q.x) * GROUND, asin(clamp(q.y, -1.0, 1.0)) * GROUND, q.xz * GROUND * 1.4 + 0.3);
+}
+// Three patches of the paint that meet at a place, each turned and moved its own way: how it is in the
+// regions about the poles, where nothing runs straight. xy: which patch, z: how much of it is there.
+void patches(vec2 p, out vec3 one, out vec3 two, out vec3 three) {
+  vec2 g = vec2(p.x + 0.57735 * p.y, 1.1547 * p.y);
+  vec2 id = floor(g), f = fract(g);
+  float t = 1.0 - f.x - f.y, s = step(0.0, -t), s2 = 2.0 * s - 1.0;
+  one = vec3(id + s, -t * s2);
+  two = vec3(id + vec2(s, 1.0 - s), s - f.y * s2);
+  three = vec3(id + vec2(1.0 - s, s), s - f.x * s2);
 }
 vec4 step4(vec4 d) { d.x -= TILES * floor(d.x / TILES + 0.5); return d; }
 
@@ -207,40 +240,85 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
   vec4 at = onPaint(n, globe);
   vec4 px = step4(onPaint(winding(normalize(n0 + dX), unused), globe) - at);
   vec4 py = step4(onPaint(winding(normalize(n0 + dY), unused), globe) - at);
-  vec4 at0 = onPaint(n0, globe);
-  vec4 px0 = step4(onPaint(normalize(n0 + dX), globe) - at0);
-  vec4 py0 = step4(onPaint(normalize(n0 + dY), globe) - at0);
 
   float lat = at.y / GROUND;
   float sinLat = sin(lat);
-  float polar = smoothstep(0.76, 0.90, abs(sinLat));
   float jet = 0.21 * sin(lat * 9.0 + 0.6) + 0.09 * sin(lat * 23.0)
             + uTime * 0.00035 * (sin(lat * 15.0 + 0.4) + 0.5 * sin(lat * 29.0));
-  vec2 uv = mix(at.xy + vec2(jet, 0.0), at.zw, step(0.5, polar));
-  vec2 dx = mix(px.xy, px.zw, step(0.5, polar)), dy = mix(py.xy, py.zw, step(0.5, polar));
-  // The finer clouds are not drawn out by the great storms: their own turmoil is quicker than that.
-  float cl = max(cos(at0.y / GROUND), 0.05);
-  vec2 uw = polar < 0.5 ? vec2(at0.x * cl, at0.y) : at0.zw;
-  vec2 wx = polar < 0.5 ? vec2(px0.x * cl, px0.y) : px0.zw, wy = polar < 0.5 ? vec2(py0.x * cl, py0.y) : py0.zw;
 
-  vec4 a = paint(uv, dx, dy);
-  // Each finer scale is folded by the one above it, so no tile of it looks like its neighbour. (By a
-  // blurred look at it: folding by its filaments would crumple the finer paint into grain.)
-  vec2 fold = (textureLod(uPaint, uv, 5.5).bg - 0.5) * 0.45;
-  vec4 b = paint(uv * 8.0 + fold, dx * 8.0, dy * 8.0);
+  float ndl = dot(n0, SUN);
+  vec3 from = normalize(mix(RING_LIGHT, SUN, smoothstep(-0.10, 0.10, ndl)));
+  vec3 q = n0 * globe, qx = dX * globe, qy = dY * globe, lq = from * globe;
+  vec3 east = normalize(vec3(-q.z, 0.0, q.x) + 1e-5);
+  const float BLUR = 6.0;                         // broad relief only: heights are looked up blurred
+  float bump = 0.0;
+
   // A scale comes in as its tiles grow large on the screen, so what is seen is always soft and broad,
   // never a crowd of hairlines.
-  float pixel = max(length(wx), length(wy)) + 1e-9;     // in tiles of the first scale
+  float pixel = max(length(dX), length(dY)) * GROUND + 1e-9;     // in tiles of the first scale
   float wb = smoothstep(0.0, 1.0, log2(1.0 / (pixel * 8.0) / 70.0) / 2.6);
   float mid = smoothstep(0.0, 1.0, log2(1.0 / (pixel * 27.0) / 150.0) / 2.6);
   float near = smoothstep(0.0, 1.0, log2(1.0 / (pixel * 131.0) / 150.0) / 2.6);
-  b = mix(vec4(0.5), b, wb);
+
+  // The two broad scales run around the planet in lanes; about the poles they are seen from above. Where the
+  // two meet is a front like any other between two masses of air.
+  float front = abs(sinLat) + 0.13 * (cloudy(n0 * 2.3 + 0.4) - 0.5) + 0.07 * (cloudy(n0 * 7.9) - 0.5) + 0.03 * (cloudy(n0 * 27.0) - 0.5);
+  float polar = smoothstep(0.815, 0.835, front);
+  vec4 a = vec4(0.0), b = vec4(0.0);
+  vec3 patch_[3];
+  patches(at.zw * 1.9, patch_[0], patch_[1], patch_[2]);
+  for (int k = 0; k < 4; k++) {
+    float w = k == 0 ? 1.0 - polar : polar * pow(patch_[k - 1].z, 5.0);
+    if (k > 0) w /= pow(patch_[0].z, 5.0) + pow(patch_[1].z, 5.0) + pow(patch_[2].z, 5.0);
+    if (w <= 0.002) continue;
+    vec2 uv = at.xy + vec2(jet, 0.0), dx = px.xy, dy = py.xy, slope = vec2(dot(lq, east), dot(lq, cross(q, east)));
+    if (k > 0) {
+      vec3 h = hash33(vec3(patch_[k - 1].xy, 7.0));
+      float si = sin(h.x * TAU), co = cos(h.x * TAU);
+      mat2 turn = mat2(co, si, -si, co);
+      uv = turn * at.zw + h.yz * 7.0;
+      dx = turn * px.zw; dy = turn * py.zw; slope = turn * lq.xz;
+    }
+    // Each finer scale is folded by the one above it, so no tile of it looks like its neighbour. (By a
+    // blurred look at it: folding by its filaments would crumple the finer paint into grain.)
+    vec2 fold = (textureLod(uPaint, uv, 5.5).bg - 0.5) * 0.45;
+    a += w * paint(uv, dx, dy);
+    b += w * mix(vec4(0.5), paint(uv * 8.0 + fold, dx * 8.0, dy * 8.0), wb);
+    if (wb > 0.0) {
+      slope *= 0.008 / max(length(slope), 0.25);
+      vec2 bx = dx * 8.0 * BLUR, by = dy * 8.0 * BLUR;
+      bump += w * wb * (1.0 - 0.6 * mid) * 2.6 * (paint(uv * 8.0 + fold - slope, bx, by).b - paint(uv * 8.0 + fold + slope, bx, by).b);
+    }
+  }
+
+  // The finer clouds are not drawn out by the great storms: their own turmoil is quicker than that. They are
+  // laid on from the three sides of a cube, so there is no seam and no stretching anywhere.
   vec4 m = vec4(0.5), c = vec4(0.5);
-  vec2 um = uw * 27.0 + (textureLod(uPaint, uw * 3.4, 5.5).bg - 0.5) * 0.45;
-  vec2 uc = uw * 131.0 + (textureLod(uPaint, uw * 16.4 + 0.4, 5.5).gb - 0.5) * 0.45;
-  const float SOFT = 1.7;
-  if (mid > 0.0) m = mix(m, paint(um, wx * 27.0 * SOFT, wy * 27.0 * SOFT), mid);
-  if (near > 0.0) c = mix(c, paint(uc, wx * 131.0 * SOFT, wy * 131.0 * SOFT), near);
+  if (mid > 0.0) {
+    m = c = vec4(0.0);
+    vec3 sides = max(abs(q) - 0.40, 0.0);
+    sides *= sides * sides;
+    sides /= sides.x + sides.y + sides.z;
+    for (int k = 0; k < 3; k++) {
+      float w = sides[k];
+      if (w < 0.004) continue;
+      vec2 u = (k == 0 ? q.zy : k == 1 ? q.xz : q.xy) * GROUND + 0.37 * float(k);
+      vec2 ux = (k == 0 ? qx.zy : k == 1 ? qx.xz : qx.xy) * GROUND, uy = (k == 0 ? qy.zy : k == 1 ? qy.xz : qy.xy) * GROUND;
+      vec2 slope = k == 0 ? lq.zy : k == 1 ? lq.xz : lq.xy;
+      slope /= max(length(slope), 0.25);
+      vec2 um = u * 27.0 + (textureLod(uPaint, u * 3.4, 5.5).bg - 0.5) * 0.45;
+      const float SOFT = 1.7;
+      m += w * mix(vec4(0.5), paint(um, ux * 27.0 * SOFT, uy * 27.0 * SOFT), mid);
+      vec2 bx = ux * 27.0 * BLUR, by = uy * 27.0 * BLUR;
+      bump += w * mid * (1.0 - 0.5 * near) * 3.0 * (paint(um - slope * 0.009, bx, by).b - paint(um + slope * 0.009, bx, by).b);
+      if (near > 0.0) {
+        vec2 uc = u * 131.0 + (textureLod(uPaint, u * 16.4 + 0.4, 5.5).gb - 0.5) * 0.45;
+        c += w * mix(vec4(0.5), paint(uc, ux * 131.0 * SOFT, uy * 131.0 * SOFT), near);
+        bx = ux * 131.0 * BLUR; by = uy * 131.0 * BLUR;
+        bump += w * near * 3.4 * (paint(uc - slope * 0.010, bx, by).b - paint(uc + slope * 0.010, bx, by).b);
+      } else c += w * 0.5;
+    }
+  }
 
   float pale = a.r * 0.60 + 0.20 + (b.r - 0.5) * mix(0.40, 0.24, mid) + (m.r - 0.5) * mix(0.42, 0.26, near) + (c.r - 0.5) * 0.40;
   float hue = a.g * 0.7 + b.g * 0.3;
@@ -269,59 +347,14 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
 
   // Relief of the cloud tops: they catch the light on the side it comes from.
   float height = a.b * 0.45 + b.b * 0.25 + m.b * 0.17 + c.b * 0.13;
-  float ndl = dot(n0, SUN);
-  vec3 from = normalize(mix(RING_LIGHT, SUN, smoothstep(-0.10, 0.10, ndl)));
-  vec3 q = n0 * globe;
-  vec3 east = normalize(vec3(-q.z, 0.0, q.x) + 1e-5);
-  vec3 lq = from * globe;
-  vec2 slope = polar < 0.5 ? vec2(dot(lq, east), dot(lq, cross(q, east))) : lq.xz;
-  slope /= max(length(slope), 0.25);
-  // Broad relief only: heights are looked up blurred.
-  const float BLUR = 6.0;
-  vec2 bx = dx * 8.0 * BLUR, by = dy * 8.0 * BLUR;
-  float bump = 0.0;
-  if (wb > 0.0) bump += wb * (1.0 - 0.6 * mid) * 2.6 * (paint(uv * 8.0 + fold - slope * 0.008, bx, by).b - paint(uv * 8.0 + fold + slope * 0.008, bx, by).b);
-  if (mid > 0.0) bump += mid * (1.0 - 0.5 * near) * 3.0 * (paint(um - slope * 0.009, wx * 27.0 * BLUR, wy * 27.0 * BLUR).b - paint(um + slope * 0.009, wx * 27.0 * BLUR, wy * 27.0 * BLUR).b);
-  if (near > 0.0) bump += near * 3.4 * (paint(uc - slope * 0.010, wx * 131.0 * BLUR, wy * 131.0 * BLUR).b - paint(uc + slope * 0.010, wx * 131.0 * BLUR, wy * 131.0 * BLUR).b);
-  // From low orbit single heaps of cloud stand out, and the light picks out their sides. They stand where
-  // the bright cloud is, and go as soon as a pixel would hold several of them.
-  float foot = dist * uPixel / max(-dot(n0, rd), 0.08);
-  float heaps1 = smoothstep(4.6, 1.3, foot), heaps2 = smoothstep(2.4, 0.8, foot), heaps3 = smoothstep(0.75, 0.25, foot);
-  float heaps = 0.0;
-  if (heaps1 > 0.0) {
-    vec3 P = n0 * TOP_R;
-    // Drawn out a little along the wind, and carried by the larger swirls.
-    vec3 flow = east * (c.g - 0.5) * 26.0 + cross(q, east) * (c.b - 0.5) * 22.0;
-    P += globe * flow;
-    vec3 along = normalize(from - n0 * dot(from, n0) + 1e-4);
-    float stand = smoothstep(0.30, 0.62, pale + (m.b - 0.5) * 0.5);
-    // Two sizes, turned against each other: neither is seen to repeat.
-    const mat3 AWRY = mat3(0.80, 0.36, -0.48, -0.60, 0.48, -0.64, 0.00, 0.80, 0.60);
-    vec3 P1 = P / 430.0, P2 = AWRY * P / 677.0 + 0.23, a1 = along * 16.0 / 430.0, a2 = AWRY * along * 24.0 / 677.0;
-    float h1 = textureLod(uShapeTex, P1, 0.0).r * 0.5 + textureLod(uShapeTex, P2, 0.0).r * 0.5;
-    float s1 = h1 - textureLod(uShapeTex, P1 + a1, 0.0).r * 0.5 - textureLod(uShapeTex, P2 + a2, 0.0).r * 0.5;
-    heaps = (h1 - 0.5) * 1.3 * heaps1;
-    float side = s1 * 4.4 * heaps1;
-    if (heaps2 > 0.0) {
-      float h2 = textureLod(uShapeTex, P / 131.0 + 0.31, 0.0).r;
-      heaps += (h2 - 0.5) * 0.55 * heaps2;
-      side += (h2 - textureLod(uShapeTex, (P + along * 5.0) / 131.0 + 0.31, 0.0).r) * 2.3 * heaps2;
-      if (heaps3 > 0.0) {
-        float h3 = textureLod(uShapeTex, P / 41.0 + 0.67, 0.0).r;
-        heaps += (h3 - 0.5) * 0.28 * heaps3;
-        side += (h3 - textureLod(uShapeTex, (P + along * 1.6) / 41.0 + 0.67, 0.0).r) * 1.4 * heaps3;
-      }
-    }
-    bump = bump * (1.0 - 0.45 * heaps1) + side * mix(0.35, 1.0, stand);
-    col *= 1.0 + heaps * mix(0.7, 1.5, stand);
-  }
-  float relief = clamp(1.0 + bump * 1.5, 0.24, 2.3);
+  // The rings are a wide lamp: by their light the cloud tops show next to no relief.
+  float relief = clamp(1.0 + bump * mix(0.30, 1.1, smoothstep(-0.12, 0.10, ndl)), 0.24, 2.3);
 
   float day = smoothstep(-0.10, 0.60, ndl);
   float dusk = exp(-pow((ndl - 0.03) / 0.10, 2.0));
   vec3 light = vec3(1.42, 1.38, 1.30) * day * mix(1.0, relief, 0.75) + vec3(0.42, 0.21, 0.10) * dusk * relief;
   // At night the rings light it.
-  light += vec3(0.150, 0.162, 0.196) * (0.45 + 0.75 * height) * relief;
+  light += vec3(0.180, 0.194, 0.235) * (0.45 + 0.75 * height) * relief;
   col *= light;
 
   // Storms in the night: whole provinces of cloud lit from within.
@@ -356,7 +389,7 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
       float body = exp(-d2 * 260.0) * 0.42 + exp(-d2 * 52.0) * 0.62 + exp(-d2 * 16.0) * 0.44;
       float seen = smoothstep(0.21, 0.09, d2);
       vec3 blue = j.x < 0.6 ? vec3(0.46, 0.66, 1.0) : vec3(0.62, 0.66, 1.0);
-      glow += blue * (body * seen * pulse * (0.10 + 1.9 * pow(clamp(mix(b.r, m.r * 0.5 + c.r * 0.5, near) + 0.12, 0.0, 1.0), 2.0)) * clamp(1.0 + 2.2 * heaps, 0.2, 2.5));
+      glow += blue * (body * seen * pulse * (0.10 + 1.9 * pow(clamp(mix(b.r, m.r * 0.5 + c.r * 0.5, near) + 0.12, 0.0, 1.0), 2.0)));
     }
     col += glow * night * 1.15;
   }

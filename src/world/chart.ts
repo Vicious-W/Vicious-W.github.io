@@ -4,6 +4,10 @@
 // middle, so that they are at the pole, and nobody can tell, since the stars, the rings and the planet's
 // face are turned with it.
 //
+// The clouds' pattern is laid out on a plane of its own. A new map starts on it where the old one was left
+// ("shift"), so nothing about the clouds around changes, and no two places on the planet are alike; what
+// belongs to the first dive alone (its canyon, its cyclones) stays there.
+//
 // "Here" is the map in use, in which everything flies and is drawn. "There" is the planet's own frame, in
 // which places are given (LANDMARKS, the way down) and in which the sky stands still.
 
@@ -13,6 +17,7 @@ import { PLANET_CENTER, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from './atmospher
 /** Three columns: turns directions here into directions there. */
 let m: number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 let first = true;
+let shift: [number, number] = [0, 0];
 
 const POLE: Vec3 = [0, 1, 0];
 
@@ -24,6 +29,10 @@ export const chart = {
   /** For the shaders: three columns, from here to there. */
   get columns(): readonly number[] {
     return m;
+  },
+  /** Where this map's pole lies on the plane of the clouds' pattern, km. */
+  get shift(): readonly [number, number] {
+    return shift;
   },
   /** A direction here, as it is there. */
   out(v: Vec3): Vec3 {
@@ -46,13 +55,14 @@ export const chart = {
   reset(): void {
     m = [1, 0, 0, 0, 1, 0, 0, 0, 1];
     first = true;
+    shift = [0, 0];
   },
   /**
    * Takes up another map if the craft, coming down, is far from the pole of this one. Returns how
    * directions on the old map lie on the new (to turn the craft itself), or null if all stays as it is.
    */
   follow(pos: Vec3, altKm: number): ((v: Vec3) => Vec3) | null {
-    if (altKm > 700 || altKm < -260) return null;
+    if (altKm > 4600 || altKm < -260) return null;
     const rel = sub3(pos, PLANET_CENTER);
     const up = normalize3(rel);
     const away = Math.acos(Math.min(1, up[1])) * PLANET_RADIUS_KM;
@@ -73,6 +83,8 @@ export const chart = {
       const cols = ([[1, 0, 0], [0, 1, 0], [0, 0, 1]] as Vec3[]).map((e) => chart.out(back(e)));
       m = cols.flat();
       first = false;
+      const arc = (a * PLANET_RADIUS_KM) / Math.max(s, 1e-9);
+      shift = [shift[0] + up[0] * arc, shift[1] + up[2] * arc];
       return turned;
     }
     return (v) => {

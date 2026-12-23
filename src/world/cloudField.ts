@@ -55,6 +55,7 @@ vec4 fieldAt(vec3 q) {
 
 /** Evaluates the field itself. Needs uShapeTex and uTime. */
 export const CLOUD_FIELD_GLSL = `
+uniform vec2 uShift;           // where this map lies on the plane of the pattern (world/chart.ts), km
 float smax(float a, float b, float k) {
   float h = clamp(0.5 + 0.5 * (a - b) / k, 0.0, 1.0);
   return mix(b, a, h) + k * h * (1.0 - h);
@@ -106,6 +107,7 @@ float stormWall(vec3 q, vec2 c, float radius, float thick, float arms, float spi
 }
 
 vec4 cloudField(vec3 q) {
+  q.xz += uShift;
   float h = q.y;
   vec2 at = q.xz;
   vec2 flow = wound(wound(wound(at, MEGA, 1.9, 105.0), TWIN, -1.5, 80.0), FAST, 1.6, 34.0);
@@ -123,15 +125,24 @@ vec4 cloudField(vec3 q) {
   float knob = billows(vec3(qa.x, h * 1.1, qa.z) + 57.0, 92.0);
   // Along the way down the thunderheads stand close and tall.
   float beside = smoothstep(150.0, 45.0, length(at - vec2(8.0, clamp(at.y, -205.0, 10.0))));
-  float top = 71.0 + 6.5 * mass + 8.5 * dome + 2.2 * knob + 11.0 * beside;
+  // From place to place it has another character: here torn up by thunderheads, there drawn out smooth, with
+  // long waves running over it. Around the way down it is as it is.
+  float away = smoothstep(260.0, 900.0, length(at - vec2(10.0, -180.0)));
+  float mood = away > 0.0 ? away * swells(vec3(at.x, 50.0, at.y * 1.7) + 401.0, 4300.0) : 0.0;
+  float even = smoothstep(0.10, 1.25, mood), wild = smoothstep(-0.25, -1.3, mood);
+  float top = 71.0 + 6.5 * mass + (8.5 - 6.2 * even + 4.5 * wild) * dome + (2.2 - 1.5 * even) * knob + 11.0 * beside
+            + even * (4.0 + 1.7 * sin(dot(at, vec2(0.050, 0.121)) + 2.3 * mass));
+  // None of them reaches the top of the volume, or it would be cut off flat there.
+  top = smin(top, 97.0 + 1.6 * knob, 12.0);
   float pouch = max(0.0, billows(vec3(qa.x, h * 0.4, qa.z) + 11.0, 74.0) + 0.3);
   float base = 41.0 - 3.0 * mass - 4.2 * pouch;
   float deck = min(top - h, h - base);
   // Openings: wide wells where one looks from the sky down into the hollow.
-  float gap = swells(vec3(qa.x, 0.0, qa.z) + 211.0, 560.0) - 2.4 * beside;
-  deck = smin(deck, (0.62 - gap) * 26.0 + dome * 4.0, 12.0);
+  // Elsewhere they are drawn out along the wind, and their edges are torn.
+  float gap = swells(vec3(qa.x * (1.0 - 0.45 * away), 0.0, qa.z * (1.0 + 0.25 * away)) + 211.0, 560.0) - 2.4 * beside - 0.8 * even + 0.25 * wild;
+  deck = smin(deck, (0.62 - gap) * 26.0 + dome * (4.0 + 6.0 * away) + knob * 4.5 * away, 12.0);
   // Canyons, winding between the thunderheads.
-  float ridge = abs(swells(vec3(qa.x * 0.62, h * 0.12, qa.z) + 97.0, 760.0)) + 1.4 * beside;
+  float ridge = abs(swells(vec3(qa.x * 0.62, h * 0.12, qa.z) + 97.0, 760.0)) + 1.4 * beside + 0.45 * even;
   deck = smin(deck, ridge * 46.0 - 8.0 - 0.16 * max(h - 40.0, 0.0) + knob * 2.6, 10.0);
   // Around the great cyclone the deck is torn open; only its arms cross the gap. Light falls in there.
   vec2 dm = at - MEGA;
@@ -203,7 +214,7 @@ vec4 cloudField(vec3 q) {
 
   // ---- what kind of cloud it is
   float ribbon = clamp(smoothstep(-8.0, 6.0, storm - max(max(deck, columns), water)), 0.0, 1.0);
-  ribbon = max(ribbon * 0.95, 0.55 * smoothstep(74.0, 90.0, h));
+  ribbon = max(ribbon * 0.95, max(0.55 * smoothstep(74.0, 90.0, h), 0.58 * even * smoothstep(52.0, 66.0, h)));
   float belt = sin(at.y * 0.0095 + mass * 0.9) * 0.5 + 0.5;
   float rust = smoothstep(0.35, 0.85, belt) * 0.5 * smoothstep(-70.0, -20.0, h);
   rust = mix(rust, 0.85, smoothstep(-12.0, 4.0, wall) * smoothstep(70.0, 10.0, h));

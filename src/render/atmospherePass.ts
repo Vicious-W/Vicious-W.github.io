@@ -12,12 +12,13 @@
 //     the history of them is gathered into a picture twice as fine as the march.
 
 import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget, early } from '../core/gl';
-import { KeyLight } from '../world/chart';
-import { Vec3, sub3 } from '../core/math';
+import { KeyLight, chart } from '../world/chart';
+import { Vec3, smoothstep, sub3 } from '../core/math';
 import { LANDMARKS } from '../world/atmosphereConfig';
 import { CLOUD_FIELD_GLSL, FIELD, FIELD_REACH, FIELD_SAMPLE_GLSL } from '../world/cloudField';
 import { FAR_FLICKERS, LightningSystem, MAX_VOLUMETRIC_FLASHES } from '../world/lightningSystem';
 import { VolumeTextures } from '../world/volumeTextures';
+import { CLOUD_TOPS_GLSL, CloudTops, TOPS_REACH } from './cloudTops';
 
 const LIGHT = Object.freeze({ side: 128, layers: 64 });
 /** Layers made anew each frame, of the field and of the light: the whole of both in 32 frames. */
@@ -125,6 +126,7 @@ export const CLOUD_DETAIL_GLSL = `
 uniform sampler3D uShapeTex;
 uniform sampler3D uCurlTex;
 uniform float uTime;
+uniform vec2 uShift;
 
 const vec2 EYE = vec2(${LANDMARKS.vortexCenter[0].toFixed(2)}, ${LANDMARKS.vortexCenter[2].toFixed(2)});
 
@@ -137,7 +139,7 @@ float relief(vec3 q, float t, float ribbon, float base) {
   float d = (mix(a.r, 0.6 * a.g + 0.4 * a.a, ribbon) - 0.5) * 9.5;
   if (ribbon > 0.6) {
     // The great cyclone's wall is combed into threads that climb as they go round.
-    vec2 m = q.xz - EYE;
+    vec2 m = q.xz + uShift - EYE;
     float r = length(m);
     if (r < 118.0) {
       float turn = atan(m.y, m.x) / 6.2831853 - 0.020 / 6.2831853 * uTime;
@@ -200,7 +202,20 @@ uniform vec4 uFarCol[${FAR_FLICKERS}];
 ${FIELD_SAMPLE_GLSL}
 ${CLOUD_DETAIL_GLSL}
 ${KEY_LIGHT_GLSL}
+${CLOUD_TOPS_GLSL}
 uniform vec3 uStain;           // the clouds' own colour here, as seen from orbit
+uniform float uReach;          // how far sideways clouds are drawn, km
+uniform float uByTops;         // 0: near the craft the volumes hold; 1: the map of the tops alone does
+uniform sampler2D uBehind;     // the planet's painted face
+uniform float uByPaint;        // from above, the far clouds take its colours
+
+// Close by the clouds are what the volumes say; farther off, and from orbit, what the map of their tops says.
+float byTops(vec3 q) { return max(uByTops, smoothstep(285.0, 350.0, length(q.xz - uCamPos.xz))); }
+vec4 shapeAt(vec3 q, float far, float foot) {
+  if (far <= 0.0) return fieldAt(q);
+  vec4 g = fieldFromTops(q, foot);
+  return far >= 1.0 ? g : mix(fieldAt(q), g, far);
+}
 
 // ---- something alive ---------------------------------------------------------------------------------
 // A body like an arch, a hundred and thirty kilometres from end to end, and under it the threads it
@@ -250,7 +265,6 @@ float being(vec2 p, float blur) {
 }
 
 const float TOP = 108.0;
-const float REACH = ${n1(FIELD_REACH)};
 ${DROWNED_GLSL}
 
 float hg(float c, float g) {
@@ -258,8 +272,9 @@ float hg(float c, float g) {
   return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5);   // 1 for an even spread
 }
 
-vec3 lightAt(vec3 q) {
-  return textureLod(uLight, vec3(q.x, q.z, q.y - ${n1(FIELD.bottom)}) * FIELD_INV, 0.0).rgb;
+vec3 lightAt(vec3 q, float far, float foot) {
+  vec3 l = far < 1.0 ? textureLod(uLight, vec3(q.x, q.z, q.y - ${n1(FIELD.bottom)}) * FIELD_INV, 0.0).rgb : vec3(0.0);
+  return far > 0.0 ? mix(l, lightFromTops(q, foot), far) : l;
 }
 
 // What glows below: never-ending lightning in the water storms, seen through all of the cloud there is.
@@ -326,7 +341,7 @@ vec3 farLight(vec3 q) {
 
 void main() {
   outCloud = vec4(0.0, 0.0, 0.0, 1.0);
-  outDepth = vec4(REACH);
+  outDepth = vec4(uReach);
   if (uFade <= 0.002) return;
 
   vec2 ndc = (gl_FragCoord.xy + uJitter) / uRes * 2.0 - 1.0;
@@ -343,7 +358,7 @@ void main() {
     t = uCeiling / (-b + sqrt(disc));
   }
   float sideways = length(rd.xz);
-  float end = REACH / max(sideways, 0.25);
+  float end = uReach / max(sideways, 0.25);
   if (t > end) return;
 
   // Where the ray meets the plane of the body, and how much of it is hidden behind.
@@ -354,7 +369,7 @@ void main() {
     if (abs(face) > 0.02) {
       vec3 eye = toLocal(uCamPos);
       float at = dot(uBeing.xyz - eye, n) / face;
-      if (at > 0.0 && at < REACH) {
+      if (at > 0.0 && at < uReach) {
         vec3 c = eye + rd * at - uBeing.xyz;
         beingAt = at;
         beingHides = uBeing.w * being(vec2(dot(c.xz, uBeingAxis.xz), c.y), at * uTanHalfFov * 2.0 / uRes.y * 0.75);
@@ -373,6 +388,7 @@ void main() {
   // every step has to ask for it again.
   vec3 sky = vec3(0.0), deep = vec3(0.0), flash = vec3(0.0), beyond = vec3(0.0), albedo = vec3(1.0), air = vec3(0.0);
   float g0 = 0.5, g1 = 0.5, open = 1.0;
+  vec3 painted = uByPaint > 0.0 ? textureLod(uBehind, (gl_FragCoord.xy + uJitter) / uRes, 0.0).rgb : vec3(0.0);
   int inside = 0;
   float asked = -1e3;           // how far along that was
 
@@ -382,7 +398,8 @@ void main() {
     vec3 q = toLocal(uCamPos + rd * t);
     if (q.y > TOP + 1.0 && rd.y > 0.0) break;
     if (q.y < ${n1(FIELD.bottom)}) break;
-    vec4 f = fieldAt(q);
+    float far = byTops(q), foot = t * uTanHalfFov * 2.0 / uRes.y;
+    vec4 f = shapeAt(q, far, foot);
 
     float fine = 0.16 + t * 0.0100;
     float d = f.x;
@@ -390,7 +407,7 @@ void main() {
     float body = 0.0;
     if (d < -7.0) {
       // Clear air: as far as the nearest cloud allows, landing at a different place every frame.
-      ds = max(fine, (-d - 5.5) * (0.62 + 0.22 * rnd.y));
+      ds = max(fine, (-d - 5.5) * (0.62 + 0.22 * rnd.y) * (1.0 + 0.7 * far));
     } else if (f.x > 15.0) {
       // Deep inside there is nothing but thick cloud.
       d = f.x;
@@ -410,10 +427,12 @@ void main() {
     }
     ds = min(ds, end - t + 0.01);
 
-    float edge = smoothstep(end, end * 0.72, t);
+    float edge = mix(smoothstep(end, end * 0.72, t), 1.0, uByPaint);
     body *= edge;
     // Thin air: haze that thickens downwards, and the veil.
     float haze = 0.0024 * exp(-max(q.y - 70.0, 0.0) / 36.0) + 0.0075 * smoothstep(-78.0, -126.0, q.y);
+    float byPaint = uByPaint * smoothstep(180.0, 700.0, t);
+    haze *= 1.0 - 0.85 * byPaint;               // which has its haze already
     float sigma = body + haze + f.w * 0.018 * edge;
 
     bool cloud = body > 0.0;
@@ -424,7 +443,7 @@ void main() {
       // where it sets out, every change in the number of strides would show as a line across the sky.
       float some = cloud ? 0.0 : ds * fract(rnd.z + float(i) * 0.61803399);
       vec3 p = cloud ? q : toLocal(uCamPos + rd * (t + some));
-      vec3 L = lightAt(p);
+      vec3 L = lightAt(p, far, foot);
       vec3 towards = vec3(0.0, 1.0, 0.0);
       flash = uFlashOn == 1 ? flashLight(p, rd, cloud ? vec2(0.0) : vec2(-some, ds - some), towards) : vec3(0.0);
       beyond = farLight(p);
@@ -434,9 +453,10 @@ void main() {
       if (cloud) {
         albedo = mix(vec3(0.94, 0.98, 1.04), vec3(1.12, 0.88, 0.70), f.z) * mix(1.0, 0.80, smoothstep(-20.0, -60.0, q.y));
         albedo *= mix(vec3(1.0), uStain, smoothstep(-40.0, 30.0, q.y));
+        if (byPaint > 0.0) albedo = mix(albedo, painted / (uKeyLight * 0.5 + 0.002) * mix(vec3(1.0), albedo, 0.35), byPaint);
         // Relief: a face is lit if stepping towards the light leads out of the cloud.
-        g0 = 0.5 + (f.x - fieldAt(q + uKeyDir * 7.0).x) / 11.0;
-        g1 = uFlashOn == 1 ? 0.5 + (f.x - fieldAt(q + towards * 5.0).x) / 8.0 : 0.5;
+        g0 = 0.5 + (f.x - shapeAt(q + uKeyDir * 7.0, far, foot).x) / 11.0;
+        g1 = uFlashOn == 1 ? 0.5 + (f.x - shapeAt(q + towards * 5.0, far, foot).x) / 8.0 : 0.5;
       }
       // Haze scatters less of a lamp's light back, more of what lies behind it.
       air = sky * 0.55 + deep * 0.9 + vec3(0.0030, 0.0040, 0.0060) * DROWNED(p.y) + beyond * 0.5;
@@ -451,6 +471,8 @@ void main() {
           + deep * (1.35 - 0.85 * r0) * (0.5 + 0.5 * within)
           + vec3(0.0042, 0.0056, 0.0082) * (0.4 + 0.6 * open) * DROWNED(q.y) + beyond * (0.35 + 0.65 * within);
       lit = (lit * seen + flash * ((0.50 + 0.80 * r1) * seenFlash)) * albedo;
+      // Their light and shade drown in the haze, far off; what is left is the painted face.
+      lit = mix(painted, lit, mix(1.0, exp(-max(t - 350.0, 0.0) / 1500.0), byPaint));
     }
 
     float keep = exp(-sigma * ds);
@@ -465,7 +487,12 @@ void main() {
 
   if (beingAt < end) through *= 1.0 - 0.26 * beingHides;
   outCloud = vec4(light, through);
-  if (depthWeight > 0.002) outDepth = vec4(depthSum / depthWeight);
+  if (depthWeight > 0.002) {
+    outDepth = vec4(depthSum / depthWeight);
+    // Seen from above they give way to the painted face, far off, as a whole: thinned out, one would look
+    // through them into the deep.
+    outCloud = mix(outCloud, vec4(0.0, 0.0, 0.0, 1.0), uByPaint * smoothstep(end * 0.45, end * 0.92, outDepth.r));
+  }
   outCloud = mix(vec4(0.0, 0.0, 0.0, 1.0), outCloud, uFade);
 }
 `;
@@ -589,6 +616,9 @@ export interface Probe {
 }
 
 export interface AtmosphereParams {
+  tops: CloudTops;
+  /** The sky and the planet's face, drawn already. */
+  behind: WebGLTexture;
   volumes: VolumeTextures;
   lightning: LightningSystem;
   camPos: Vec3;
@@ -787,6 +817,7 @@ export class AtmospherePass {
     gl.uniform1i(this.uField.loc('uShapeTex'), 0);
     gl.uniform1f(this.uField.loc('uTime'), p.time);
     gl.uniform2f(this.uField.loc('uCenter'), this.center[0], this.center[1]);
+    gl.uniform2f(this.uField.loc('uShift'), chart.shift[0], chart.shift[1]);
     const fieldCount = all ? FIELD.layers : FIELD_LAYERS_PER_FRAME;
     for (let i = 0; i < fieldCount; i++) {
       // Neighbouring layers in the same frame, so no seam shows between old and new for long.
@@ -834,7 +865,7 @@ export class AtmospherePass {
     if (!this.raws[0] || !this.raws[1] || !this.history[0] || !this.history[1]) return;
     const gl = this.gl;
     // Nothing of it shows from farther out; nor below, where there are no more clouds.
-    const fade = clamp01((300 - p.altKm) / 130) * clamp01((p.altKm + 175) / 35);
+    const fade = (p.tops.ready ? smoothstep(3300, 1500, p.altKm) : clamp01((300 - p.altKm) / 130)) * clamp01((p.altKm + 175) / 35);
     if (fade <= 0.002) {
       if (!this.blank) {
         this.blank = true;
@@ -861,7 +892,16 @@ export class AtmospherePass {
     }
 
     this.blank = false;
-    this.updateVolumes(p, false);
+    // From orbit the map of the tops is all it takes; on the way down the volumes are filled a little with
+    // every frame, before they are needed.
+    if (p.altKm < 1100) {
+      this.updateVolumes(p, p.altKm > 460);
+      this.readied += FIELD_LAYERS_PER_FRAME;
+      if (p.altKm > 460) this.stale = this.readied < FIELD.layers * 1.1;
+    } else {
+      this.readied = 0;
+      this.stale = true;
+    }
     this.march(p, fade);
     this.frame++;
   }
@@ -903,6 +943,12 @@ export class AtmospherePass {
     gl.uniform1i(m.loc('uLight'), 3);
     gl.uniform1i(m.loc('uFlashVol'), 4);
     gl.uniform1i(m.loc('uJitterTex'), 5);
+    p.tops.bind(m, 6);
+    this.bind(8, gl.TEXTURE_2D, p.behind);
+    gl.uniform1i(m.loc('uBehind'), 8);
+    gl.uniform1f(m.loc('uByPaint'), smoothstep(130, 240, p.altKm));
+    gl.uniform1f(m.loc('uReach'), p.tops.ready ? TOPS_REACH : FIELD_REACH);
+    gl.uniform1f(m.loc('uByTops'), p.tops.ready ? smoothstep(330, 440, p.altKm) : 0);
     gl.uniform3fv(m.loc('uCamPos'), p.camPos);
     gl.uniform3fv(m.loc('uCamRight'), p.right);
     gl.uniform3fv(m.loc('uCamUp'), p.up);
@@ -920,6 +966,7 @@ export class AtmospherePass {
     gl.uniform3fv(m.loc('uStain'), p.stain);
     gl.uniform1f(m.loc('uDeep'), 0.85 + 0.15 * Math.sin(p.time * 0.31) * Math.sin(p.time * 0.083 + 1.0));
     gl.uniform1f(m.loc('uTime'), p.time);
+    gl.uniform2f(m.loc('uShift'), chart.shift[0], chart.shift[1]);
     gl.uniform1i(m.loc('uFlashOn'), lightning.totalEnergy > 0.004 ? 1 : 0);
     gl.uniform4fv(m.loc('uFlashPos'), lightning.localPosData);
     gl.uniform4fv(m.loc('uFlashEnd'), lightning.localEndData);
@@ -1010,6 +1057,7 @@ export class AtmospherePass {
     gl.uniform1i(this.uProbe.loc('uShapeTex'), 1);
     gl.uniform1i(this.uProbe.loc('uCurlTex'), 2);
     gl.uniform1f(this.uProbe.loc('uTime'), time);
+    gl.uniform2f(this.uProbe.loc('uShift'), chart.shift[0], chart.shift[1]);
     gl.uniform3fv(this.uProbe.loc('uProbes'), this.probePoints);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     this.probeBuffers.push(this.probeBuffers.shift()!);

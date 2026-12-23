@@ -746,6 +746,19 @@ export class FlightController {
     return add3(PLANET_CENTER, scale3(add3(scale3(u, Math.cos(step)), scale3(ahead, Math.sin(step))), PLANET_RADIUS_KM + height));
   }
 
+  /** Upright where it is, looking a way (0: towards -Z) and up or down from the horizon there, radians. */
+  face(yaw: number, pitch: number): void {
+    const up = normalize3(sub3(this.pos, PLANET_CENTER));
+    const ref: Vec3 = Math.abs(up[2]) < 0.97 ? [0, 0, -1] : [1, 0, 0];
+    const north = normalize3(sub3(ref, scale3(up, dot3(ref, up))));
+    const east = cross3(north, up);
+    const level = add3(scale3(north, Math.cos(yaw)), scale3(east, Math.sin(yaw)));
+    const forward = add3(scale3(level, Math.cos(pitch)), scale3(up, Math.sin(pitch)));
+    const right = normalize3(cross3(level, up));
+    this.craftQuat = quatFromBasis(right, cross3(right, forward), forward);
+    this.syncBasisFromQuat();
+  }
+
   /** The map has changed under the craft: everything it has is turned with it. */
   turnMap(turn: (v: Vec3) => Vec3): void {
     this.pos = add3(PLANET_CENTER, turn(sub3(this.pos, PLANET_CENTER)));

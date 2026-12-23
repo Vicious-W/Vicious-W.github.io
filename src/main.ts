@@ -74,6 +74,8 @@ declare global {
       setThrottle: (v: number) => void;
       /** By hand, straight on, at a speed (km/s). */
       go: (kmS: number) => void;
+      /** Over a place on the planet: a direction from its middle, how high (km), which way to look. */
+      visit: (site: Vec3, overKm: number, headDeg?: number, tiltDeg?: number) => void;
       toggleLogbook: () => void;
       toggleMapZoom: () => void;
       setMapZoomScale: (s: number) => void;
@@ -182,22 +184,21 @@ function bootstrap(): void {
     });
   }
 
-  // Over any place on the planet: site=x,y,z is a direction from its middle, over=km above it.
+  // Over any place on the planet: a direction from its middle, and how high above it (km).
+  const visit = (site: Vec3, over: number, headDeg: number, tiltDeg: number) => {
+    const r = PLANET_RADIUS_KM + over;
+    const up = normalize3(site);
+    chart.reset();
+    flight.applyPreset({ name: 'site', label: 'site', pos: [up[0] * r, up[1] * r - PLANET_RADIUS_KM, up[2] * r], yaw: 0, pitch: 0, throttle: 0, autoNav: false });
+    const turn = chart.follow(flight.pos, flight.altKm);
+    if (turn) flight.turnMap(turn);
+    renderer.newMap();
+    flight.face((headDeg * Math.PI) / 180, (tiltDeg * Math.PI) / 180);
+  };
+  // ?site=x,y,z&over=km&head=degrees&tilt=degrees
   const site = params.get('site')?.split(',').map(Number);
   if (site && site.length === 3 && site.every(Number.isFinite)) {
-    const up = normalize3(site as Vec3);
-    const r = PLANET_RADIUS_KM + Number(params.get('over') ?? 400);
-    const at = (pos: Vec3) => flight.applyPreset({
-      name: 'site', label: 'site', pos, yaw: (Number(params.get('head') ?? 0) * Math.PI) / 180,
-      pitch: (Number(params.get('tilt') ?? 0) * Math.PI) / 180, throttle: 0, autoNav: false,
-    });
-    at([up[0] * r, up[1] * r - PLANET_RADIUS_KM, up[2] * r]);
-    const turn = chart.follow(flight.pos, flight.altKm);
-    if (turn) {
-      flight.turnMap(turn);
-      at(flight.pos); // level there
-      renderer.newMap();
-    }
+    visit(site as Vec3, Number(params.get('over') ?? 400), Number(params.get('head') ?? 0), Number(params.get('tilt') ?? 0));
   }
 
   if (resolvedEvent) {
@@ -495,6 +496,10 @@ function bootstrap(): void {
     go: (kmS: number) => {
       flight.autoNav = false;
       flight.vel = scale3(flight.craftForward, kmS);
+    },
+    visit: (at: Vec3, overKm: number, headDeg = 0, tiltDeg = -30) => {
+      visit(at, overKm, headDeg, tiltDeg);
+      resetTrail(flight.pos);
     },
     toggleLogbook: () => logbook.toggle(),
     toggleMapZoom: () => setMapZoomed(!mapZoomed),

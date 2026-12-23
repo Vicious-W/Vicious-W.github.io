@@ -35,6 +35,7 @@ import { VolumeTextures, createVolumeTextures } from '../world/volumeTextures';
 import { AbyssPass } from './abyssPass';
 import { BoltPass } from './boltPass';
 import { AtmospherePass, Probe } from './atmospherePass';
+import { CloudTops } from './cloudTops';
 import { CockpitPass, CockpitRenderParams, inCraft, lightFromOutside } from './cockpitPass';
 import { CoronaPass } from './coronaPass';
 import { CracksPass } from './cracksPass';
@@ -87,6 +88,7 @@ export class NightFlightRenderer {
   private abyssPass: AbyssPass;
   private gateSky: GateSky;
   private atmosphere: AtmospherePass;
+  private cloudTops: CloudTops;
   private boltPass: BoltPass;
   private mistPass: MistPass;
   private entityPass: EntityPass;
@@ -126,6 +128,7 @@ export class NightFlightRenderer {
     this.abyssPass = new AbyssPass(gl);
     this.gateSky = new GateSky(gl);
     this.atmosphere = new AtmospherePass(gl);
+    this.cloudTops = new CloudTops(gl);
     this.boltPass = new BoltPass(gl);
     this.mistPass = new MistPass(gl);
     this.entityPass = new EntityPass(gl);
@@ -319,9 +322,14 @@ export class NightFlightRenderer {
       globalFlash: lightning.totalEnergy,
     });
 
-    // 2. The clouds: volumes that follow the craft, the march, the full-resolution resolve.
+    // 2. The clouds: the map of their tops, volumes that follow the craft, the march, the full-resolution resolve.
     gl.bindVertexArray(this.emptyVao);
+    const around = { shapeTex3D: this.volumes.shapeTex3D, at: cam.eye, altKm: pRel.altKm, time: flight.elapsed, key: key.dir };
+    if (this.frameCount === 1) this.cloudTops.update(around, true);
+    this.cloudTops.update(around);
     const air = {
+      tops: this.cloudTops,
+      behind: this.skyRT.textures[0],
       volumes: this.volumes,
       lightning,
       camPos: cam.eye,
@@ -473,6 +481,7 @@ export class NightFlightRenderer {
     this.abyssPass.dispose();
     this.gateSky.dispose();
     this.atmosphere.dispose();
+    this.cloudTops.dispose();
     this.boltPass.dispose();
     this.mistPass.dispose();
     this.entityPass.dispose();
