@@ -18,10 +18,13 @@ import {
   mat4FromBasis,
   mat4Multiply,
   mat4Perspective,
+  scale3,
+  smoothstep,
   sub3,
 } from '../core/math';
-import { getPlanetRelInfo } from '../world/atmosphereConfig';
+import { PLANET_CLOUD_TOP_R, PLANET_RADIUS_KM, getPlanetRelInfo } from '../world/atmosphereConfig';
 import { mouthNear, otherMouth } from '../world/gate';
+import { chart, keyLight } from '../world/chart';
 import { Corona } from '../world/corona';
 import { Cracks } from '../world/cracks';
 import { FlightController } from '../world/flightController';
@@ -45,6 +48,17 @@ import { SkyPass } from './skyPass';
 const FOV_Y_DEG = 68;
 const FOV_Y_RAD = (FOV_Y_DEG * Math.PI) / 180;
 const TAN_HALF_FOV = Math.tan(FOV_Y_RAD * 0.5);
+
+/** The little planet shows where one really is. */
+function inPlanetFrame(t: ShipTelemetry): ShipTelemetry {
+  const { out, where } = chart;
+  return {
+    ...t,
+    pos: where(t.pos), vel: out(t.vel), craftRight: out(t.craftRight), craftUp: out(t.craftUp), craftForward: out(t.craftForward),
+    signalDirWorld: out(t.signalDirWorld), signalTargetPos: where(t.signalTargetPos), beaconDirWorld: out(t.beaconDirWorld),
+    humanBeaconPos: t.humanBeaconPos && where(t.humanBeaconPos),
+  };
+}
 
 /** The storms one has come down through, still at it overhead: a few strokes every few seconds. */
 function leftAbove(t: number): number {
@@ -86,6 +100,8 @@ export class NightFlightRenderer {
   private fxRT: RenderTarget | null = null;
 
   private frameCount = 0;
+  private stain: Vec3 = [1, 1, 1];
+  private dazzled = 0;
 
   /** Checking aids: leave out the cabin and its glass, or what is out there. */
   hideCabin = false;
@@ -124,6 +140,46 @@ export class NightFlightRenderer {
   invalidateHistory(): void {
     this.atmosphere.invalidate();
     this.abyssPass.invalidate();
+  }
+
+  /** The craft is on another map (world/chart.ts): nothing drawn so far holds, and the clouds have a new colour. */
+  newMap(): void {
+    this.invalidateHistory();
+    this.stain = chart.first ? [1, 1, 1] : this.stainHere();
+  }
+
+  /** The clouds' colour as one sees it from orbit over this place, against that over the first dive. */
+  private stainHere(): Vec3 {
+    const gl = this.gl;
+    const target = createRenderTarget(gl, 8, 8, [{ internalFormat: gl.RGBA32F, format: gl.RGBA, type: gl.FLOAT, filter: gl.NEAREST }]);
+    const px = new Float32Array(8 * 8 * 4);
+    const look = (out: (v: Vec3) => Vec3): Vec3 => {
+      const high = PLANET_RADIUS_KM + 5200;
+      const oc = out([0, high, 0]);
+      gl.bindVertexArray(this.emptyVao);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+      gl.viewport(0, 0, 8, 8);
+      this.skyPass.render({
+        shapeTex3D: this.volumes.shapeTex3D, innerTex: null, camRelCenter: oc, cCloudTop: (high - PLANET_CLOUD_TOP_R) * (high + PLANET_CLOUD_TOP_R),
+        camAltKm: 5200, right: out([1, 0, 0]), up: out([0, 0, -1]), forward: out([0, -1, 0]), tanHalfFov: 0.06, aspect: 1, height: 64, time: 0, globalFlash: 0,
+      });
+      gl.readPixels(0, 0, 8, 8, gl.RGBA, gl.FLOAT, px);
+      const sum: Vec3 = [0, 0, 0];
+      for (let i = 0; i < 64; i++) for (let k = 0; k < 3; k++) sum[k] += px[i * 4 + k] / 64;
+      return sum;
+    };
+    const there = look((v) => chart.out(v));
+    const home = look((v) => v);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    destroyRenderTarget(gl, target);
+    const hue = (c: Vec3): Vec3 => scale3(c, 1 / Math.max(1e-6, 0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2]));
+    // Without the colour of the light each of them is seen by.
+    const { day } = keyLight();
+    const lit = hue([0.15 + 1.27 * day, 0.162 + 1.218 * day, 0.196 + 1.104 * day]);
+    const dim = hue([0.15, 0.162, 0.196]);
+    const a = hue(there).map((x, k) => x / lit[k]);
+    const b = hue(home).map((x, k) => x / dim[k]);
+    return [0, 1, 2].map((k) => Math.min(2.2, Math.max(0.35, a[k] / Math.max(b[k], 1e-6)))) as Vec3;
   }
 
   /** Asks what the clouds are like at some places; the answers come a frame or two later. */
@@ -218,6 +274,7 @@ export class NightFlightRenderer {
     const viewProj = mat4Multiply(proj, view);
 
     const pRel = getPlanetRelInfo(cam.eye);
+    const key = keyLight();
 
     // 0. The sky at the source's other end, while the source can be seen; and the fluid below the clouds.
     gl.bindVertexArray(this.emptyVao);
@@ -246,12 +303,13 @@ export class NightFlightRenderer {
     this.skyPass.render({
       shapeTex3D: this.volumes.shapeTex3D,
       innerTex: deep ? this.abyssPass.texture : null,
-      camRelCenter: pRel.oc,
+      // The sky stands still while the map turns.
+      camRelCenter: chart.out(pRel.oc),
       cCloudTop: pRel.cCloudTop,
       camAltKm: pRel.altKm,
-      right: cam.right,
-      up: cam.up,
-      forward: cam.forward,
+      right: chart.out(cam.right),
+      up: chart.out(cam.up),
+      forward: chart.out(cam.forward),
       tanHalfFov: TAN_HALF_FOV,
       aspect,
       height: this.height,
@@ -275,6 +333,8 @@ export class NightFlightRenderer {
       aspect,
       time: flight.elapsed,
       being: this.hideEntities ? null : telemetry.being,
+      key,
+      stain: this.stain,
     });
 
     // 4. Full-res Additive Exterior FX: 3D Branching Lightning Bolts + Near-Field Vapor/Ice Advection
@@ -332,6 +392,7 @@ export class NightFlightRenderer {
       height: this.height,
       frame: this.frameCount,
       nearFlash: lightning.nearFlashStrength,
+      exposure: this.look(telemetry),
       renderHdrOverlay: () => {
         // 1. World-space 3D anomalies & entities in Linear HDR (cloud-depth occluded, lightning backlit,
         //    Einstein gravitational lensing, pre-bloom) strictly BEFORE glass dome & cockpit hardware!
@@ -350,6 +411,7 @@ export class NightFlightRenderer {
           cloudTex: this.atmosphere.colour,
           lightning,
           entities: telemetry.worldEntities,
+          key,
           backTex: this.skyRT!.textures[0],
           gate: { sky: this.gateSky.texture, ready: this.gateSky.ready(farEnd), mouth: otherMouth(farEnd) },
           lamp: { dir: cam.forward, level: 0 },
@@ -372,11 +434,20 @@ export class NightFlightRenderer {
         );
         this.coronaPass.render(corona, localCam.right, localCam.up, localCam.forward, TAN_HALF_FOV, aspect, this.height);
         this.cockpitPass.render(cockpitParams);
-        this.holoGlobePass.render(cockpitParams);
+        this.holoGlobePass.render(chart.first ? cockpitParams : { ...cockpitParams, telemetry: inPlanetFrame(telemetry) });
       },
     });
 
     this.frameCount++;
+  }
+
+  /** The eye: it opens a little in the dim hollow, and after a flash close by it sees less for a moment. */
+  private look(t: ShipTelemetry): number {
+    const bright = Math.min(1, t.nearFlashStrength + t.blackoutFlash);
+    this.dazzled += (bright - this.dazzled) * (1 - Math.exp(-t.dt / (bright > this.dazzled ? 0.12 : 1.1)));
+    const dim = smoothstep(46, 28, t.altKm) * smoothstep(-74, -30, t.altKm);
+    const { day } = keyLight();
+    return 1.18 * (1 + 0.34 * dim * (1 - day)) * (1 - 0.30 * day * smoothstep(-20, 60, t.altKm)) * (1 - 0.42 * this.dazzled);
   }
 
   dispose(): void {

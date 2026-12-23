@@ -115,6 +115,7 @@ uniform sampler2D uBloomTex;
 uniform sampler2D uBlueNoiseTex;
 uniform int uFrame;
 uniform float uNearFlash;
+uniform float uExposure;
 
 // Narkowicz ACES Filmic curve (clean highlight rolloff for intense electric lightning flashes)
 vec3 acesFilm(vec3 x) {
@@ -134,7 +135,7 @@ void main() {
   vec3 col = hdr + bloom * 0.28;
 
   // Exposure tuned for deep dark obsidian night with crisp electric highlights
-  col *= 1.18;
+  col *= uExposure;
 
   // Gentle optical lens vignette
   vec2 centered = vUv * 2.0 - 1.0;
@@ -223,6 +224,8 @@ export class CompositePass {
     height: number;
     frame: number;
     nearFlash: number;
+    /** How wide the eye is open. */
+    exposure: number;
     renderHdrOverlay?: () => void;
   }): void {
     if (!this.hdrRT || !this.bloomDown[0] || !this.bloomDown[1] || !this.bloomDown[2] || !this.bloomUp[0] || !this.bloomUp[1]) {
@@ -318,6 +321,7 @@ export class CompositePass {
     gl.uniform1i(this.uFinal.loc('uBlueNoiseTex'), 2);
     gl.uniform1i(this.uFinal.loc('uFrame'), params.frame);
     gl.uniform1f(this.uFinal.loc('uNearFlash'), params.nearFlash);
+    gl.uniform1f(this.uFinal.loc('uExposure'), params.exposure);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 

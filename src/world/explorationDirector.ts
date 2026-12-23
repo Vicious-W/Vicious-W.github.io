@@ -9,6 +9,7 @@
 
 import { Vec3, add3, clamp, cross3, damp, len3, lerp, normalize3, scale3, smoothstep, sub3 } from '../core/math';
 import { LANDMARKS, PLANET_CENTER, PLANET_RADIUS_KM } from './atmosphereConfig';
+import { chart } from './chart';
 import { GATE_RADIUS_KM, Mouth, mouthNear, mouthPos } from './gate';
 import { localToWorld, worldToLocal } from './lightningSystem';
 import { ExplorationEventId, WorldEntityRenderItem } from './shipState';
@@ -127,11 +128,11 @@ export class ExplorationDirector {
   private orbWait = 26; // seconds among the first clouds before it comes
 
   private being: { step: number; age: number; next: number; at: Vec3; along: [number, number]; drift: Vec3; size: number; presence: number; time: number } | null = null;
-  private beingWait = 15;
+  private beingWait = 5;
   private beingGlow = 0;
 
   private tri: { age: number; pos: Vec3; dir: Vec3; next: Vec3; turnAt: number; gone: number } | null = null;
-  private triWait = 100;
+  private triWait = 19;
 
   private cigarFlash = 4;
 
@@ -248,9 +249,7 @@ export class ExplorationDirector {
   }
 
   private target(): Vec3 {
-    if (this.stage === 0) return [...LANDMARKS.signal1Pos];
-    if (this.stage === 1) return [...LANDMARKS.emptyPodPos];
-    return [...LANDMARKS.abyssOriginPos];
+    return chart.place(this.stage === 0 ? LANDMARKS.signal1Pos : this.stage === 1 ? LANDMARKS.emptyPodPos : LANDMARKS.abyssOriginPos);
   }
 
   // ---- the orb ----------------------------------------------------------------------------------------
@@ -277,7 +276,8 @@ export class ExplorationDirector {
     if (o.state === 'coming') {
       // It does not fly as things fly: the gap closes evenly, and stops.
       o.alpha = Math.min(1, o.alpha + dt * 0.5);
-      const gap = sub3(o.pos, seat);
+      // Seen from the craft: it is carried along with it from the first.
+      const gap = sub3(add3(o.pos, scale3(vel, dt)), seat);
       o.pos = add3(seat, scale3(gap, Math.exp(-0.62 * dt)));
       if (len3(gap) < 0.004) {
         o.state = 'beside';
@@ -332,6 +332,8 @@ export class ExplorationDirector {
     let flash: Vec3 | null = null;
 
     b.next -= dt;
+    // It shows itself where it can be seen.
+    if (b.next <= 0 && !open && b.step < 2 && !shown) b.next = 0.5;
     if (b.next <= 0) {
       b.step++;
       if (b.step >= (shown ? 1e9 : 3) || (!shown && !inHollow)) {
@@ -351,7 +353,7 @@ export class ExplorationDirector {
       b.size = 1;
       b.drift = scale3(across, 0.35 * side);
       b.age = 0;
-      b.next = k === 2 ? 7.5 : this.between(9, 13);
+      b.next = k === 2 ? 7.5 : this.between(6.5, 8.5);
       // The light is behind it, and a little to the side.
       flash = localToWorld(add3(b.at, add3(scale3(dir, 26), add3(scale3(across, this.between(-14, 14)), [0, this.between(-8, 4), 0]))));
       this.log('uap_monolith');
@@ -449,6 +451,11 @@ export class ExplorationDirector {
     let distort = 0;
     let anomaly = 0;
     const items: { dist: number; item: WorldEntityRenderItem }[] = [];
+    // Where the stations of the way are, on the map in use.
+    const RELAY = chart.place(LANDMARKS.signal1Pos);
+    const POD = chart.place(LANDMARKS.emptyPodPos);
+    const HULL = chart.place(LANDMARKS.cigarMonolithPos);
+    const SOURCE = chart.place(LANDMARKS.abyssOriginPos);
     const add = (item: WorldEntityRenderItem) => items.push({ dist: len3(sub3(item.pos, camPos)), item });
 
     if (this.showcase === null) {
@@ -474,8 +481,8 @@ export class ExplorationDirector {
     if (outage.struck) flashAt = add3(camPos, add3(scale3(camForward, 5), [0, 1.6, 0]));
 
     // 2. What people left here.
-    const dRelay = len3(sub3(LANDMARKS.signal1Pos, camPos));
-    const dPod = len3(sub3(LANDMARKS.emptyPodPos, camPos));
+    const dRelay = len3(sub3(RELAY, camPos));
+    const dPod = len3(sub3(POD, camPos));
     let humanBeaconPos: Vec3 | null = null;
     let chirp = 0;
     let chirpDir: Vec3 = [0, 0, -1];
@@ -483,12 +490,12 @@ export class ExplorationDirector {
     if (dRelay < 135 && altKm > -180) {
       const basis = tumbling(0.38 + time * 0.07, 0.62 + time * 0.10, 0.24 + time * 0.055);
       const strobe = doubleBlink(time, 2.2, 0.18, 0.042);
-      add({ kind: 'beacon_lijun', pos: [...LANDMARKS.signal1Pos], forward: basis.forward, up: basis.up, radiusKm: 0.011, alpha: smoothstep(135, 95, dRelay), phase: time, accent: strobe });
+      add({ kind: 'beacon_lijun', pos: [...RELAY], forward: basis.forward, up: basis.up, radiusKm: 0.011, alpha: smoothstep(135, 95, dRelay), phase: time, accent: strobe });
       if (dRelay < 90) {
         chirp = strobe * (0.35 + 0.65 * smoothstep(90, 12, dRelay));
-        chirpDir = normalize3(sub3(LANDMARKS.signal1Pos, camPos));
+        chirpDir = normalize3(sub3(RELAY, camPos));
       }
-      if (dRelay < 65) humanBeaconPos = [...LANDMARKS.signal1Pos];
+      if (dRelay < 65) humanBeaconPos = [...RELAY];
       if (dRelay < 6 && !this.relayRead) {
         scanning = true;
         this.scan = clamp(this.scan + dt / 4.2, 0, 1);
@@ -514,13 +521,13 @@ export class ExplorationDirector {
         });
       };
       // It looks the way it was going, down the chasm: one comes up behind it.
-      pod([...LANDMARKS.emptyPodPos], [0.60, -0.03, -0.80], time, false);
-      if (dPod < 30) LATER_PODS.slice(0, this.turns).forEach((p, i) => pod(add3(LANDMARKS.emptyPodPos, p.at), p.ahead, time * 0.93 + 7 * (i + 1), true));
+      pod([...POD], [0.60, -0.03, -0.80], time, false);
+      if (dPod < 30) LATER_PODS.slice(0, this.turns).forEach((p, i) => pod(add3(POD, p.at), p.ahead, time * 0.93 + 7 * (i + 1), true));
       if (dPod < 60 && dPod < dRelay) {
         chirp = doubleBlink(time + 0.4, 2.6, 0.2, 0.045) * (0.32 + 0.68 * smoothstep(60, 4, dPod));
-        chirpDir = normalize3(sub3(LANDMARKS.emptyPodPos, camPos));
+        chirpDir = normalize3(sub3(POD, camPos));
       }
-      if (dPod < 8) humanBeaconPos = [...LANDMARKS.emptyPodPos];
+      if (dPod < 8) humanBeaconPos = [...POD];
       if (dPod < 2.5 && !this.podRead) {
         scanning = true;
         this.scan = clamp(this.scan + dt / 5, 0, 1);
@@ -541,7 +548,7 @@ export class ExplorationDirector {
     }
 
     // 3. One stranger at a time, and none while something of Li Jun's is close or the power is out.
-    const dCigar = len3(sub3(LANDMARKS.cigarMonolithPos, camPos));
+    const dCigar = len3(sub3(HULL, camPos));
     const occupied = scanning || dRelay < 4 || dPod < 9 || this.outage !== null || dCigar < 42;
 
     const orb = this.updateOrb(dt, camPos, camVel, camForward, altKm, occupied && this.orb === null);
@@ -555,10 +562,11 @@ export class ExplorationDirector {
     if (tri.item) add(tri.item);
     distort = Math.max(distort, 0.6 * tri.near);
 
-    if (dCigar < 130 && altKm > -185 && altKm < 135) {
+    if (dCigar < 47) {
       add({
-        kind: 'cigar', pos: [...LANDMARKS.cigarMonolithPos], forward: [...CIGAR_FORWARD], up: [...CIGAR_UP], radiusKm: 8,
-        alpha: smoothstep(130, 100, dCigar), phase: time, accent: clamp(flashEnergy * 0.45, 0, 1),
+        kind: 'cigar', pos: [...HULL], forward: [...CIGAR_FORWARD], up: [...CIGAR_UP], radiusKm: 8,
+        // Not before one is in the eye with it.
+        alpha: smoothstep(47, 37, dCigar), phase: time, accent: clamp(flashEnergy * 0.45, 0, 1),
       });
       distort = Math.max(distort, 0.78 * smoothstep(56, 20, dCigar));
       if (dCigar < 40) {
@@ -566,16 +574,16 @@ export class ExplorationDirector {
         // The storm's wall lights up behind it, now and then.
         this.cigarFlash -= dt;
         if (this.cigarFlash <= 0 && !flashAt) {
-          const away = normalize3(sub3(LANDMARKS.cigarMonolithPos, camPos));
+          const away = normalize3(sub3(HULL, camPos));
           const side = turned(flat(away), this.between(-0.55, 0.55));
-          flashAt = add3(LANDMARKS.cigarMonolithPos, add3(scale3(side, 30), [0, this.between(-4, 18), 0]));
+          flashAt = add3(HULL, add3(scale3(side, 30), [0, this.between(-4, 18), 0]));
           this.cigarFlash = this.between(4.5, 8);
         }
       }
     }
 
     // 4. The source, and the calm around it.
-    const dOrigin = len3(sub3(camPos, LANDMARKS.abyssOriginPos));
+    const dOrigin = len3(sub3(camPos, SOURCE));
     const calm = dOrigin < 750;
     if (altKm < -90 || calm) {
       if (this.echoAge >= 0) {
@@ -624,7 +632,7 @@ export class ExplorationDirector {
       add({ kind: 'lantern', pos, forward: [0, 0, 1], up: [0, 1, 0], radiusKm: 0.01, alpha: smoothstep(240, 900, altKm), phase: time, accent: doubleBlink(time, 2.2, 0.18, 0.042) });
     }
     if (dOrigin < 740) {
-      const o = LANDMARKS.abyssOriginPos;
+      const o = SOURCE;
       // Others have come to it too. They do not move.
       if (dOrigin < 210) {
         const escort = smoothstep(210, 80, dOrigin);

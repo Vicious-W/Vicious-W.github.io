@@ -9,10 +9,11 @@ import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
 import { Vec3, clamp, dot3, normalize3 } from '../core/math';
 import { getSphericalAltKm } from '../world/atmosphereConfig';
 import { FIELD, FIELD_SAMPLE_GLSL } from '../world/cloudField';
+import { KeyLight } from '../world/chart';
 import { Mouth, turnThrough } from '../world/gate';
 import { LightningSystem, MAX_VOLUMETRIC_FLASHES } from '../world/lightningSystem';
 import { WorldEntityKind, WorldEntityRenderItem } from '../world/shipState';
-import { DROWNED_GLSL, RING_LIGHT_GLSL } from './atmospherePass';
+import { DROWNED_GLSL, KEY_LIGHT_GLSL } from './atmospherePass';
 import { CABIN_FORM_GLSL, GLASS_SPHERE_RADIUS, SHAPES_GLSL } from './cockpitPass';
 
 const KINDS: WorldEntityKind[] = ['uap_orb', 'beacon_lijun', 'cigar', 'triangle', 'empty_pod', 'abyss_origin', 'lantern'];
@@ -44,6 +45,8 @@ export interface EntityRenderParams {
   cloudTex: WebGLTexture;
   lightning: LightningSystem;
   entities: WorldEntityRenderItem[];
+  /** What falls on things from above. */
+  key: KeyLight;
   /** What stands behind everything: the picture of the sky. */
   backTex: WebGLTexture;
   /** The sky at the source's other end, whether it is painted, and which end is on this side. */
@@ -76,7 +79,7 @@ uniform vec4 uFlashPos[${MAX_VOLUMETRIC_FLASHES}];   // from the camera, reach
 uniform vec4 uFlashCol[${MAX_VOLUMETRIC_FLASHES}];
 
 ${FIELD_SAMPLE_GLSL}
-${RING_LIGHT_GLSL}
+${KEY_LIGHT_GLSL}
 ${DROWNED_GLSL}
 ${SHAPES_GLSL}
 
@@ -117,7 +120,7 @@ vec4 stand(vec3 col, float cover, vec3 rd, float d) {
 // The steady light at a place: rings and sky above, the glow below. "n" is where the face looks.
 vec3 ambient(vec3 q, vec3 n) {
   vec3 L = textureLod(uLight, vec3(q.x, q.z, q.y - ${FIELD.bottom.toFixed(1)}) * FIELD_INV, 0.0).rgb;
-  vec3 sky = vec3(0.078, 0.090, 0.116) * L.r * (0.35 + 0.65 * max(dot(n, RING_LIGHT), 0.0) + 0.35 * max(n.y, 0.0));
+  vec3 sky = uKeyLight * L.r * (0.35 + 0.65 * max(dot(n, uKeyDir), 0.0) + 0.35 * max(n.y, 0.0));
   vec3 deep = mix(vec3(0.098, 0.176, 0.206), vec3(0.185, 0.245, 0.415), smoothstep(20.0, -100.0, q.y))
             * L.g * (0.30 + 0.70 * smoothstep(66.0, 0.0, q.y)) * DROWNED(q.y) * (0.5 - 0.5 * n.y);
   return sky + deep + vec3(0.0035, 0.0045, 0.0062);
@@ -837,6 +840,8 @@ export class EntityPass {
       gl.uniform1f(u.loc('uAlt'), alt);
       gl.uniform1f(u.loc('uFogHere'), clamp(p.fogHere, 0, 1));
       gl.uniform4fv(u.loc('uFlashPos'), this.flashes);
+      gl.uniform3fv(u.loc('uKeyDir'), p.key.dir);
+      gl.uniform3fv(u.loc('uKeyLight'), p.key.colour);
       gl.uniform4fv(u.loc('uFlashCol'), p.lightning.colorPowerData);
       gl.uniform4f(u.loc('uLamp'), p.lamp.dir[0], p.lamp.dir[1], p.lamp.dir[2], p.lamp.level);
       gl.uniform4f(u.loc('uAt'), rel[0], rel[1], rel[2], e.radiusKm);

@@ -7,12 +7,14 @@ import { GLASS_SPHERE_CENTER, GLASS_SPHERE_RADIUS } from './render/cockpitPass';
 import { NightFlightRenderer } from './render/renderer';
 import { PersonalLogbook } from './ui/logbook';
 import {
+  PLANET_RADIUS_KM,
   PRESETS,
   getJovianLayerId,
   getLayerName,
   resolveEventPreset,
   resolvePreset,
 } from './world/atmosphereConfig';
+import { chart } from './world/chart';
 import { Corona } from './world/corona';
 import { Cracks } from './world/cracks';
 import { ExplorationDirector } from './world/explorationDirector';
@@ -175,6 +177,24 @@ function bootstrap(): void {
       pitch: (Number(params.get('tilt') ?? 0) * Math.PI) / 180,
       throttle: 0, autoNav: false,
     });
+  }
+
+  // Over any place on the planet: site=x,y,z is a direction from its middle, over=km above it.
+  const site = params.get('site')?.split(',').map(Number);
+  if (site && site.length === 3 && site.every(Number.isFinite)) {
+    const up = normalize3(site as Vec3);
+    const r = PLANET_RADIUS_KM + Number(params.get('over') ?? 400);
+    const at = (pos: Vec3) => flight.applyPreset({
+      name: 'site', label: 'site', pos, yaw: (Number(params.get('head') ?? 0) * Math.PI) / 180,
+      pitch: (Number(params.get('tilt') ?? 0) * Math.PI) / 180, throttle: 0, autoNav: false,
+    });
+    at([up[0] * r, up[1] * r - PLANET_RADIUS_KM, up[2] * r]);
+    const turn = chart.follow(flight.pos, flight.altKm);
+    if (turn) {
+      flight.turnMap(turn);
+      at(flight.pos); // level there
+      renderer.newMap();
+    }
   }
 
   if (resolvedEvent) {
@@ -373,10 +393,11 @@ function bootstrap(): void {
     director.reset();
     hullImploded = false;
     setMapZoomed(false);
+    chart.reset();
     flight.applyPreset(p);
     director.syncStageToAltitude(flight.altKm);
     resetTrail(flight.pos);
-    renderer.invalidateHistory();
+    renderer.newMap();
     const cam = flight.getCameraBasis();
     lightning.triggerShowcaseFlash(cam.eye, cam.forward);
   };
@@ -387,9 +408,10 @@ function bootstrap(): void {
     pressureSystem.reset();
     hullImploded = false;
     setMapZoomed(false);
+    chart.reset();
     flight.applyPreset(ev.preset);
     resetTrail(flight.pos);
-    renderer.invalidateHistory();
+    renderer.newMap();
     const cam = flight.getCameraBasis();
     director.stageEvent(ev.id, cam.eye, cam.forward);
     lightning.triggerShowcaseFlash(cam.eye, cam.forward);
@@ -535,10 +557,17 @@ function bootstrap(): void {
       flight.update(dt, lightning.nearFlashStrength, prevCorePower);
       const way = passage(flight.pos);
       if (way) {
+        chart.reset();
         flight.carry(way);
         director.passed(way.into);
         resetTrail(flight.pos);
-        renderer.invalidateHistory();
+        renderer.newMap();
+      }
+      const turn = chart.follow(flight.pos, flight.altKm);
+      if (turn) {
+        flight.turnMap(turn);
+        lightning.clear();
+        renderer.newMap();
       }
     }
 
@@ -587,8 +616,9 @@ function bootstrap(): void {
 
     const lastTrail = trailPoints[trailPoints.length - 1];
     const minStepKm = Math.max(2.5, Math.abs(flight.altKm) * 0.035);
-    if (!lastTrail || len3(sub3(flight.pos, lastTrail)) >= minStepKm) {
-      trailPoints.push([flight.pos[0], flight.pos[1], flight.pos[2]]);
+    const there = chart.where(flight.pos); // in the planet's frame, as the little planet shows it
+    if (!lastTrail || len3(sub3(there, lastTrail)) >= minStepKm) {
+      trailPoints.push(there);
       if (trailPoints.length > MAX_TRAIL_POINTS) {
         trailPoints.shift();
       }

@@ -5,6 +5,7 @@
 // Aesthetic: utilitarian aerospace / deep-submersible hardware (matte anodized titanium & carbon composite,
 // planar chamfered facets, recessed bezels, crisp 1-2px P31 radar phosphor green, zero cartoon/plastic look).
 
+import { keyLight } from '../world/chart';
 import { FULLSCREEN_VERT, UniformCache, createProgram } from '../core/gl';
 import { Vec3, clamp, dot3, lerp, normalize3, smoothstep } from '../core/math';
 import { PLANET_RADIUS_KM } from '../world/atmosphereConfig';
@@ -38,6 +39,8 @@ export function inCraft(tel: ShipTelemetry, d: Vec3): Vec3 {
 
 /** The steady light that falls into the cabin at a height: the rings' and the sky's, the hollow's, the fire's. */
 export function lightFromOutside(altKm: number, cloud: number, calm: boolean): { above: Vec3; below: Vec3 } {
+  // By day there is the sun, and all the bright cloud.
+  const day = keyLight().day * smoothstep(-20, 60, altKm);
   const at: [number, Vec3, Vec3][] = [
     // height, from above, from below
     [90000, [0.016, 0.018, 0.024], [0.010, 0.011, 0.014]],
@@ -59,8 +62,8 @@ export function lightFromOutside(altKm: number, cloud: number, calm: boolean): {
   const s = (h: number) => Math.sign(h) * Math.log1p(Math.abs(h) / 60);
   const f = clamp((s(altKm) - s(h0)) / (s(h1) - s(h0)), 0, 1);
   const k = calm ? 0.16 : 1 + 0.45 * clamp(cloud, 0, 1);
-  const mix = (a: Vec3, b: Vec3): Vec3 => [lerp(a[0], b[0], f) * k, lerp(a[1], b[1], f) * k, lerp(a[2], b[2], f) * k];
-  return { above: mix(a0, a1), below: mix(b0, b1) };
+  const mix = (a: Vec3, b: Vec3, sun: number): Vec3 => [lerp(a[0], b[0], f) * k + sun, lerp(a[1], b[1], f) * k + sun, lerp(a[2], b[2], f) * k + sun * 1.04];
+  return { above: mix(a0, a1, 0.40 * day), below: mix(b0, b1, 0.26 * day) };
 }
 
 /** Plain shapes, by signed distance. */

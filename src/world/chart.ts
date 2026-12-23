@@ -1,0 +1,115 @@
+// The clouds are laid out about the pole of a map: right around it the ground is as good as flat, far from it
+// the map is of no use. The dive the signal leads to lies at the pole of the first map. Whoever goes down
+// somewhere else on the planet gets a map of their own: the whole of space is turned about the planet's
+// middle, so that they are at the pole, and nobody can tell, since the stars, the rings and the planet's
+// face are turned with it.
+//
+// "Here" is the map in use, in which everything flies and is drawn. "There" is the planet's own frame, in
+// which places are given (LANDMARKS, the way down) and in which the sky stands still.
+
+import { Vec3, add3, cross3, dot3, len3, normalize3, scale3, sub3 } from '../core/math';
+import { PLANET_CENTER, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from './atmosphereConfig';
+
+/** Three columns: turns directions here into directions there. */
+let m: number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+let first = true;
+
+const POLE: Vec3 = [0, 1, 0];
+
+export const chart = {
+  /** Whether this is the map of the first dive. */
+  get first(): boolean {
+    return first;
+  },
+  /** For the shaders: three columns, from here to there. */
+  get columns(): readonly number[] {
+    return m;
+  },
+  /** A direction here, as it is there. */
+  out(v: Vec3): Vec3 {
+    return [m[0] * v[0] + m[3] * v[1] + m[6] * v[2], m[1] * v[0] + m[4] * v[1] + m[7] * v[2], m[2] * v[0] + m[5] * v[1] + m[8] * v[2]];
+  },
+  /** A direction there, as it is here. */
+  in(v: Vec3): Vec3 {
+    return [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
+  },
+  /** A place given in the planet's frame, on this map. */
+  place(p: Vec3): Vec3 {
+    if (first) return [p[0], p[1], p[2]];
+    return add3(PLANET_CENTER, chart.in(sub3(p, PLANET_CENTER)));
+  },
+  /** A place on this map, in the planet's frame. */
+  where(p: Vec3): Vec3 {
+    if (first) return [p[0], p[1], p[2]];
+    return add3(PLANET_CENTER, chart.out(sub3(p, PLANET_CENTER)));
+  },
+  reset(): void {
+    m = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    first = true;
+  },
+  /**
+   * Takes up another map if the craft, coming down, is far from the pole of this one. Returns how
+   * directions on the old map lie on the new (to turn the craft itself), or null if all stays as it is.
+   */
+  follow(pos: Vec3, altKm: number): ((v: Vec3) => Vec3) | null {
+    if (altKm > 700 || altKm < -260) return null;
+    const rel = sub3(pos, PLANET_CENTER);
+    const up = normalize3(rel);
+    const away = Math.acos(Math.min(1, up[1])) * PLANET_RADIUS_KM;
+    const home = Math.acos(Math.min(1, dot3(normalize3(sub3(chart.where(pos), PLANET_CENTER)), POLE))) * PLANET_RADIUS_KM;
+    // Back at the first dive, the first map.
+    if (home < 2400 ? first : away < 2600) return null;
+    const old = m.slice();
+    if (home < 2400) chart.reset();
+    else {
+      // The shortest turn that brings this place to the pole.
+      const axis = cross3(up, POLE);
+      const s = len3(axis);
+      const a = Math.atan2(s, up[1]);
+      const k = scale3(axis, 1 / Math.max(s, 1e-9));
+      const turned = (v: Vec3): Vec3 => add3(add3(scale3(v, Math.cos(a)), scale3(cross3(k, v), Math.sin(a))), scale3(k, dot3(k, v) * (1 - Math.cos(a))));
+      // New to there = old to there, after undoing the turn.
+      const back = (v: Vec3): Vec3 => add3(add3(scale3(v, Math.cos(a)), scale3(cross3(k, v), -Math.sin(a))), scale3(k, dot3(k, v) * (1 - Math.cos(a))));
+      const cols = ([[1, 0, 0], [0, 1, 0], [0, 0, 1]] as Vec3[]).map((e) => chart.out(back(e)));
+      m = cols.flat();
+      first = false;
+      return turned;
+    }
+    return (v) => {
+      const there: Vec3 = [old[0] * v[0] + old[3] * v[1] + old[6] * v[2], old[1] * v[0] + old[4] * v[1] + old[7] * v[2], old[2] * v[0] + old[5] * v[1] + old[8] * v[2]];
+      return chart.in(there);
+    };
+  },
+};
+
+// ---- what falls on the clouds from above, by where on the planet the map lies ---------------------------
+
+const SUN: Vec3 = normalize3([-0.74, -0.34, -0.58]);
+/** The rings' light at the first dive. */
+const RINGS: Vec3 = [-0.3511, 0.8716, -0.3423];
+const NIGHT: Vec3 = [0.078, 0.09, 0.116];
+
+export interface KeyLight {
+  /** Towards it, on the map in use. */
+  dir: Vec3;
+  colour: Vec3;
+  /** 0 night .. 1 day. */
+  day: number;
+}
+
+/** The rings by night, the sun by day. */
+export function keyLight(): KeyLight {
+  if (first) return { dir: RINGS, colour: NIGHT, day: 0 };
+  const up = chart.out(POLE);
+  const height = dot3(up, SUN);
+  const day = Math.min(1, Math.max(0, (height + 0.07) / 0.23));
+  const dusk = Math.exp(-(((height - 0.03) / 0.09) ** 2));
+  // The rings stand over the planet's waist: from here, the nearest of them.
+  const flat = sub3(up, scale3(PLANET_RING_NORMAL, dot3(up, PLANET_RING_NORMAL)));
+  const lift = (v: Vec3, least: number): Vec3 => normalize3([v[0], Math.max(v[1], least), v[2]]);
+  const ring = lift(chart.in(normalize3(sub3(scale3(normalize3(add3(flat, [1e-4, 0, 0])), 1.75), up))), 0.5);
+  const sun = lift(chart.in(SUN), 0.14);
+  const dir = normalize3(add3(scale3(ring, 1 - day), scale3(sun, day)));
+  const colour: Vec3 = [NIGHT[0] + 1.02 * day * day + 0.30 * dusk, NIGHT[1] + 0.97 * day * day + 0.15 * dusk, NIGHT[2] + 0.9 * day * day + 0.07 * dusk];
+  return { dir, colour, day };
+}

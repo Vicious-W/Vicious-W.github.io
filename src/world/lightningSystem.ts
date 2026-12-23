@@ -332,6 +332,13 @@ export class LightningSystem {
     return out;
   }
 
+  /** Nothing of what is going on holds any more. */
+  clear(): void {
+    for (const f of this.flashes) f.active = false;
+    this.far.length = 0;
+    this.seats.length = 0;
+  }
+
   // ---- every frame ------------------------------------------------------------------------------------
 
   update(dt: number, camPos: Vec3, camForward: Vec3): void {

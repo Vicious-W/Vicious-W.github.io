@@ -12,6 +12,7 @@
 //     the history of them is gathered into a picture twice as fine as the march.
 
 import { FULLSCREEN_VERT, RenderTarget, UniformCache, createProgram, createRenderTarget, destroyRenderTarget } from '../core/gl';
+import { KeyLight } from '../world/chart';
 import { Vec3, sub3 } from '../core/math';
 import { LANDMARKS } from '../world/atmosphereConfig';
 import { CLOUD_FIELD_GLSL, FIELD, FIELD_REACH, FIELD_SAMPLE_GLSL } from '../world/cloudField';
@@ -28,7 +29,8 @@ const n1 = (v: number) => v.toFixed(1);
 /** The direction the rings' light comes from (they stand almost overhead at the dive). */
 /** How much of the storms' light is left at a height: all of it above -50 km, next to none at -130. */
 export const DROWNED_GLSL = `float DROWNED(float h) { return exp(-pow(max(-50.0 - h, 0.0) / 26.0, 1.35)); }`;
-export const RING_LIGHT_GLSL = 'const vec3 RING_LIGHT = vec3(-0.3511, 0.8716, -0.3423);';
+/** What falls on the clouds from above: the rings by night, the sun by day. */
+export const KEY_LIGHT_GLSL = 'uniform vec3 uKeyDir;     // towards it\nuniform vec3 uKeyLight;   // its colour';
 
 // Where a layer's pixel lies in the world: the repeat of its cell that is nearest to the craft.
 const LAYER_GLSL = `
@@ -68,7 +70,7 @@ out vec4 fragColor;
 ${FIELD_SAMPLE_GLSL}
 ${LAYER_GLSL}
 ${HAZY_GLSL}
-${RING_LIGHT_GLSL}
+${KEY_LIGHT_GLSL}
 float along(vec3 q, vec3 dir) {
   float tau = 0.0, s = 1.5, ds = 3.4;
   for (int i = 0; i < 9; i++) {
@@ -81,7 +83,7 @@ float along(vec3 q, vec3 dir) {
 void main() {
   vec3 q = layerPoint(${n1(LIGHT.side)}, ${n1(LIGHT.layers)});
   // Light goes round corners in cloud: it is lost far more slowly than a straight ray would lose it.
-  float rings = exp(-along(q, RING_LIGHT) * 0.30);
+  float rings = exp(-along(q, uKeyDir) * 0.30);
   float dome = 0.0, floor_ = 0.0, round = 0.0;
   for (int i = 0; i < 4; i++) {
     float a = 0.4 + float(i) * 1.5708;
@@ -197,7 +199,8 @@ uniform vec4 uFarCol[${FAR_FLICKERS}];
 
 ${FIELD_SAMPLE_GLSL}
 ${CLOUD_DETAIL_GLSL}
-${RING_LIGHT_GLSL}
+${KEY_LIGHT_GLSL}
+uniform vec3 uStain;           // the clouds' own colour here, as seen from orbit
 
 // ---- something alive ---------------------------------------------------------------------------------
 // A body like an arch, a hundred and thirty kilometres from end to end, and under it the threads it
@@ -248,7 +251,6 @@ float being(vec2 p, float blur) {
 
 const float TOP = 108.0;
 const float REACH = ${n1(FIELD_REACH)};
-const vec3 SKY_LIGHT = vec3(0.078, 0.090, 0.116);
 ${DROWNED_GLSL}
 
 float hg(float c, float g) {
@@ -415,13 +417,14 @@ void main() {
       vec3 towards = vec3(0.0, 1.0, 0.0);
       flash = uFlashOn == 1 ? flashLight(q, rd, towards) : vec3(0.0);
       beyond = farLight(q);
-      sky = SKY_LIGHT * L.r;
+      sky = uKeyLight * L.r;
       deep = deepGlow(q.y) * L.g;
       open = L.b;
       if (cloud) {
         albedo = mix(vec3(0.94, 0.98, 1.04), vec3(1.12, 0.88, 0.70), f.z) * mix(1.0, 0.80, smoothstep(-20.0, -60.0, q.y));
+        albedo *= mix(vec3(1.0), uStain, smoothstep(-40.0, 30.0, q.y));
         // Relief: a face is lit if stepping towards the light leads out of the cloud.
-        g0 = 0.5 + (f.x - fieldAt(q + RING_LIGHT * 7.0).x) / 11.0;
+        g0 = 0.5 + (f.x - fieldAt(q + uKeyDir * 7.0).x) / 11.0;
         g1 = uFlashOn == 1 ? 0.5 + (f.x - fieldAt(q + towards * 5.0).x) / 8.0 : 0.5;
       }
       // Haze scatters less of a lamp's light back, more of what lies behind it.
@@ -590,6 +593,9 @@ export interface AtmosphereParams {
   time: number;
   /** The living thing in the hollow, if it is about. */
   being: Being | null;
+  /** What falls on the clouds from above, and their own colour here (1, 1, 1 at the first dive). */
+  key: KeyLight;
+  stain: Vec3;
 }
 
 /** Something vast and alive, drawn as what hides the light (world/explorationDirector.ts moves it). */
@@ -781,6 +787,7 @@ export class AtmospherePass {
     this.bind(0, gl.TEXTURE_3D, this.field);
     gl.uniform1i(this.uLight.loc('uField'), 0);
     gl.uniform2f(this.uLight.loc('uCenter'), this.center[0], this.center[1]);
+    gl.uniform3fv(this.uLight.loc('uKeyDir'), p.key.dir);
     const lightCount = all ? LIGHT.layers : LIGHT_LAYERS_PER_FRAME;
     for (let i = 0; i < lightCount; i++) {
       const layer = (this.frame * LIGHT_LAYERS_PER_FRAME + i) % LIGHT.layers;
@@ -866,6 +873,9 @@ export class AtmospherePass {
     gl.uniform2f(m.loc('uJitter'), jx, jy);
     gl.uniform1i(m.loc('uFrame'), this.frame);
     gl.uniform1f(m.loc('uFade'), fade);
+    gl.uniform3fv(m.loc('uKeyDir'), p.key.dir);
+    gl.uniform3fv(m.loc('uKeyLight'), p.key.colour);
+    gl.uniform3fv(m.loc('uStain'), p.stain);
     gl.uniform1f(m.loc('uDeep'), 0.85 + 0.15 * Math.sin(p.time * 0.31) * Math.sin(p.time * 0.083 + 1.0));
     gl.uniform1f(m.loc('uTime'), p.time);
     gl.uniform1i(m.loc('uFlashOn'), lightning.totalEnergy > 0.004 ? 1 : 0);

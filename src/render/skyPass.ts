@@ -263,7 +263,9 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
   col = mix(col, mix(vec3(0.030, 0.070, 0.120), vec3(0.190, 0.310, 0.400), pale), s.polar * 0.78);
   // From close by, single clouds: white ammonia over the stained depths.
   float cloud = smoothstep(0.24, 0.80, pale + (c.b - 0.5) * 0.2);
-  col = mix(col, mix(vec3(0.120, 0.116, 0.126), vec3(0.50, 0.52, 0.56), cloud), 0.80 * smoothstep(3200.0, 500.0, dist));
+  // They keep something of the colour the place has from afar.
+  vec3 own = clamp(col / max(dot(col, vec3(0.32, 0.58, 0.10)), 1e-3), 0.3, 2.4);
+  col = mix(col, mix(vec3(0.120, 0.116, 0.126), vec3(0.50, 0.52, 0.56), cloud) * mix(vec3(1.0), own, 0.8), 0.80 * smoothstep(3200.0, 500.0, dist));
 
   // Relief of the cloud tops: they catch the light on the side it comes from.
   float height = a.b * 0.45 + b.b * 0.25 + m.b * 0.17 + c.b * 0.13;
@@ -374,7 +376,8 @@ vec3 backdrop(float up) {
   vec3 water = mix(vec3(0.050, 0.062, 0.098), vec3(0.018, 0.028, 0.040), smoothstep(-0.5, 0.4, up));
   vec3 c = mix(hollow, above, smoothstep(26.0, 60.0, uAlt));
   c = mix(water, c, smoothstep(-70.0, -10.0, uAlt));
-  c *= DROWNED(uAlt - 12.0 * smoothstep(0.3, -0.6, up));
+  // What lies under the water storms is dark already, seen from among them.
+  c *= DROWNED(mix(uAlt, min(uAlt, -112.0), smoothstep(-0.02, -0.35, up) * smoothstep(-14.0, -34.0, uAlt)));
   return c * (1.0 + 1.5 * uFlash);
 }
 

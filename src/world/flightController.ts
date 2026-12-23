@@ -40,10 +40,12 @@ import {
 import {
   LANDMARKS,
   LayerPreset,
+  PLANET_CENTER,
   PLANET_RADIUS_KM,
   PRESETS,
   getSphericalAltKm,
 } from './atmosphereConfig';
+import { chart } from './chart';
 
 interface AutoWaypoint {
   pos: Vec3;
@@ -68,8 +70,8 @@ const AUTO_WAYPOINTS: AutoWaypoint[] = [
   {
     pos: [18.0, 52.005, -164.966],                                                   // 8: beside Li Jun's relay, 34 m off
     lookAt: LANDMARKS.signal1Pos,
-    captureDistKm: 0.05,
-    holdSeconds: 9,
+    captureDistKm: 0.0035,
+    holdSeconds: 10,
   },
   { pos: [10.0, 12.0, -210.0], captureDistKm: 14.0 },                                // 9: Layer 2 Inter-Deck Chasm (Leviathan / Triangle)
   {
@@ -81,8 +83,8 @@ const AUTO_WAYPOINTS: AutoWaypoint[] = [
   {
     pos: [-14.0, -17.9991, -297.9935],                                               // 11: six and a half metres from the empty pod
     lookAt: LANDMARKS.emptyPodPos,
-    captureDistKm: 0.02,
-    holdSeconds: 12,
+    captureDistKm: 0.0012,
+    holdSeconds: 13,
   },
   { pos: [-24.0, -54.0, -355.0], captureDistKm: 14.0 },                              // 12: Layer 3 deep water-storm (Blackout climax)
   { pos: [-38.0, -3200.0, -415.0] },                                                 // 13: Supercritical fluid H2 ocean
@@ -259,7 +261,7 @@ export class FlightController {
     this.waypointHoldTimer = 0;
     const spd = this.throttleToSpeed(this.throttle, this.altKm, this.autoNav);
     if (this.autoNav && this.routeIndex < AUTO_ROUTE.length) {
-      const dir = normalize3(sub3(AUTO_ROUTE[this.routeIndex], this.pos));
+      const dir = normalize3(sub3(chart.place(AUTO_ROUTE[this.routeIndex]), this.pos));
       this.vel = [dir[0] * spd, dir[1] * spd, dir[2] * spd];
     } else {
       this.vel = [
@@ -355,7 +357,7 @@ export class FlightController {
     for (let i = 1; i < AUTO_WAYPOINTS.length; i++) {
       const wp = AUTO_WAYPOINTS[i];
       const wpAlt = getSphericalAltKm(wp.pos);
-      const d = len3(sub3(wp.pos, p));
+      const d = len3(sub3(chart.place(wp.pos), p));
       if (wpAlt < curAlt - 1.5 || (Math.abs(wpAlt - curAlt) <= 12.0 && d > 1.0 && d < 95.0)) {
         return i;
       }
@@ -366,17 +368,15 @@ export class FlightController {
   // Smooth proximity precision-docking slowdown near fine 3D landmarks (Relay, Empty Pod-02, Cigar, Origin)
   // so both Auto-Nav and manual 6-DOF flight glide smoothly right up to 15-55m inspection range!
   private getLandmarkProximitySpeedCap(): number {
-    const dRelay = len3(sub3(LANDMARKS.signal1Pos, this.pos));
-    const dPod = len3(sub3(LANDMARKS.emptyPodPos, this.pos));
-    const dOrigin = len3(sub3(LANDMARKS.abyssOriginPos, this.pos));
+    const dRelay = len3(sub3(chart.place(LANDMARKS.signal1Pos), this.pos));
+    const dPod = len3(sub3(chart.place(LANDMARKS.emptyPodPos), this.pos));
+    const dOrigin = len3(sub3(chart.place(LANDMARKS.abyssOriginPos), this.pos));
     let cap = Infinity;
     if (dRelay < 9.0) {
-      // 9 km -> ~2.6 km/s, 1 km -> ~340 m/s, 55 m -> ~26 m/s
-      cap = Math.min(cap, 0.016 + Math.pow(dRelay, 0.92) * 0.34);
+      cap = Math.min(cap, 0.016 + dRelay * 0.95);
     }
     if (dPod < 9.0) {
-      // 9 km -> ~2.6 km/s, 1 km -> ~320 m/s, 18 m -> ~15 m/s
-      cap = Math.min(cap, 0.011 + Math.pow(dPod, 0.94) * 0.32);
+      cap = Math.min(cap, 0.011 + dPod * 0.95);
     }
     // Towards the source everything slows down: hard at first, then more and more gently.
     if (dOrigin < 14000.0) cap = Math.min(cap, 0.35 + Math.min(dOrigin, 120) * 0.13 + clamp(dOrigin - 120, 0, 640) * 0.21 + Math.max(dOrigin - 760, 0) * 0.34);
@@ -386,9 +386,9 @@ export class FlightController {
   // Soft gravity-field repulsion shell preventing the player from clipping inside solid 3D landmarks.
   private enforceLandmarkStandOff(): void {
     const guards: Array<{ center: Vec3; minR: number }> = [
-      { center: LANDMARKS.signal1Pos, minR: 0.017 },
-      { center: LANDMARKS.emptyPodPos, minR: 0.0042 },
-      { center: LANDMARKS.cigarMonolithPos, minR: 7.4 },
+      { center: chart.place(LANDMARKS.signal1Pos), minR: 0.017 },
+      { center: chart.place(LANDMARKS.emptyPodPos), minR: 0.0042 },
+      { center: chart.place(LANDMARKS.cigarMonolithPos), minR: 7.4 },
     ];
     for (let i = 0; i < guards.length; i++) {
       const g = guards[i];
@@ -423,8 +423,12 @@ export class FlightController {
     const orbitalCruise = aboveAtmo * (auto ? 0.115 : 0.185);
     const deepEntryBoost = smoothstep(-86.0, -180.0, altKm) * 24.0;
     const deepSlip = belowCloud * 0.16 + deepEntryBoost;
-    // In the great hollow it goes on faster by itself, and past the empty pod it lets itself fall.
-    const atmoMax = 2.65 + (auto ? 0.9 * smoothstep(40.0, 24.0, altKm) + 1.3 * smoothstep(-24.0, -52.0, altKm) : 0);
+    // By itself it goes on faster where there is far to go: over the cloud tops, through the great hollow;
+    // and past the empty pod it lets itself fall.
+    const atmoMax = 2.65 + (auto
+      ? 0.6 * smoothstep(48.0, 56.0, altKm) + 1.2 * smoothstep(62.0, 78.0, altKm) + 2.6 * smoothstep(90.0, 116.0, altKm)
+        + 0.9 * smoothstep(40.0, 24.0, altKm) + 1.3 * smoothstep(-24.0, -52.0, altKm)
+      : 0);
     const proxCap = this.getLandmarkProximitySpeedCap();
     const maxForward = Math.min(atmoMax + orbitalCruise + deepSlip, proxCap);
     if (t >= 0) {
@@ -636,7 +640,7 @@ export class FlightController {
     this.braking = this.throttle <= 0.01 && this.speedKmS > 0.005;
 
     let wp = AUTO_WAYPOINTS[Math.min(this.routeIndex, AUTO_WAYPOINTS.length - 1)];
-    let target = wp.pos;
+    let target = chart.place(wp.pos);
     let d = len3(sub3(target, this.pos));
     const isFinalOriginWp = this.routeIndex >= AUTO_WAYPOINTS.length - 1;
 
@@ -653,19 +657,20 @@ export class FlightController {
         this.waypointHoldTimer = 0;
         this.routeIndex++;
         wp = AUTO_WAYPOINTS[Math.min(this.routeIndex, AUTO_WAYPOINTS.length - 1)];
-        target = wp.pos;
+        target = chart.place(wp.pos);
         d = len3(sub3(target, this.pos));
       }
     }
 
-    const toTarget = sub3(target, this.pos);
-    const dir = d > 1e-5 ? scale3(toTarget, 1.0 / d) : [...this.craftForward];
+    const toTarget = sub3(this.around(target), this.pos);
+    const far = len3(toTarget);
+    const dir = far > 1e-5 ? scale3(toTarget, 1.0 / far) : [...this.craftForward];
 
     // Frame landmarks cleanly during close approach & observation holds (Relay, Cigar, Empty Pod-02, Abyssal Origin)!
     let aimDir: Vec3;
     const lookThreshold = wp.holdSeconds ? 16.0 : 90.0;
     if (wp.lookAt && (holdingObservation || isFinalOriginWp || d < lookThreshold)) {
-      const toLook = sub3(wp.lookAt, this.pos);
+      const toLook = sub3(chart.place(wp.lookAt), this.pos);
       const lookDir = normalize3(toLook);
       const blend = holdingObservation || isFinalOriginWp ? 1.0 : smoothstep(lookThreshold, lookThreshold * 0.18, d);
       aimDir = normalize3([
@@ -694,7 +699,8 @@ export class FlightController {
     } else if (isFinalOriginWp) {
       arriveScale = smoothstep(0.25, 10.0, d);
     } else if (wp.holdSeconds && wp.holdSeconds > 0) {
-      arriveScale = Math.max(0.22, smoothstep(captureDist * 0.45, Math.max(captureDist * 3.8, 0.28), d));
+      // It comes to rest there: the nearer, the slower, in some fifteen seconds from ten kilometres off.
+      arriveScale = clamp((0.62 * d + 0.0006) / Math.max(spd, 1e-6), 0, 1);
     }
     this.sinceRest += dt;
     const effSpd = Math.min(spd * arriveScale, 0.3 * Math.exp(Math.max(0, this.sinceRest - 3.5) * 1.35));
@@ -710,6 +716,27 @@ export class FlightController {
     this.pos[2] += this.vel[2] * dt;
     this.enforceLandmarkStandOff();
     this.altKm = getSphericalAltKm(this.pos);
+  }
+
+  /** The way to a place on the other side of the planet leads around it, not through it. */
+  private around(target: Vec3): Vec3 {
+    if (this.altKm > 8000 || this.altKm < -200) return target;
+    const u = normalize3(sub3(this.pos, PLANET_CENTER));
+    const v = normalize3(sub3(target, PLANET_CENTER));
+    const angle = Math.acos(clamp(dot3(u, v), -1, 1));
+    if (angle * PLANET_RADIUS_KM < 9000) return target;
+    const ahead = normalize3(sub3(v, scale3(u, dot3(u, v))));
+    const height = clamp(angle * PLANET_RADIUS_KM * 0.16, 900, 6500);
+    const step = Math.min(angle, 0.06 + this.altKm / 60000);
+    return add3(PLANET_CENTER, scale3(add3(scale3(u, Math.cos(step)), scale3(ahead, Math.sin(step))), PLANET_RADIUS_KM + height));
+  }
+
+  /** The map has changed under the craft: everything it has is turned with it. */
+  turnMap(turn: (v: Vec3) => Vec3): void {
+    this.pos = add3(PLANET_CENTER, turn(sub3(this.pos, PLANET_CENTER)));
+    this.vel = turn(this.vel);
+    this.craftQuat = quatFromBasis(turn(this.craftRight), turn(this.craftUp), turn(this.craftForward));
+    this.syncBasisFromQuat();
   }
 
   // Unstabilized 2.53g Jovian free-fall during M5 lightning-strike gravity core blackout!
@@ -1022,15 +1049,14 @@ export class FlightController {
 
   getSignalTarget(): Vec3 {
     if (this.activeSignalTarget) return this.activeSignalTarget;
-    if (this.altKm > 30.0) return LANDMARKS.signal1Pos;
-    if (this.altKm > -85.0) return LANDMARKS.emptyPodPos;
-    return LANDMARKS.abyssOriginPos;
+    return chart.place(this.altKm > 30 ? LANDMARKS.signal1Pos : this.altKm > -85 ? LANDMARKS.emptyPodPos : LANDMARKS.abyssOriginPos);
   }
 
   getSignalDirection(): Vec3 {
     return normalize3(sub3(this.getSignalTarget(), this.pos));
   }
 
+  /** In the planet's frame. */
   getRouteWaypoints(): Vec3[] {
     return AUTO_ROUTE;
   }
