@@ -9,6 +9,7 @@ import { UniformCache, createProgram, early } from '../core/gl';
 import { Vec3, clamp, cross3, lerp, normalize3, quatFromBasis, quatSlerp, quatToBasis, smoothstep } from '../core/math';
 import { PLANET_RADIUS_KM, PLANET_RING_NORMAL } from '../world/atmosphereConfig';
 import { chart } from '../world/chart';
+import { ringDensity } from '../world/rings';
 import { CloudTops } from './cloudTops';
 import { MapRelief } from './mapRelief';
 import { JovianLayerId, ShipTelemetry } from '../world/shipState';
@@ -624,9 +625,11 @@ function buildStaticPlanetWireGeometry(): Float32Array {
   addMeridians(1.0, 6, 48, COL_PHOSPHOR_MID, 0.28, 0.0);
 
   // --- Group 1: Clean Minimalist Dashed Radar Planetary Rings (1.28..2.26 R) ---
-  addLatRing(RING_INNER_R, 0, 96, COL_PHOSPHOR_MID, 0.36, 1.0, true);
-  addLatRing(RING_CASSINI_R, 0, 112, COL_PHOSPHOR_MID, 0.28, 1.0, true);
-  addLatRing(RING_OUTER_R, 0, 120, COL_PHOSPHOR_DIM, 0.30, 1.0, true);
+  // As one sees them outside, two broad bands with the gap between: by them one knows the planet on the map for the
+  // one before the glass. (Three dashed circles could have been anything; closer lines than these shimmer.)
+  for (const r of [RING_INNER_R + 0.09, 1.52, 1.66, RING_CASSINI_R - 0.06, RING_CASSINI_R + 0.06, 2.06, RING_OUTER_R - 0.05]) {
+    addLatRing(r, 0, 120, COL_PHOSPHOR_MID, 0.14 + 0.34 * ringDensity(r), 1.0);
+  }
 
   for (let i = 0; i < 8; i++) {
     const az = (i / 8) * Math.PI * 2;
@@ -2069,10 +2072,13 @@ export class HoloGlobePass {
     // -------------------------------------------------------------------------
     // 5. Surgical Pinpoint Craft Marker + True 3D Inertial Velocity Arrow + Nose Heading Tick
     // -------------------------------------------------------------------------
-    const craftCol: Vec3 = calmPocket > 0.5 ? COL_CALM_POCKET : COL_PHOSPHOR_HI;
+    // The one thing on the map that is nearly white, and that calls: a ring goes out from it every two seconds.
+    const craftCol: Vec3 = calmPocket > 0.5 ? COL_CALM_POCKET : [0.86, 1.18, 0.98];
 
-    const pinpointR = lerp(0.0015, 0.0030, mapZoom);
-    this.pushPinpointOctahedron(craftHolo[0], craftHolo[1], craftHolo[2], pinpointR, craftCol, 0.96, 6.0);
+    const pinpointR = lerp(0.0017, 0.0042, mapZoom);
+    this.pushPinpointOctahedron(craftHolo[0], craftHolo[1], craftHolo[2], pinpointR, craftCol, 0.98, 6.0);
+    const call = (t / 2.0) % 1;
+    this.pushRing3D(craftHolo[0], craftHolo[1], craftHolo[2], scopeRight, scopeUp, lerp(0.0030, 0.0075, mapZoom) * (1 + 2.6 * call), 32, craftCol, 0.85 * (1 - call) ** 1.6, 6.0);
 
     const gapIn = lerp(0.0042, 0.0090, mapZoom);
     const gapOut = lerp(0.0078, 0.0170, mapZoom);
@@ -2258,7 +2264,7 @@ export class HoloGlobePass {
     this.pushDynLine(sigHolo[0] - d0x, sigHolo[1] - d0y, sigHolo[2] - d0z, sigHolo[0] - d1x, sigHolo[1] - d1y, sigHolo[2] - d1z, COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2], diaA, diaA, 6.0);
     this.pushDynLine(sigHolo[0] - d1x, sigHolo[1] - d1y, sigHolo[2] - d1z, sigHolo[0] + d0x, sigHolo[1] + d0y, sigHolo[2] + d0z, COL_PHOSPHOR_HI[0], COL_PHOSPHOR_HI[1], COL_PHOSPHOR_HI[2], diaA, diaA, 6.0);
 
-    const pulseR = lerp(0.0066, 0.0142, mapZoom) * (1.0 + 1.15 * pulse);
+    const pulseR = lerp(0.0066, 0.0142, mapZoom) * (1.0 + 1.6 * pulse);
     const pulseA = (0.16 + 0.64 * pulse) * (1.0 - 0.38 * pulse);
     this.pushRing3D(sigHolo[0], sigHolo[1], sigHolo[2], sigU, sigV, pulseR, 28, COL_PHOSPHOR_HI, pulseA, 6.0);
 
