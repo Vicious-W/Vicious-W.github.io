@@ -1,7 +1,9 @@
-// How the glass breaks. Under too much pressure it cracks from the metal ring upwards, in sudden runs: each
-// crack goes in a long easy curve, forks where it is driven hard, and ends where it meets another. A crack is not
-// a line but a surface through the thick glass, leaning one way or the other, and it is that surface one
-// sees, where it gives light back.
+// How the glass breaks. Under too much pressure it gives way at a point of the metal ring that holds it, and from
+// there cracks shoot out in a fan, in sudden runs. Each goes straight for a little, is thrown aside, goes
+// straight again; where it is thrown aside it may fork, and it ends where it meets another. Round the point
+// itself shorter ones run across from one to the next. A crack is not a line but a surface through the thick
+// glass, leaning another way after every turn, and it is these facets one sees, where they give light back.
+// (They once went in long easy curves, as cracks in heated glass do. To everyone they looked like wire.)
 //
 // The whole pattern is laid down beforehand, each run with the damage at which it happens. What has
 // cracked stays cracked.
@@ -17,7 +19,7 @@ export const CRACK_WORDS = 24;
 export const MAX_CRACK_PIECES = 8000;
 
 /** How thick the glass is, metres. */
-const THICK = 0.024;
+const THICK = 0.046;
 export const STEP = 0.014; // radians
 const CELL = 0.030;
 
@@ -94,23 +96,21 @@ export class Cracks {
     this.version++;
     const forks: { at: Vec3; way: Vec3; when: number; reach: number; order: number; own: number }[] = [];
     let own = 0;
-    const lead = (at: Vec3, way0: Vec3, when0: number, reach: number, order: number) => {
+    const lead = (at: Vec3, way0: Vec3, when0: number, reach: number, order: number, web = 0) => {
       const id = ++own;
       let s = at;
       let way = way0;
+      let aim = way0;                       // where it is going on the whole
       let when = when0;
       let left = reach;
       let along = 0;
-      let lean = this.gauss() * 0.5;
-      let leanTo = lean;
-      let sway = this.gauss() * 0.02;
-      let bend = 0;
+      let lean = (this.rand() - 0.5) * 1.9;
+      let deep = 0.55 + 0.45 * this.rand();
       let run = 0;
       let mid: Vec3 = s;
       let long = 0;
+      let straight = 0;                     // until it is thrown aside
       const recent: string[] = [this.key(s)];
-      // It does not go equally deep into the glass everywhere.
-      let deep = 0.75, deepTo = 0.75;
       let before = this.edge(s, way, lean, deep);
       let began = this.count;
       const stops = (next: number) => {
@@ -124,27 +124,34 @@ export class Cracks {
         if (run <= 0) {
           // The next sudden run, a little later than the last.
           if (long > 0) this.runs.push({ when, dir: mid, size: clamp(long / 0.5, 0.1, 1) });
-          if (along > 0) when += order === 0 ? 0.012 + 0.035 * this.rand() : 0.03 + 0.07 * this.rand();
+          if (along > 0) when += order === 0 ? 0.010 + 0.030 * this.rand() : 0.03 + 0.07 * this.rand();
           stops(when);
-          run = 0.08 + 0.34 * this.rand() ** 2;
+          run = 0.10 + 0.40 * this.rand() ** 2;
           long = run;
         }
-        // It curves this way and that, slowly; where it is turned aside it goes round in a hook, not a corner.
-        sway = sway * 0.965 + this.gauss() * 0.0085;
-        const kink = this.rand() < 0.030;
-        if (kink) bend += (this.rand() < 0.5 ? -1 : 1) * (0.16 + 0.30 * this.rand());
-        way = turned(way, s, sway * 0.62 + bend * 0.24 + this.gauss() * 0.007);
-        bend *= 0.76;
+        // Along what it is under the greatest strain across it goes on the whole; from place to place to the side.
+        aim = turned(aim, s, this.gauss() * 0.006 + web * STEP);
+        let thrown = false;
+        if (straight <= 0) {
+          thrown = along > 0;
+          straight = (0.035 + 0.15 * this.rand() ** 1.6) * (order === 0 ? 1.15 : 0.8);
+          const aside = clamp(this.gauss() * (order === 0 ? 0.26 : 0.36), -0.78, 0.78);
+          way = along > 0 ? turned(aim, s, aside) : aim;
+          // After every turn its face looks another way.
+          lean = clamp(this.gauss() * 0.75, -1.5, 1.5);
+          deep = 0.35 + 0.65 * this.rand();
+          if (thrown) before = this.edge(s, way, lean, deep * Math.sqrt(Math.min(1, left / 0.16)));
+        }
         const t = normalize3(add3(s, scale3(way, STEP)));
-        way = normalize3(add3(way, scale3(t, -dot3(way, t))));
+        const carried = (v: Vec3) => normalize3(add3(v, scale3(t, -dot3(v, t))));
+        way = turned(carried(way), t, this.gauss() * 0.022);        // straight, but not by the ruler
+        aim = carried(aim);
         const k = this.key(t);
         const who = this.taken.get(k);
         const meets = who !== undefined && !recent.includes(k) && along > STEP * 3;
-        leanTo = clamp(leanTo + this.gauss() * 0.16, -0.95, 0.95);
-        lean += (leanTo - lean) * 0.25;
-        deepTo = clamp(deepTo + this.gauss() * 0.10, 0.22, 1);
-        deep += (deepTo - deep) * 0.18;
-        const after = this.edge(t, way, lean * (left < 0.12 ? left / 0.12 : 1), deep * Math.sqrt(Math.min(1, left / 0.16)));
+        // The rim of a facet is ragged.
+        const ragged = deep * (0.86 + 0.28 * this.rand());
+        const after = this.edge(t, way, lean, Math.min(1, ragged) * Math.sqrt(Math.min(1, left / 0.16)));
         const o = this.count * CRACK_WORDS;
         this.data.set([
           ...before.outer, when, ...before.inner, along, ...after.outer, Math.min(1, left / 0.10), ...after.inner, order,
@@ -157,29 +164,53 @@ export class Cracks {
         along += STEP;
         left -= STEP;
         run -= STEP;
+        straight -= STEP;
         if (who === undefined) this.taken.set(k, id);
         recent.push(k);
         if (recent.length > 14) recent.shift();
         if (meets) break;
-        // Forks: mostly where it turned.
-        if (order < 3 && this.rand() < (kink ? 0.5 : 0.033 + 0.013 * order) && along > 0.1) {
-          const side = this.rand() < 0.5 ? -1 : 1;
-          forks.push({ at: s, way: turned(way, s, side * (0.42 + 0.55 * this.rand())), when: when + 0.05 + 0.24 * this.rand() * (1 + order * 0.6), reach: reach * (0.22 + 0.5 * this.rand()), order: order + 1, own: id });
+        // Forks: where it was thrown aside, to the other side of its way.
+        if (order < 3 && thrown && this.rand() < (web ? 0.12 : 0.62 - 0.10 * order)) {
+          const side = dot3(cross3(s, aim), way) > 0 ? -1 : 1;
+          forks.push({ at: s, way: turned(aim, s, side * (0.30 + 0.62 * this.rand())), when: when + 0.02 + 0.20 * this.rand() * (1 + order * 0.6), reach: reach * (0.16 + 0.46 * this.rand()), order: order + 1, own: id });
         }
       }
       if (long > 0) this.runs.push({ when, dir: mid, size: clamp(long / 0.5, 0.1, 1) });
       stops(-1);
     };
-    // From the ring below, where the load is; the first of them somewhere ahead, to the side.
-    const first = (this.rand() < 0.5 ? -1 : 1) * (0.62 + 0.25 * this.rand());
-    for (let i = 0; i < 9; i++) {
-      const phi = i === 0 ? first : first + (i * 2.399963 + this.gauss() * 0.25);
-      const y = -0.64;
+    // It gives way at a flaw: the first ahead and to one side, where one sees it happen. A star of cracks shoots
+    // out from there. Later others, some in the glass, some at the ring that holds it.
+    const first = (this.rand() < 0.5 ? -1 : 1) * (0.42 + 0.22 * this.rand());
+    for (let i = 0; i < 5; i++) {
+      const star = i !== 1 && i !== 3;
+      const phi = i === 0 ? first : i === 2 ? -first * (1.1 + 0.6 * this.rand()) : first + (i * 2.399963 + this.gauss() * 0.25);
+      const y = star ? (i === 0 ? -0.10 + 0.20 * this.rand() : 0.15 + 0.40 * this.rand()) : -0.60 + 0.05 * this.rand();
       const r = Math.sqrt(1 - y * y);
       const s: Vec3 = [Math.sin(phi) * r, y, -Math.cos(phi) * r];
       const up = normalize3(cross3(cross3(s, [0, 1, 0]), s));
-      const when = i === 0 ? 0.022 : i === 1 ? 0.075 : 0.13 + 0.075 * i + 0.05 * this.rand();
-      lead(s, turned(up, s, this.gauss() * 0.30), when, 0.9 + 1.4 * this.rand(), 0);
+      const when = i === 0 ? 0.022 : 0.10 + 0.13 * i + 0.05 * this.rand();
+      const rays = star ? 7 + Math.floor(3 * this.rand()) : 5;
+      const turn = this.rand() * 6.2831853;
+      const ways: Vec3[] = [];
+      for (let n = 0; n < rays; n++) {
+        const a = star ? turn + (n / rays) * 6.2831853 + this.gauss() * 0.13 : (n / (rays - 1) - 0.5) * 2.4 + this.gauss() * 0.10;
+        const w = turned(up, s, a);
+        ways.push(w);
+        // Two or three of them go far; the rest come to nothing soon.
+        const far = (n * 3 + 1) % rays < (star ? 3 : 2);
+        lead(s, w, when + (star ? 0 : 0.04 * n) + 0.012 * this.rand(), far ? 0.8 + 1.1 * this.rand() : 0.10 + 0.34 * this.rand(), far ? 0 : 1);
+      }
+      // Across between them, round the point: each a little farther out, and later.
+      const between = star ? 6.2831853 / rays : 2.4 / (rays - 1);
+      for (const [d, late] of [[0.030, 0.004], [0.072, 0.03], [0.135, 0.10], [0.24, 0.24]]) {
+        for (let n = 0; n < (star ? rays : rays - 1); n++) {
+          if (this.rand() < 0.10 + 1.6 * d) continue;
+          const off = d * (0.86 + 0.28 * this.rand());
+          const at = normalize3(add3(scale3(s, Math.cos(off)), scale3(ways[n], Math.sin(off))));
+          const out = normalize3(add3(ways[n], scale3(at, -dot3(ways[n], at))));
+          lead(at, turned(out, at, 1.5708 + 0.5 * between + 0.18 * this.gauss()), when + late + 0.03 * this.rand(), 1.15 * between * off + 0.012, 2, 1 / off * 0.7);
+        }
+      }
     }
     while (forks.length > 0 && this.count < MAX_CRACK_PIECES - 200) {
       const f = forks.splice(Math.floor(this.rand() * Math.min(4, forks.length)), 1)[0];

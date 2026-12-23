@@ -141,7 +141,7 @@ export class ExplorationDirector {
   /** It does not come this time: it is there already, beside the relay. */
   private orbWaits = false;
 
-  private being: { seen: number; step: number; age: number; next: number; at: Vec3; along: [number, number]; drift: Vec3; size: number; presence: number; time: number } | null = null;
+  private being: { leaving: number; seen: number; step: number; age: number; next: number; at: Vec3; along: [number, number]; drift: Vec3; size: number; presence: number; time: number } | null = null;
   private beingWait = 0;
   private beingGlow = 0;
 
@@ -466,7 +466,8 @@ export class ExplorationDirector {
 
   /**
    * In the dark it is moved; a lightning behind it shows it, for a second. Three times, each nearer than
-   * the last and not where it was. Then it is gone.
+   * the last and not where it was. Then it goes: slowly, into the clouds above or below. It is never switched
+   * off, nor moved, before one's eyes.
    */
   private updateBeing(dt: number, cam: Vec3, forward: Vec3, altKm: number, open: boolean, energy: number, busy: boolean): { flash: Vec3 | null } {
     const shown = this.showcase === 'leviathan';
@@ -475,24 +476,41 @@ export class ExplorationDirector {
       if (!(shown || (this.showcase === null && inHollow && open && !busy))) return { flash: null };
       if (!this.waiting) this.beingWait -= dt;
       if (this.beingWait > 0) return { flash: null };
-      this.being = { seen: 0, step: -1, age: 0, next: 0, at: [0, 0, 0], along: [1, 0], drift: [0, 0, 0], size: 1, presence: 0, time: this.between(0, 400) };
+      this.being = { leaving: -1, seen: 0, step: -1, age: 0, next: 0, at: [0, 0, 0], along: [1, 0], drift: [0, 0, 0], size: 1, presence: 0, time: this.between(0, 400) };
     }
     const b = this.being;
     b.age += dt;
     b.time += dt;
     b.at = add3(b.at, scale3(b.drift, dt));
+    b.at[1] += 0.45 * Math.cos(b.time * 0.42) * dt;
     let flash: Vec3 | null = null;
+    const lit = energy > 0.5 && this.sees(localToWorld(b.at), 0.9);
+
+    if (b.leaving >= 0) {
+      b.leaving += dt;
+      // Once more a light behind it, as it goes.
+      if (b.leaving > 4.5 && b.leaving - dt <= 4.5) flash = localToWorld(add3(b.at, scale3(normalize3(sub3(b.at, worldToLocal(cam))), 24)));
+      b.presence = 1 - smoothstep(15, 24, b.leaving);
+      this.beingGlow *= Math.exp(-0.42 * dt);
+      if (b.leaving > 24 || (b.leaving > 9 && !lit && !this.sees(localToWorld(b.at), 0.95)) || !inHollow) {
+        // No instrument has anything on it. What there is about it one has written oneself.
+        if (b.seen > 0.8) this.log('nothing_recorded');
+        this.being = null;
+        this.beingWait = this.between(170, 300);
+      }
+      return { flash };
+    }
 
     if (!this.waiting) b.next -= dt;
+    if (b.next <= 0 && lit && b.step >= 0) b.next = 0.3;
     // It shows itself where it can be seen.
     if (b.next <= 0 && !open && b.step < 2 && !shown) b.next = 0.5;
     if (b.next <= 0) {
       b.step++;
       if (b.step >= (shown ? 1e9 : 3) || (!shown && !inHollow)) {
-        // No instrument has anything on it. What there is about it one has written oneself.
-        if (b.step >= 3 && b.seen > 0.8) this.log('nothing_recorded');
-        this.being = null;
-        this.beingWait = this.between(170, 300);
+        b.leaving = 0;
+        const way = normalize3([b.drift[0], 0, b.drift[2]]);
+        b.drift = [way[0] * 1.1, b.at[1] > altKm - 4 ? 1.7 : -1.7, way[2] * 1.1];
         return { flash: null };
       }
       const k = b.step % 3;
@@ -505,7 +523,7 @@ export class ExplorationDirector {
       b.at = [here[0] + dir[0] * dist, clamp(here[1] + [2, 7, 17][k], -16, 26), here[2] + dir[2] * dist];
       b.along = [across[0], across[2]];
       b.size = 1;
-      b.drift = scale3(across, 0.35 * side);
+      b.drift = scale3(across, 0.75 * side);
       b.age = 0;
       b.next = k === 2 ? 7.5 : this.between(6.5, 8.5);
       // The light is behind it, and a little to the side.
