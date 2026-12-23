@@ -200,12 +200,24 @@ export class LightningSystem {
     return r < 0.45 ? [0.36, 0.82, 0.98] : r < 0.8 ? [0.42, 0.56, 1.0] : [0.72, 0.62, 1.0];
   }
 
+  private within = 0;
+
   private strike(camPos: Vec3, camForward: Vec3, ahead: boolean): void {
     const here = worldToLocal(camPos);
     const alt = getSphericalAltKm(camPos);
     const fl = Math.hypot(camForward[0], camForward[2]) || 1;
     const fx = camForward[0] / fl;
     const fz = camForward[2] / fl;
+
+    if (!ahead && this.rand() < 0.62 * this.within) {
+      // In the thick of a cloud there is no channel to be seen: the cloud itself lights up, on this side or that.
+      const az = Math.atan2(fz, fx) + this.gauss() * 1.0;
+      const d = this.between(5, 19);
+      const from: Vec3 = [here[0] + Math.cos(az) * d, here[1] + this.between(-9, 9), here[2] + Math.sin(az) * d];
+      const to: Vec3 = [from[0] + this.between(-6, 6), from[1] + this.between(-6, 6), from[2] + this.between(-6, 6)];
+      this.light(from, to, this.between(1.4, 3.8), this.between(24, 46), false, camPos, camForward);
+      return;
+    }
 
     // The seat to strike from: likelier ahead, and at all sorts of distances.
     const close = alt > 36 || alt < -30 ? 0.24 : 0.08; // in the thick of a storm some are right beside one
@@ -386,7 +398,9 @@ export class LightningSystem {
 
   // ---- every frame ------------------------------------------------------------------------------------
 
-  update(dt: number, camPos: Vec3, camForward: Vec3): void {
+  /** "within": 0 in clear air .. 1 in the thick of a cloud. */
+  update(dt: number, camPos: Vec3, camForward: Vec3, within = 0): void {
+    this.within = Math.max(0, Math.min(1, (within - 0.45) / 0.4));
     const before = this.totalEnergy;
     const alt = getSphericalAltKm(camPos);
     const inReach = alt < 230 && alt > -165;

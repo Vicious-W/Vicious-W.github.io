@@ -641,7 +641,7 @@ function bootstrap(): void {
       logbook.unlockEntry(exp.newlyUnlockedLogIds[i]);
     }
 
-    lightning.update(dt, cam.eye, cam.forward);
+    lightning.update(dt, cam.eye, cam.forward, flight.localCloudDensity);
     const pressure = pressureSystem.update(dt, flight.altKm);
     hullImploded = pressure.imploded;
     cracks.update(dt, pressure.warningLevel, 1 - pressure.integrity, pressure.imploded);

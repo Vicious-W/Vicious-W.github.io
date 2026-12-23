@@ -711,7 +711,8 @@ export class FlightController {
     let d = len3(sub3(target, this.pos));
     const isFinalOriginWp = this.routeIndex >= AUTO_WAYPOINTS.length - 1;
 
-    const defaultCapture = this.altKm > 300 ? Math.max(45.0, this.altKm * 0.16) : 14.0;
+    // At a thousand kilometres a second a place on the way is passed from far off, or it would have to turn back for it.
+    const defaultCapture = this.altKm > 300 ? Math.max(45.0, this.altKm * 0.16) : Math.max(14.0, -this.altKm * 0.1);
     const captureDist = wp.captureDistKm ?? defaultCapture;
 
     let holdingObservation = false;

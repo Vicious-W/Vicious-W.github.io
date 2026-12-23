@@ -162,6 +162,15 @@ float relief(vec3 q, float t, float ribbon, float base) {
   return d;
 }
 
+// How far a place inside is from the nearest hollow, km.
+float hollows(vec3 q) {
+  vec3 p = q + vec3(0.10, 0.015, 0.04) * uTime;
+  p += (textureLod(uCurlTex, p / 41.0, 0.0).rgb - 0.5) * 5.0;
+  vec4 a = textureLod(uShapeTex, p / vec3(27.0, 14.0, 27.0) + 0.23, 0.0);
+  vec4 b = textureLod(uShapeTex, p / vec3(6.1, 3.9, 6.1) + 0.61, 0.0);
+  return (0.655 - (0.55 * a.g + 0.45 * a.a)) * 32.0 + (0.5 * b.g + 0.5 * b.a - 0.5) * 5.0;
+}
+
 const float THICK = 0.46;   // the most a cloud takes from a ray, per km
 float cloudBody(float d) { float b = smoothstep(0.0, 6.0, d); return THICK * b * (0.35 + 0.65 * b); }
 `;
@@ -403,19 +412,25 @@ void main() {
     vec4 f = shapeAt(q, far, foot);
 
     float fine = 0.16 + t * 0.0100;
-    float d = f.x;
+    float d = f.x, base = f.x, inner = 0.0;
     float ds;
     float body = 0.0;
     if (d < -7.0) {
       // Clear air: as far as the nearest cloud allows, landing at a different place every frame.
       ds = max(fine, (-d - 5.5) * (0.62 + 0.22 * rnd.y) * (1.0 + 0.7 * far));
-    } else if (f.x > 15.0) {
-      // Deep inside there is nothing but thick cloud.
+    } else if (f.x > 15.0 && t > 18.0) {
+      // Deep inside, and not near, there is nothing but thick cloud.
       d = f.x;
       body = THICK;
       ds = max(fine * 1.6, 0.62);
     } else {
-      d += relief(q, t, f.y, f.x);
+      if (f.x < 15.0) d += relief(q, t, f.y, f.x);
+      inner = smoothstep(3.0, 10.0, d) * smoothstep(18.0, 9.0, t);
+      if (inner > 0.0) {
+        // Close by it is no even grey: thinner places go past, and here and there a hollow.
+        d = mix(d, min(d, hollows(q)), inner);
+        base = mix(base, d * 2.4 - 3.8, inner);     // what light there is comes in along them
+      }
       if (d <= 0.0) {
         ds = max(fine * 1.7, -d * (0.55 + 0.30 * rnd.y));
       } else {
@@ -465,13 +480,14 @@ void main() {
     }
     vec3 lit = air * seen + flash * (0.55 * seenFlash);
     if (cloud) {
-      float fineness = d - f.x;
+      float fineness = d - base;
       float r0 = clamp(g0 + fineness * 0.045, 0.0, 1.0);
       float r1 = clamp(g1 + fineness * 0.060, 0.0, 1.0);
       float within = exp(-d * 0.16);
       lit = sky * (0.30 + 0.95 * r0) * (0.45 + 0.55 * within)
-          + deep * (1.35 - 0.85 * r0) * (0.5 + 0.5 * within)
-          + vec3(0.0042, 0.0056, 0.0082) * (0.4 + 0.6 * open) * DROWNED(q.y) + beyond * (0.35 + 0.65 * within);
+          + deep * mix(1.35 - 0.85 * r0, 0.45 + 1.1 * r0, inner) * (0.5 + 0.5 * within)
+          + vec3(0.0042, 0.0056, 0.0082) * (0.4 + 0.6 * open) * DROWNED(q.y) * mix(1.0, 0.20 + 2.2 * r0 * within, inner)
+          + beyond * (0.35 + 0.65 * within);
       lit = (lit * seen + flash * ((0.50 + 0.80 * r1) * seenFlash)) * albedo;
       // Their light and shade drown in the haze, far off; what is left is the painted face.
       lit = mix(painted, lit, mix(1.0, exp(-max(t - 350.0, 0.0) / 1500.0), byPaint));

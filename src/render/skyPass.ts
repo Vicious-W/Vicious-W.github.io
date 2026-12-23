@@ -154,14 +154,19 @@ vec4 rings(vec3 oc, vec3 rd, out float t) {
   if (foot < 90.0) {
     float out_ = dot(to, uRingRadial), side = dot(to, to) - out_ * out_;
     float w = uRingAt.z + out_ + side / (2.0 * uRingAt.y);
-    float k2 = smoothstep(80.0, 14.0, foot), k3 = smoothstep(9.0, 1.5, foot), k4 = smoothstep(1.2, 0.2, foot), k5 = smoothstep(0.16, 0.03, foot);
+    float k2 = smoothstep(80.0, 14.0, foot), k3 = smoothstep(9.0, 1.5, foot), k4 = smoothstep(1.2, 0.2, foot);
     float n3 = textureLod(uShapeTex, vec3(w / 128.0, 0.37, 0.11), 0.0).g, n4 = textureLod(uShapeTex, vec3(w / 16.0, 0.71, 0.53), 0.0).g;
     float n2b = textureLod(uShapeTex, vec3(w / 512.0, 0.19, 0.83), 0.0).g;
     float fine = 1.0 + k2 * 2.6 * (n2b - 0.5) + k3 * 2.4 * (n3 - 0.5) + k4 * 1.7 * (n4 - 0.5);
-    if (k5 > 0.0) {
+    if (foot < 2.6) {
+      // Each size of them as far off as it can be told, so they fade into one another.
       vec2 s = uWakeAt + vec2(dot(to, uWake.xy), dot(to, uWake.zw));
-      float v = textureLod(uShapeTex, vec3(s.x / 9.6, s.y / 1.6, 0.27), 0.0).g * 0.62 + textureLod(uShapeTex, vec3(s.x / 2.4, s.y / 0.48, 0.61), 0.0).g * 0.38;
-      fine *= mix(1.0, clamp(3.4 * (v - 0.5) + 0.95, 0.10, 2.2), k5);
+      float j6 = smoothstep(2.6, 0.45, foot), j5 = smoothstep(0.50, 0.09, foot), j4 = smoothstep(0.14, 0.03, foot);
+      // (Outwards another slice of the noise comes up, or one would see it repeat.)
+      float v = 1.2 * j6 * (textureLod(uShapeTex, vec3(s.x / 40.0, s.y / 6.4, w / 32.0), 0.0).g - 0.5) * (1.0 - 0.45 * j5)
+              + 2.1 * j5 * (textureLod(uShapeTex, vec3(s.x / 9.6, s.y / 1.6, w / 8.0 + 0.27), 0.0).g - 0.5)
+              + 1.3 * j4 * (textureLod(uShapeTex, vec3(s.x / 2.4, s.y / 0.48, w / 2.0 + 0.61), 0.0).g - 0.5);
+      fine *= clamp(1.0 + v - 0.05 * j5, 0.10, 2.2);
     }
     uneven = clamp(fine, 0.08, 2.4);
     dense *= uneven;
