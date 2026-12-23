@@ -11,7 +11,7 @@
 // "Here" is the map in use, in which everything flies and is drawn. "There" is the planet's own frame, in
 // which places are given (LANDMARKS, the way down) and in which the sky stands still.
 
-import { Vec3, add3, cross3, dot3, len3, normalize3, scale3, sub3 } from '../core/math';
+import { Vec3, add3, cross3, dot3, len3, normalize3, scale3, smoothstep, sub3 } from '../core/math';
 import { PLANET_CENTER, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from './atmosphereConfig';
 
 /** Three columns: turns directions here into directions there. */
@@ -105,13 +105,22 @@ export interface KeyLight {
   /** Towards it, on the map in use. */
   dir: Vec3;
   colour: Vec3;
+  /** What the air over the clouds shines with, far off: the same as in render/skyPass.ts. */
+  haze: Vec3;
   /** 0 night .. 1 day. */
   day: number;
 }
 
+const HAZE: Vec3 = [0.026, 0.034, 0.048];
+function hazeAt(height: number): Vec3 {
+  const day = 0.95 * smoothstep(-0.16, 0.24, height);
+  const blue = smoothstep(-0.10, 0.22, height);
+  return [0, 1, 2].map((k) => HAZE[k] + day * ([0.62, 0.30, 0.15][k] * (1 - blue) + [0.36, 0.56, 0.92][k] * blue)) as Vec3;
+}
+
 /** The rings by night, the sun by day. */
 export function keyLight(): KeyLight {
-  if (first) return { dir: RINGS, colour: NIGHT, day: 0 };
+  if (first) return { dir: RINGS, colour: NIGHT, haze: HAZE, day: 0 };
   const up = chart.out(POLE);
   const height = dot3(up, SUN);
   const day = Math.min(1, Math.max(0, (height + 0.07) / 0.23));
@@ -123,5 +132,5 @@ export function keyLight(): KeyLight {
   const sun = lift(chart.in(SUN), 0.14);
   const dir = normalize3(add3(scale3(ring, 1 - day), scale3(sun, day)));
   const colour: Vec3 = [NIGHT[0] + 1.02 * day * day + 0.30 * dusk, NIGHT[1] + 0.97 * day * day + 0.15 * dusk, NIGHT[2] + 0.9 * day * day + 0.07 * dusk];
-  return { dir, colour, day };
+  return { dir, colour, haze: hazeAt(height), day };
 }

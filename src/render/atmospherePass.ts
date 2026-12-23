@@ -208,6 +208,7 @@ uniform float uReach;          // how far sideways clouds are drawn, km
 uniform float uByTops;         // 0: near the craft the volumes hold; 1: the map of the tops alone does
 uniform sampler2D uBehind;     // the planet's painted face
 uniform float uByPaint;        // from above, the far clouds take its colours
+uniform vec4 uHaze;            // what the air far off shines with; w: how far this holds (over the clouds)
 
 // Close by the clouds are what the volumes say; farther off, and from orbit, what the map of their tops says.
 float byTops(vec3 q) { return max(uByTops, smoothstep(285.0, 350.0, length(q.xz - uCamPos.xz))); }
@@ -460,6 +461,7 @@ void main() {
       }
       // Haze scatters less of a lamp's light back, more of what lies behind it.
       air = sky * 0.55 + deep * 0.9 + vec3(0.0030, 0.0040, 0.0060) * DROWNED(p.y) + beyond * 0.5;
+      air = mix(air, uHaze.rgb, uHaze.w * smoothstep(120.0, 700.0, t));
     }
     vec3 lit = air * seen + flash * (0.55 * seenFlash);
     if (cloud) {
@@ -946,6 +948,7 @@ export class AtmospherePass {
     p.tops.bind(m, 6);
     this.bind(8, gl.TEXTURE_2D, p.behind);
     gl.uniform1i(m.loc('uBehind'), 8);
+    gl.uniform4f(m.loc('uHaze'), p.key.haze[0], p.key.haze[1], p.key.haze[2], smoothstep(82, 98, p.altKm));
     gl.uniform1f(m.loc('uByPaint'), smoothstep(130, 240, p.altKm));
     gl.uniform1f(m.loc('uReach'), p.tops.ready ? TOPS_REACH : FIELD_REACH);
     gl.uniform1f(m.loc('uByTops'), p.tops.ready ? smoothstep(330, 440, p.altKm) : 0);

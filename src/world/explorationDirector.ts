@@ -66,6 +66,13 @@ function flat(v: Vec3): Vec3 {
   const h = Math.hypot(v[0], v[2]);
   return h < 1e-4 ? [0, 0, -1] : [v[0] / h, 0, v[2] / h];
 }
+/** The way one flies, never quite straight up or down. */
+function steep(v: Vec3): Vec3 {
+  const h = Math.hypot(v[0], v[2]);
+  if (h < 1e-4) return [0, 0, -1];
+  const y = clamp(v[1] / h, -1.2, 1.2);
+  return normalize3([v[0] / h, y, v[2] / h]);
+}
 /** A heading turned to the right by an angle. */
 function turned(f: Vec3, a: number): Vec3 {
   const c = Math.cos(a);
@@ -256,22 +263,23 @@ export class ExplorationDirector {
 
   /** Comes out of the cloud ahead, keeps beside the glass for a while, and drops. Li Jun followed it. */
   private updateOrb(dt: number, cam: Vec3, vel: Vec3, forward: Vec3, altKm: number, busy: boolean): { item: WorldEntityRenderItem | null; near: number } {
-    if (!this.orb && altKm < 80 && altKm > 40 && (this.showcase === null || this.showcase === 'orb') && !busy) {
-      this.orbWait -= dt;
+    if (!this.orb && altKm < 82 && altKm > 30 && (this.showcase === null || this.showcase === 'orb') && !busy) {
+      this.orbWait -= dt * (1 + 0.7 * Math.max(0, len3(vel) - 3.3));
       if (this.orbWait <= 0) {
-        const f = flat(len3(vel) > 0.05 ? vel : forward);
+        const f = steep(len3(vel) > 0.05 ? vel : forward);
         const side = this.rand() < 0.75 ? 1 : -1;
-        const start = add3(cam, add3(scale3(f, 5.5), add3(scale3(turned(f, Math.PI / 2), 1.6 * side), [0, 0.5, 0])));
+        const start = add3(cam, add3(scale3(f, 5.5), add3(scale3(turned(flat(f), Math.PI / 2), 1.6 * side), [0, 0.5, 0])));
         this.orb = { state: 'coming', age: 0, pos: start, vel: [...vel], seat: [this.between(0.019, 0.025), side * this.between(0.011, 0.015), this.between(0.001, 0.004)], heading: f, alpha: 0, stay: this.between(13, 18) };
       }
     }
     const o = this.orb;
     if (!o) return { item: null, near: 0 };
     o.age += dt;
-    const wanted = flat(len3(vel) > 0.02 ? vel : forward);
-    o.heading = normalize3([damp(o.heading[0], wanted[0], 0.7, dt), 0, damp(o.heading[2], wanted[2], 0.7, dt)]);
-    const right = turned(o.heading, Math.PI / 2);
-    const seat = add3(cam, add3(scale3(o.heading, o.seat[0]), add3(scale3(right, o.seat[1]), [0, o.seat[2] + 0.0004 * Math.sin(this.clock * 0.5), 0])));
+    const wanted = len3(vel) > 0.02 ? steep(vel) : o.heading;
+    o.heading = normalize3([0, 1, 2].map((k) => damp(o.heading[k], wanted[k], 0.7, dt)) as Vec3);
+    const right = turned(flat(o.heading), Math.PI / 2);
+    const over = cross3(right, o.heading);
+    const seat = add3(cam, add3(scale3(o.heading, o.seat[0]), add3(scale3(right, o.seat[1]), scale3(over, o.seat[2] + 0.0004 * Math.sin(this.clock * 0.5)))));
 
     if (o.state === 'coming') {
       // It does not fly as things fly: the gap closes evenly, and stops.
@@ -496,7 +504,8 @@ export class ExplorationDirector {
         chirpDir = normalize3(sub3(RELAY, camPos));
       }
       if (dRelay < 65) humanBeaconPos = [...RELAY];
-      if (dRelay < 6 && !this.relayRead) {
+      // It is read from beside it, not from afar: whoever comes by hand is to see it, too.
+      if (dRelay < 0.14 && !this.relayRead) {
         scanning = true;
         this.scan = clamp(this.scan + dt / 4.2, 0, 1);
         if (this.scan >= 1) {
@@ -528,7 +537,7 @@ export class ExplorationDirector {
         chirpDir = normalize3(sub3(POD, camPos));
       }
       if (dPod < 8) humanBeaconPos = [...POD];
-      if (dPod < 2.5 && !this.podRead) {
+      if (dPod < 0.045 && !this.podRead) {
         scanning = true;
         this.scan = clamp(this.scan + dt / 5, 0, 1);
         if (this.scan >= 1) {

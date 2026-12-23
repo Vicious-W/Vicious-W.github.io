@@ -109,8 +109,9 @@ vec4 fieldFromTops(vec3 q, float foot) {
 // The same three: light from above, light from below, openness.
 vec3 lightFromTops(vec3 q, float foot) {
   vec2 l = textureLod(uTopsLight, (q.xz + uShift) * ${(1 / WIDTH).toFixed(9)}, clamp(log2(foot / ${n1(WIDTH / SIDE)} + 1e-4), 0.0, 5.0)).rg;
-  float under = max(topsAt(q.xz, foot).r - q.y, 0.0);
-  return vec3((0.62 * l.r + 0.38 * l.g) * exp(-under * 0.10), 0.05 + 0.26 * smoothstep(45.0, -20.0, q.y), l.g);
+  // Far off a stride goes deep before it is asked: that is no shadow.
+  float under = max(topsAt(q.xz, foot).r - q.y - foot * 4.0, 0.0);
+  return vec3((0.62 * l.r + 0.38 * l.g) * exp(-under * 0.10), 0.03 + 0.17 * smoothstep(45.0, -20.0, q.y), l.g);
 }
 `;
 

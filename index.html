@@ -24,10 +24,12 @@
         display: block;
         width: 100vw;
         height: 100vh;
-        cursor: grab;
+        cursor: default;
       }
-      #gl-canvas.dragging {
-        cursor: grabbing;
+      /* While one steers or looks around there is nothing to point at; nor when the hand is still. */
+      #gl-canvas.dragging,
+      #gl-canvas.idle {
+        cursor: none !important;
       }
       #fade-curtain {
         position: fixed;

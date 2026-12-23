@@ -343,6 +343,15 @@ function bootstrap(): void {
     canvas.style.cursor = '';
   });
 
+  // The pointer goes away when the hand has been still for a while.
+  let pointerMoved = performance.now();
+  for (const kind of ['pointermove', 'pointerdown', 'wheel'] as const) {
+    window.addEventListener(kind, () => {
+      pointerMoved = performance.now();
+      canvas.classList.remove('idle');
+    }, { passive: true });
+  }
+
   // Rolling 3D dive trail for the 3D Radar Planetary Map
   const MAX_TRAIL_POINTS = 96;
   const trailPoints: Vec3[] = [];
@@ -548,6 +557,7 @@ function bootstrap(): void {
     }
     const rawDt = (now - lastTime) * 0.001;
     lastTime = now;
+    if (now - pointerMoved > 2600) canvas?.classList.add('idle');
 
     smoothedMs = smoothedMs * 0.92 + rawDt * 1000 * 0.08;
     fpsFrames++;

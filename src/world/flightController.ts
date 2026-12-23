@@ -147,6 +147,10 @@ export class FlightController {
   thrustInput: Vec3 = [0, 0, 0];
   braking = false;
   private brakeLatched = false;
+  /** Coming to rest in front of something. */
+  private settling = false;
+  /** How long the brake has been on, s. */
+  private brakeFor = 0;
   private draggedThrottleTarget: number | null = null;
 
   autoNav = true;
@@ -365,6 +369,11 @@ export class FlightController {
     return AUTO_WAYPOINTS.length - 1;
   }
 
+  /** Whether this is what calls at present. */
+  private isSignal(mark: Vec3): boolean {
+    return len3(sub3(chart.place(mark), this.getSignalTarget())) < 0.05;
+  }
+
   // Smooth proximity precision-docking slowdown near fine 3D landmarks (Relay, Empty Pod-02, Cigar, Origin)
   // so both Auto-Nav and manual 6-DOF flight glide smoothly right up to 15-55m inspection range!
   private getLandmarkProximitySpeedCap(): number {
@@ -372,15 +381,39 @@ export class FlightController {
     const dPod = len3(sub3(chart.place(LANDMARKS.emptyPodPos), this.pos));
     const dOrigin = len3(sub3(chart.place(LANDMARKS.abyssOriginPos), this.pos));
     let cap = Infinity;
-    if (dRelay < 9.0) {
-      cap = Math.min(cap, 0.016 + dRelay * 0.95);
-    }
-    if (dPod < 9.0) {
-      cap = Math.min(cap, 0.011 + dPod * 0.95);
-    }
+    // Once it has been read it holds nobody back.
+    if (dRelay < 9.0) cap = Math.min(cap, this.isSignal(LANDMARKS.signal1Pos) ? 0.016 + dRelay * 0.95 : 0.22 + dRelay * 2.5);
+    if (dPod < 9.0) cap = Math.min(cap, this.isSignal(LANDMARKS.emptyPodPos) ? 0.011 + dPod * 0.95 : 0.16 + dPod * 2.5);
     // Towards the source everything slows down: hard at first, then more and more gently.
     if (dOrigin < 14000.0) cap = Math.min(cap, 0.35 + Math.min(dOrigin, 120) * 0.13 + clamp(dOrigin - 120, 0, 640) * 0.21 + Math.max(dOrigin - 760, 0) * 0.34);
     return cap;
+  }
+
+  /**
+   * Whoever flies at what was left here comes to rest in front of it instead of shooting past: the nearer, the
+   * slower, and the drift across the way is shed. Flying on past it or away from it nothing holds one back.
+   */
+  private settleTowards(dt: number, pushing: boolean): void {
+    for (const [mark, before] of [[LANDMARKS.signal1Pos, 0.032], [LANDMARKS.emptyPodPos, 0.0064]] as [Vec3, number][]) {
+      const to = sub3(chart.place(mark), this.pos);
+      const d = len3(to);
+      if (d > 14 || !this.isSignal(mark)) continue;
+      const way = scale3(to, 1 / Math.max(d, 1e-6));
+      const speed = len3(this.vel);
+      const along = dot3(this.vel, way);
+      const nose = dot3(way, this.craftForward);
+      let meant = Math.max(smoothstep(0.86, 0.97, nose), smoothstep(0.93, 0.99, along / Math.max(speed, 1e-6)) * smoothstep(0.2, 0.7, nose));
+      // Close to, a small error is a wide angle: once it was meant it stays so, until one turns away from it.
+      if (d < 2.5 && meant > 0.5) this.settling = true;
+      if (d > 3 || nose < 0) this.settling = false;
+      if (this.settling) meant = Math.max(meant, smoothstep(0, 0.35, nose));
+      if (meant <= 0) return;
+      const most = 0.85 * Math.max(d - before, 0);
+      const next = along > most ? lerp(along, most, meant * (1 - Math.exp(-9 * dt))) : along;
+      const shed = pushing || d < 1 ? Math.exp(-lerp(7, 1.8, smoothstep(0.05, 0.6, d)) * meant * dt) : 1;
+      this.vel = add3(scale3(way, next), scale3(sub3(this.vel, scale3(way, along)), shed));
+      return;
+    }
   }
 
   // Soft gravity-field repulsion shell preventing the player from clipping inside solid 3D landmarks.
@@ -573,7 +606,7 @@ export class FlightController {
         if (this.autoNav) {
           this.routeIndex = this.findNextRouteIndex(this.pos);
           const refMax = Math.max(0.5, this.throttleToSpeed(1.0, this.altKm));
-          this.throttle = clamp(Math.max(0.28, this.speedKmS / refMax), 0.15, 0.85);
+          this.throttle = clamp(Math.max(0.55, this.speedKmS / refMax), 0.15, 0.85);
         }
       } else if (code === 'KeyR' && !e.repeat) {
         this.recenteringHead = true;
@@ -704,8 +737,9 @@ export class FlightController {
     }
     this.sinceRest += dt;
     // Half round the planet in a few minutes, once it is out of the clouds.
-    const cruise = this.altKm > 8000 ? 0 : clamp((this.arcTo(target) - 250) * 0.048, 0, 2700) * clamp(this.throttle, 0, 1) * smoothstep(110, 520, this.altKm);
-    const effSpd = Math.min(Math.max(spd * arriveScale, cruise), 0.3 * Math.exp(Math.max(0, this.sinceRest - 3.5) * 1.35));
+    const cruise = this.altKm > 8000 ? 0 : clamp((this.arcTo(target) - 250) * 0.11, 0, 3600) * clamp(this.throttle, 0, 1) * smoothstep(92, 320, this.altKm);
+    // However far the way, speed builds up over some seconds.
+    const effSpd = Math.min(Math.max(spd * arriveScale, cruise), 0.3 * Math.exp(Math.max(0, this.sinceRest - 3.5) * 1.35), 0.6 + 1.45 * this.speedKmS);
     const desiredVel: Vec3 = [dir[0] * effSpd, dir[1] * effSpd, dir[2] * effSpd];
 
     const velDamp = holdingObservation ? 4.2 : 2.2;
@@ -737,12 +771,12 @@ export class FlightController {
   private around(target: Vec3): Vec3 {
     if (this.altKm > 8000 || this.altKm < -200) return target;
     const angle = this.arcTo(target) / PLANET_RADIUS_KM;
-    if (angle * PLANET_RADIUS_KM < 2600) return target;
+    if (angle * PLANET_RADIUS_KM < 760) return target;
     const u = normalize3(sub3(this.pos, PLANET_CENTER));
     const v = normalize3(sub3(target, PLANET_CENTER));
     const ahead = normalize3(sub3(v, scale3(u, dot3(u, v))));
-    const height = clamp(angle * PLANET_RADIUS_KM * 0.16, 520, 6500);
-    const step = Math.min(angle, 0.06 + this.altKm / 60000);
+    const height = clamp(angle * PLANET_RADIUS_KM * 0.16, 330, 6500);
+    const step = Math.min(angle, 0.008 + this.altKm / 26000);
     return add3(PLANET_CENTER, scale3(add3(scale3(u, Math.cos(step)), scale3(ahead, Math.sin(step))), PLANET_RADIUS_KM + height));
   }
 
@@ -915,6 +949,7 @@ export class FlightController {
       (this.keys.has('KeyX') || this.keys.has('Backspace') || this.brakeLatched) && corePwr > 0.1;
     const curSpeed = len3(this.vel);
     this.braking = brakeActive && curSpeed > 0.0005;
+    this.brakeFor = brakeActive ? this.brakeFor + dt : 0;
 
     if (brakeActive) {
       if (curSpeed < 0.0008) {
@@ -922,9 +957,10 @@ export class FlightController {
         this.brakeLatched = false;
         this.braking = false;
       } else {
-        const retroDecel = accel * 1.45;
-        const speedDrop = Math.min(curSpeed, retroDecel * dt);
-        const factor = Math.max(0, (curSpeed - speedDrop) / curSpeed) * Math.exp(-2.0 * dt);
+        // It takes hold within a moment, and brings the craft to rest in some two seconds from any speed.
+        const grip = smoothstep(0, 0.4, this.brakeFor);
+        const speedDrop = Math.min(curSpeed, accel * 0.5 * grip * dt);
+        const factor = Math.max(0, (curSpeed - speedDrop) / curSpeed) * Math.exp(-1.3 * grip * dt);
         this.vel[0] *= factor;
         this.vel[1] *= factor;
         this.vel[2] *= factor;
@@ -950,6 +986,8 @@ export class FlightController {
       this.vel[1] *= clampMul;
       this.vel[2] *= clampMul;
     }
+
+    this.settleTowards(dt, thrFwd > 0.1);
 
     // 6. Integrate inertial position relative to Jupiter + gentle landmark repulsion buffer
     this.pos[0] += this.vel[0] * dt;
