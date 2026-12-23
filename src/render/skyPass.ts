@@ -100,7 +100,7 @@ vec3 deepSky(vec3 rd) {
   col += stars(rd, 91.0, 0.15 * many, 0.70 * uStars);
   col += stars(rd, 167.0, 0.20 * many, 0.42 * uStars);
 
-  // The world the team has settled on, a small crescent far behind.
+  // The world the team has settled on, a small disc far behind.
   vec3 home = normalize(vec3(0.30, 0.34, 0.89));
   float c = dot(rd, home);
   if (c > 0.996) {
@@ -111,9 +111,10 @@ vec3 deepSky(vec3 rd) {
     float disc = smoothstep(1.0, 1.0 - 2.0 * uPixel / 0.0125, sqrt(r2));
     vec3 s = normalize(e * l.x + n * l.y - home * sqrt(max(0.0, 1.0 - r2)));
     float lit = smoothstep(-0.05, 0.6, dot(s, SUN));
-    float land = cloudy(s * 0.55 + 0.3) * 0.6 + cloudy(s * 1.7) * 0.4;
-    vec3 ground = mix(vec3(0.05, 0.10, 0.17), vec3(0.30, 0.27, 0.22), smoothstep(0.48, 0.58, land));
-    ground = mix(ground, vec3(0.62), smoothstep(0.52, 0.70, cloudy(s * 1.1 + 0.6)));
+    // Seas, land and weather no finer than a few dozen pixels can show: finer, they broke up into crumbs.
+    float land = cloudy(s * 0.17 + 0.3) * 0.72 + cloudy(s * 0.40) * 0.28;
+    vec3 ground = mix(vec3(0.05, 0.10, 0.17), vec3(0.30, 0.27, 0.22), smoothstep(0.46, 0.60, land));
+    ground = mix(ground, vec3(0.62), 0.9 * smoothstep(0.48, 0.72, cloudy(s * vec3(0.20, 0.44, 0.20) + 0.6)));
     col = mix(col, ground * lit * 0.85, disc);
     col += vec3(0.16, 0.26, 0.42) * exp(-abs(sqrt(r2) - 1.0) * 7.0) * smoothstep(-0.3, 0.5, dot(s, SUN)) * 0.35 * step(r2, 6.0);
   }
@@ -515,6 +516,11 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
 
 // ---- the air over the clouds --------------------------------------------------------------------------
 
+// What the sun makes the haze shine with: red where it is low, blue where it is high. "mu": its height there.
+vec3 sunlit(float mu) {
+  return mix(vec3(0.62, 0.30, 0.15), vec3(0.36, 0.56, 0.92), smoothstep(-0.10, 0.22, mu)) * smoothstep(-0.16, 0.24, mu) * 0.95;
+}
+
 // Light scattered by the haze above the cloud tops between two distances along a ray, and what it hides.
 vec4 air(vec3 oc, vec3 rd, float t0, float t1) {
   vec3 sum = vec3(0.0);
@@ -531,10 +537,7 @@ vec4 air(vec3 oc, vec3 rd, float t0, float t1) {
     float r = length(p);
     float h = max(r - TOP_R, 0.0);
     float dense = exp(-h / 36.0) * 0.0034 + exp(-h / 150.0) * 0.000030;
-    float mu = dot(p / r, SUN);
-    float day = smoothstep(-0.16, 0.24, mu);
-    vec3 lit = mix(vec3(0.62, 0.30, 0.15), vec3(0.36, 0.56, 0.92), smoothstep(-0.10, 0.22, mu)) * day * 0.95;
-    lit += vec3(0.026, 0.034, 0.048) + vec3(0.03, 0.05, 0.10) * uFlash;
+    vec3 lit = sunlit(dot(p / r, SUN)) + vec3(0.026, 0.034, 0.048) + vec3(0.03, 0.05, 0.10) * uFlash;
     float k = exp(-dense * dt);
     sum += through * (1.0 - k) * lit;
     through *= k;
@@ -547,7 +550,8 @@ vec4 air(vec3 oc, vec3 rd, float t0, float t1) {
 // What a ray meets that leaves the clouds without meeting any: more haze, lit as the clouds around are.
 ${DROWNED_GLSL}
 vec3 backdrop(float up) {
-  vec3 above = vec3(0.017, 0.022, 0.031);
+  // By day as bright as the far clouds it ends behind, or their horizon would be cut out with a knife.
+  vec3 above = vec3(0.017, 0.022, 0.031) + sunlit(dot(uCamRelCenter, SUN) / length(uCamRelCenter));
   vec3 hollow = mix(vec3(0.022, 0.040, 0.047), vec3(0.010, 0.017, 0.022), smoothstep(-0.2, 0.3, up));
   vec3 water = mix(vec3(0.050, 0.062, 0.098), vec3(0.018, 0.028, 0.040), smoothstep(-0.5, 0.4, up));
   vec3 c = mix(hollow, above, smoothstep(26.0, 60.0, uAlt));
