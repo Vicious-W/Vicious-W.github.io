@@ -219,7 +219,9 @@ vec4 cloudField(vec3 q) {
   // ---- what kind of cloud it is
   float ribbon = clamp(smoothstep(-8.0, 6.0, storm - max(max(deck, columns), water)), 0.0, 1.0);
   ribbon = max(ribbon * 0.95, max(0.55 * smoothstep(74.0, 90.0, h), 0.58 * even * smoothstep(52.0, 66.0, h)));
-  float belt = sin(at.y * 0.0095 + mass * 0.9) * 0.5 + 0.5;
+  // Its rim follows the heaps: by the broad swells alone it ran along the axes, and a patch of brown with
+  // corners looked like a block cut out of the clouds.
+  float belt = sin(at.y * 0.0095 + 0.0031 * at.x + 0.75 * mass + 0.62 * dome + 0.34 * knob) * 0.5 + 0.5;
   float rust = smoothstep(0.35, 0.85, belt) * 0.5 * smoothstep(-70.0, -20.0, h);
   rust = mix(rust, 0.85, smoothstep(-12.0, 4.0, wall) * smoothstep(70.0, 10.0, h));
   rust = mix(rust, 0.35, smoothstep(-8.0, 4.0, twin));
