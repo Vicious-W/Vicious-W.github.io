@@ -130,7 +130,8 @@ vec4 rings(vec3 oc, vec3 rd, out float t) {
     // From over it, its far edge is a horizon, and the last pixel before it holds thousands of kilometres.
     vec2 e = normalize(vec2(dot(rd, E1), dot(rd, E2)) + 1e-9);
     float b = uRingAt.y * dot(e, uRingRadial);
-    float edge = h / (sqrt(max(b * b + (2.26 * R - uRingAt.y) * (2.26 * R + uRingAt.y), 0.0)) - b + 1.0);
+    float out_ = sqrt(max(b * b + (2.26 * R - uRingAt.y) * (2.26 * R + uRingAt.y), 0.0)) - b + 1.0;
+    float edge = h / length(vec2(h, out_));      // as a sine, like "down": from high over the sheet it is steep
     cover = clamp((down - edge) / uPixel + 0.5, 0.0, 1.0);
     down = max(down, max(edge * 1.004, 0.6 * uPixel));
   }
@@ -227,6 +228,28 @@ float storm(inout vec3 n, vec3 c, vec2 size, float wind) {
 }
 
 vec4 paint(vec2 uv, vec2 dx, vec2 dy) { return textureGrad(uPaint, uv, dx, dy); }
+// The card's own filter goes in straight lines from one of the paint's pixels to the next, and where they are
+// large one sees it: folds and panes with straight edges. This lays a smooth curve through them.
+vec4 smoothly(vec2 uv, float level) {
+  float side = exp2(11.0 - level);
+  vec2 x = uv * side - 0.5, f = fract(x);
+  x -= f;
+  vec2 k = 1.0 - f;
+  vec2 w0 = k * k * k / 6.0, w3 = f * f * f / 6.0, w1 = 0.6666667 - f * f * (1.0 - 0.5 * f);
+  vec2 g0 = w0 + w1, g1 = 1.0 - g0;
+  vec2 a = (x - 0.5 + w1 / g0) / side, b = (x + 1.5 + w3 / g1) / side;
+  return mix(mix(textureLod(uPaint, b, level), textureLod(uPaint, vec2(a.x, b.y), level), g0.x),
+             mix(textureLod(uPaint, vec2(b.x, a.y), level), textureLod(uPaint, a, level), g0.x), g0.y);
+}
+vec4 paintNear(vec2 uv, vec2 dx, vec2 dy) {
+  float size = max(length(dx), length(dy)) * 2048.0;       // of a pixel, in those of the paint
+  if (size > 1.3) return paint(uv, dx, dy);
+  vec4 soft = smoothly(uv, 0.0);
+  return size < 0.7 ? soft : mix(soft, paint(uv, dx, dy), smoothstep(0.7, 1.3, size));
+}
+// How a finer scale is folded by the one above it, going by a blurred look at that. It has to be smooth and
+// gentle: where it ran back as fast as the paint runs on, the paint would be drawn out into panes.
+vec2 folded(vec2 uv) { return (smoothly(uv, 6.0).bg - 0.5) * 0.45; }
 
 // The storms anyone would name from afar: red, dark, pearls, barge, polar pair.
 struct Storms { float red, dark, pearl, barge, polar; };
@@ -337,11 +360,10 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
       uv = turn * at.zw + h.yz * 7.0;
       dx = turn * px.zw; dy = turn * py.zw; slope = turn * lq.xz;
     }
-    // Each finer scale is folded by the one above it, so no tile of it looks like its neighbour. (By a
-    // blurred look at it: folding by its filaments would crumple the finer paint into grain.)
-    vec2 fold = (textureLod(uPaint, uv, 5.5).bg - 0.5) * 0.45;
-    a += w * paint(uv, dx, dy);
-    b += w * mix(vec4(0.5), paint(uv * 8.0 + fold, dx * 8.0, dy * 8.0), wb);
+    // Each finer scale is folded by the one above it, so no tile of it looks like its neighbour.
+    vec2 fold = folded(uv);
+    a += w * paintNear(uv, dx, dy);
+    b += w * mix(vec4(0.5), paintNear(uv * 8.0 + fold, dx * 8.0, dy * 8.0), wb);
     if (wb > 0.0) {
       slope *= 0.008 / max(length(slope), 0.25);
       vec2 bx = dx * 8.0 * BLUR, by = dy * 8.0 * BLUR;
@@ -364,13 +386,13 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
       vec2 ux = (k == 0 ? qx.zy : k == 1 ? qx.xz : qx.xy) * GROUND, uy = (k == 0 ? qy.zy : k == 1 ? qy.xz : qy.xy) * GROUND;
       vec2 slope = k == 0 ? lq.zy : k == 1 ? lq.xz : lq.xy;
       slope /= max(length(slope), 0.25);
-      vec2 um = u * 27.0 + (textureLod(uPaint, u * 3.4, 5.5).bg - 0.5) * 0.45;
+      vec2 um = u * 27.0 + folded(u * 3.4);
       const float SOFT = 1.7;
       m += w * mix(vec4(0.5), paint(um, ux * 27.0 * SOFT, uy * 27.0 * SOFT), mid);
       vec2 bx = ux * 27.0 * BLUR, by = uy * 27.0 * BLUR;
       bump += w * mid * (1.0 - 0.5 * near) * 3.0 * (paint(um - slope * 0.009, bx, by).b - paint(um + slope * 0.009, bx, by).b);
       if (near > 0.0) {
-        vec2 uc = u * 131.0 + (textureLod(uPaint, u * 16.4 + 0.4, 5.5).gb - 0.5) * 0.45;
+        vec2 uc = u * 131.0 + folded(u * 16.4 + 0.4);
         c += w * mix(vec4(0.5), paint(uc, ux * 131.0 * SOFT, uy * 131.0 * SOFT), near);
         bx = ux * 131.0 * BLUR; by = uy * 131.0 * BLUR;
         bump += w * near * 3.4 * (paint(uc - slope * 0.010, bx, by).b - paint(uc + slope * 0.010, bx, by).b);
