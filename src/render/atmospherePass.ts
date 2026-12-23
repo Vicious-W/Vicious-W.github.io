@@ -847,6 +847,7 @@ export class AtmospherePass {
     gl.uniform1f(this.uField.loc('uTime'), p.time);
     gl.uniform2f(this.uField.loc('uCenter'), this.center[0], this.center[1]);
     gl.uniform2f(this.uField.loc('uShift'), chart.shift[0], chart.shift[1]);
+    gl.uniform2f(this.uField.loc('uWeather'), chart.weather[0], chart.weather[1]);
     const fieldCount = all ? FIELD.layers : FIELD_LAYERS_PER_FRAME;
     for (let i = 0; i < fieldCount; i++) {
       // Neighbouring layers in the same frame, so no seam shows between old and new for long.

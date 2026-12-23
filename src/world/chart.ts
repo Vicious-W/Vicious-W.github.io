@@ -23,6 +23,7 @@ export const turnPlace = (turn: Turn, p: Vec3): Vec3 => add3(PLANET_CENTER, turn
 let m: number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 let first = true;
 let shift: [number, number] = [0, 0];
+let weather: [number, number] = [0, 0];
 
 const POLE: Vec3 = [0, 1, 0];
 /** Where the first dive's own map begins, and from what height on it does. */
@@ -41,6 +42,16 @@ export const chart = {
   /** Where this map's pole lies on the plane of the clouds' pattern, km. */
   get shift(): readonly [number, number] {
     return shift;
+  },
+  /**
+   * How far the noise the clouds are made of has been moved, km. Canyons, wells and cyclones stay where they
+   * are; the clouds around them are others. Not to be changed while any are in sight.
+   */
+  get weather(): readonly [number, number] {
+    return weather;
+  },
+  setWeather(to: readonly [number, number]): void {
+    weather = [to[0], to[1]];
   },
   /** A direction here, as it is there. */
   out(v: Vec3): Vec3 {

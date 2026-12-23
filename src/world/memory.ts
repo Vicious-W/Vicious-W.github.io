@@ -1,6 +1,6 @@
 // What stays when the page is closed: what is written in the notebook, what has been found, how often one has
-// come through. "What was written in the notebook is all still there", it says there, and so it is. Kept in the
-// browser, on this computer. ?new=1 begins with an empty one.
+// come through, and what the weather was. "What was written in the notebook is all still there", it says there,
+// and so it is. Kept in the browser, on this computer. ?new=1 begins with an empty one.
 
 const KEY = 'night-flight/voyages';
 
@@ -11,9 +11,11 @@ export interface Kept {
   read: boolean;
   found: string[];
   turns: number;
+  /** Which weather it was the last time (world/weather.ts). */
+  sky: number;
 }
 
-const NOTHING: Kept = { written: [], read: false, found: [], turns: 0 };
+const NOTHING: Kept = { written: [], read: false, found: [], turns: 0, sky: 0 };
 
 export class Memory {
   private last = '';
@@ -31,6 +33,7 @@ export class Memory {
         read: k.read === true,
         found: Array.isArray(k.found) ? k.found.filter((s) => typeof s === 'string') : [],
         turns: Number.isFinite(k.turns) ? Math.max(0, Math.floor(k.turns!)) : 0,
+        sky: Number.isFinite(k.sky) ? Math.max(0, Math.floor(k.sky!)) : 0,
       };
     } catch {
       return { ...NOTHING };

@@ -22,6 +22,7 @@ import { FlightController } from './world/flightController';
 import { facing, passage } from './world/gate';
 import { LightningSystem } from './world/lightningSystem';
 import { Memory } from './world/memory';
+import { otherWeather, weather } from './world/weather';
 import { PressureSystem } from './world/pressureSystem';
 import { ExplorationEventId, ShipTelemetry } from './world/shipState';
 
@@ -138,13 +139,22 @@ function bootstrap(): void {
   const logbook = new PersonalLogbook();
 
   // Not for the checking tools, nor when one jumps right into the middle.
-  const whole = !['hold', 'event', 'layer', 't', 'site', 'at', 'turns'].some((k) => params.has(k));
+  const whole = !['hold', 'event', 'layer', 't', 'site', 'at', 'turns', 'sky'].some((k) => params.has(k));
   const memory = whole ? new Memory(params.has('new')) : null;
+  // The weather: the first time as the way was composed; whoever comes again finds other clouds.
+  const chance = () => (params.get('hold') === '1' ? 0.37 : Math.random());
+  let sky = Math.max(0, Math.floor(Number(params.get('sky') ?? params.get('turns') ?? 0) || 0));
   if (memory) {
     const kept = memory.recall();
     director.recall(kept);
     logbook.recall(kept.written, kept.read);
+    if (director.returning) sky = otherWeather(kept.sky, chance());
   }
+  chart.setWeather(weather(sky));
+  const changeWeather = () => {
+    sky = otherWeather(sky, chance());
+    chart.setWeather(weather(sky));
+  };
 
   if (openLogbookAtStart) {
     logbook.setOpen(true);
@@ -405,7 +415,7 @@ function bootstrap(): void {
 
   // Trigger opening atmospheric superbolt if starting inside/near cloud layers
   const initialCam = flight.getCameraBasis();
-  lightning.seed(flight.altKm * 13 + flight.pos[2] * 7 + 42);
+  lightning.seed(params.get('hold') === '1' ? flight.altKm * 13 + flight.pos[2] * 7 + 42 + sky * 977 : Math.random() * 1e5);
   lightning.triggerShowcaseFlash(initialCam.eye, initialCam.forward);
   if (flight.altKm < 210 && flight.altKm > -200) {
     setTimeout(() => {
@@ -432,6 +442,7 @@ function bootstrap(): void {
     hullImploded = false;
     setMapZoomed(false);
     chart.reset();
+    if (p === PRESETS.deep) changeWeather();
     flight.applyPreset(p);
     director.syncStageToAltitude(flight.altKm);
     resetTrail(flight.pos);
@@ -622,6 +633,7 @@ function bootstrap(): void {
         chart.reset();
         flight.carry(way);
         director.passed(way.into);
+        changeWeather();
         resetTrail(flight.pos);
         renderer.newMap();
       }
@@ -660,7 +672,7 @@ function bootstrap(): void {
       flight.reading,
       hullImploded
     );
-    memory?.keep({ written: logbook.written, read: !logbook.hasNews(), ...director.known });
+    memory?.keep({ written: logbook.written, read: !logbook.hasNews(), ...director.known, sky });
     flight.pods = exp.worldEntities.filter((e) => e.kind === 'empty_pod').map((e) => e.pos);
 
     if (exp.requestBacklightFlashPos) {

@@ -175,6 +175,7 @@ export class CloudTops {
     gl.uniform1f(this.uH.loc('uTime'), p.time);
     gl.uniform2f(this.uH.loc('uCenter'), x, z);
     gl.uniform2f(this.uH.loc('uShift'), 0, 0);
+    gl.uniform2f(this.uH.loc('uWeather'), chart.weather[0], chart.weather[1]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.made.fbo);

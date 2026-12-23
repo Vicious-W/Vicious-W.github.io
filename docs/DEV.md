@@ -6,6 +6,11 @@
 
 - **源头是一个出口**（`src/world/gate.ts`）。它的球面里看到的是旅程起点的真实星空，每帧现画。自动导航只停在 29 公里外；自己飞进去，会从起点那片星空出来，朝向和速度都连续。60 公里以外它一直悄悄转向来者（`facing`），所以不管从哪个方向进去，里面看到的、出来面对的都是巨行星。起点背后其实一直有另一个出口，开头几秒回头能看见。
 - 每穿过一次，`director.turns` 加一：前方多出一盏总在更低处的琥珀色灯；李君的空球舱旁边多一只绿灯的空球舱（最多三只）；手记多出「同一片星空」「另一只球舱」。
+- **每次来都不同**（`director.expect()`、`src/world/weather.ts`）。第一次（手记空白、没穿过源头）：天气是照着航线定好的那一种，光球、大气里的东西、三角、雷击都会来，只是早几秒晚几秒。以后每一次（关掉网页再打开，或穿过源头）：
+  - 云换一种：只挪动造云的噪声（`chart.weather`），峡谷、风眼、竖井还在原处，云壁全是另外的。14 种都一一看过，停靠的地方通透；`?sky=1` 到 `?sky=14`。
+  - 光球约四分之一的时候已经等在中继旁边，四分之一不来，其余随时来；大气里的东西、三角约三分之一不来。
+  - 雷击约三分之二会来。穿过源头之后再也不来：约三分之二在 500–2600 公里深处无声地断一次电，其余一次也不断。
+  - 带 `hold=1` 时全部固定，好比较；`?turns=N` 用第 N 种天气。
 - 调试：`?event=pod&turns=2`。
 
 - 光环近处是几十米厚的冰块场，能停在里面：`?site=-74330.1085,-83842.8751,44063.2189&over=50400&head=60&tilt=-35`。
@@ -28,6 +33,7 @@
 | `src/render/abyssPass.ts` | 云层以下的氢；花纹大小跟着速度变 |
 | `src/render/entityPass.ts`、`gateSky.ts` | 异常体、空球舱、源头 |
 | `src/world/explorationDirector.ts` | 什么时候发生什么 |
+| `src/world/weather.ts`、`src/world/memory.ts` | 每次来换一种的天气；关掉网页也留着的手记、找到的地方、穿过几次、上次的天气 |
 | `src/world/lightningSystem.ts`、`src/render/boltPass.ts` | 闪电从探针确认过的云里起落；通道一次长成、直接交给显卡，先有先驱再有回击 |
 | `src/world/corona.ts`、`cracks.ts`、`src/render/coronaPass.ts`、`cracksPass.ts`、`glassWeatherPass.ts` | 玻璃上的电晕、裂纹、水 |
 | `src/render/cockpitPass.ts`、`holoGlobePass.ts`、`mapRelief.ts` | 座舱、立体星图、星图放大后的真实云海地形 |

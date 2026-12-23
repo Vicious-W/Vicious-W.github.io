@@ -106,7 +106,8 @@ function signalBeat(time: number, altKm: number, stage: number): number {
 }
 
 type Orb = {
-  state: 'away' | 'coming' | 'beside' | 'falling';
+  /** "there": beside what Li Jun left, since before one came. */
+  state: 'there' | 'coming' | 'beside' | 'falling';
   age: number;
   pos: Vec3;
   vel: Vec3;
@@ -134,14 +135,16 @@ export class ExplorationDirector {
   private scanHold = 0;
 
   private orb: Orb | null = null;
-  private orbWait = 26; // seconds among the first clouds before it comes
+  private orbWait = 0; // seconds among the first clouds before it comes (see "expect")
+  /** It does not come this time: it is there already, beside the relay. */
+  private orbWaits = false;
 
   private being: { step: number; age: number; next: number; at: Vec3; along: [number, number]; drift: Vec3; size: number; presence: number; time: number } | null = null;
-  private beingWait = 5;
+  private beingWait = 0;
   private beingGlow = 0;
 
   private tri: { age: number; pos: Vec3; dir: Vec3; next: Vec3; turnAt: number; gone: number } | null = null;
-  private triWait = 19;
+  private triWait = 0;
 
   private cigarFlash = 4;
 
@@ -149,6 +152,8 @@ export class ExplorationDirector {
   private outage: { age: number; silent: boolean } | null = null;
   private outageDone = false;
   private stormDwell = 0;
+  /** After how long among the water storms lightning finds the craft, s; or not at all. */
+  private strikeAfter: number | null = null;
   private outageIn = -1;
   /** On later voyages: how far down the lights go out by themselves, km; or never. */
   private failsAt: number | null = null;
@@ -163,13 +168,42 @@ export class ExplorationDirector {
   /** How many times the craft has come up through the source. */
   private turns = 0;
   private found = new Set<'relay' | 'pod'>();
+  /** Whether the notebook knew the light beside the glass when this voyage began, and whether it knew anything. */
+  private met = false;
+  private been = false;
+
+  constructor() {
+    this.expect();
+  }
 
   reset(): void {
-    const { turns, seedState, found } = this;
+    const { turns, seedState, found, logs } = this;
+    const been = this.been || logs.size > 0, met = this.met || logs.has('uap_orb');
     Object.assign(this, new ExplorationDirector());
-    this.turns = turns;
-    this.found = found;
-    this.seedState = seedState;
+    Object.assign(this, { turns, seedState, found, been, met });
+    this.expect();
+  }
+
+  /**
+   * When each of them is to come. The first time down none of them is missed. Whoever has been here before
+   * cannot tell any more when, or whether.
+   */
+  private expect(): void {
+    const late = () => this.between(200, 480);
+    if (!this.been && this.turns === 0) {
+      this.orbWait = this.between(17, 31);
+      this.beingWait = this.between(3, 9);
+      this.triWait = this.between(11, 20);
+      this.strikeAfter = this.between(14, 20);
+      return;
+    }
+    const r = this.rand();
+    this.orbWaits = this.met && r < 0.25;
+    this.orbWait = this.orbWaits || r > 0.75 ? late() : this.between(6, 95);
+    this.beingWait = this.rand() < 0.35 ? late() : this.between(3, 60);
+    this.triWait = this.rand() < 0.4 ? late() : this.between(4, 45);
+    // Whoever has come through the source waits for it in vain.
+    this.strikeAfter = this.turns === 0 && this.rand() < 0.65 ? this.between(8, 25) : null;
   }
 
   /** What is known from voyages before. */
@@ -177,6 +211,13 @@ export class ExplorationDirector {
     this.turns = kept.turns;
     this.found = new Set(kept.found.filter((f): f is 'relay' | 'pod' => f === 'relay' || f === 'pod'));
     this.logs = new Set(kept.written);
+    this.been = this.logs.size > 0;
+    this.met = this.logs.has('uap_orb');
+    this.expect();
+  }
+  /** Whether one has been down here before. */
+  get returning(): boolean {
+    return this.been || this.turns > 0;
   }
   get known(): { turns: number; found: string[] } {
     return { turns: this.turns, found: [...this.found] };
@@ -185,10 +226,12 @@ export class ExplorationDirector {
   /** Another voyage, other chances: without it every one is the same. */
   chance(seed: number): void {
     this.seedState = (Math.floor(seed * 2147483000) | 0) || 1;
+    this.expect();
   }
 
   setTurns(n: number): void {
     this.turns = Math.max(0, Math.floor(n));
+    this.expect();
   }
 
   /** Another map under the craft: whoever is here stays beside it. */
@@ -307,8 +350,16 @@ export class ExplorationDirector {
 
   // ---- the orb ----------------------------------------------------------------------------------------
 
-  /** Comes out of the cloud ahead, keeps beside the glass for a while, and drops. Li Jun followed it. */
+  /**
+   * Comes out of the cloud ahead, keeps beside the glass for a while, and drops. Li Jun followed it. Those who
+   * know it may find it waiting beside his relay.
+   */
   private updateOrb(dt: number, cam: Vec3, vel: Vec3, forward: Vec3, altKm: number, busy: boolean): { item: WorldEntityRenderItem | null; near: number } {
+    const fromRelay = len3(sub3(chart.place(LANDMARKS.signal1Pos), cam));
+    if (!this.orb && this.orbWaits && fromRelay < 42 && altKm > 30 && this.showcase === null) {
+      this.orbWaits = false;
+      this.orb = { state: 'there', age: 0, pos: chart.place(add3(LANDMARKS.signal1Pos, [0.019, 0.006, -0.012])), vel: [0, 0, 0], seat: [0, 0, 0], heading: flat(forward), alpha: 0, stay: this.between(6, 9) };
+    }
     if (!this.orb && altKm < 82 && altKm > 30 && (this.showcase === null || this.showcase === 'orb') && !busy) {
       if (!this.waiting) this.orbWait -= dt * (1 + 0.7 * Math.max(0, len3(vel) - 3.3));
       if (this.orbWait <= 0) {
@@ -320,14 +371,26 @@ export class ExplorationDirector {
     }
     const o = this.orb;
     if (!o) return { item: null, near: 0 };
-    if (!(this.waiting && o.state === 'beside')) o.age += dt;
+    const keeps = o.state === 'beside' || o.state === 'there';
+    if (!(this.waiting && keeps)) o.age += dt;
     const wanted = len3(vel) > 0.02 ? steep(vel) : o.heading;
     o.heading = normalize3([0, 1, 2].map((k) => damp(o.heading[k], wanted[k], 0.7, dt)) as Vec3);
     const right = turned(flat(o.heading), Math.PI / 2);
     const over = cross3(right, o.heading);
     const seat = add3(cam, add3(scale3(o.heading, o.seat[0]), add3(scale3(right, o.seat[1]), scale3(over, o.seat[2] + 0.0004 * Math.sin(this.clock * 0.5)))));
 
-    if (o.state === 'coming') {
+    if (o.state === 'there') {
+      o.pos[1] += 0.0003 * Math.cos(this.clock * 0.5) * dt;
+      o.alpha = smoothstep(42, 33, fromRelay);
+      if (!this.relayRead) o.age = 0;
+      if (o.age > o.stay) {
+        o.state = 'falling';
+        o.age = 0;
+      } else if (fromRelay > 45) {
+        this.orb = null;
+        return { item: null, near: 0 };
+      }
+    } else if (o.state === 'coming') {
       // It does not fly as things fly: the gap closes evenly, and stops.
       o.alpha = Math.min(1, o.alpha + dt * 0.5);
       // Seen from the craft: it is carried along with it from the first.
@@ -346,12 +409,12 @@ export class ExplorationDirector {
       }
     } else {
       // First it only sinks, slowly enough to look after it; then it drops, faster than anything falls, without
-      // a sound. All the while it goes the craft's way.
+      // a sound. All the while it goes the craft's way, if it came with it.
+      const own: Vec3 = o.age < 2.6 && o.seat[0] > 0 ? vel : [0, 0, 0];
       const fall = o.age < 1.9 ? 0.0052 * o.age : 0.0099 + 0.42 * (o.age - 1.9) ** 2;
       const along = Math.exp(-(o.age < 2.6 ? 5 : 0.6) * dt);
-      const own: Vec3 = o.age < 2.6 ? vel : [0, 0, 0];
       o.vel = [lerp(own[0], o.vel[0], along), 0, lerp(own[2], o.vel[2], along)];
-      o.pos = add3(o.pos, scale3([o.vel[0], (o.age < 2.6 ? vel[1] : 0) - fall, o.vel[2]], dt));
+      o.pos = add3(o.pos, scale3([o.vel[0], own[1] - fall, o.vel[2]], dt));
       if (o.age > 2.4) this.log('uap_orb');
       if (o.age > 6) o.alpha = clamp(1 - (o.age - 6) / 2.5, 0, 1);
       if (o.age > 8.5) {
@@ -536,11 +599,11 @@ export class ExplorationDirector {
     } else if (this.outageIn >= 0) {
       this.outageIn -= dt;
       if (this.outageIn < 0) this.triggerBlackout();
-    } else if (!this.outageDone && this.showcase === null && this.turns === 0 && altKm < -40 && altKm > -128) {
+    } else if (!this.outageDone && this.showcase === null && this.strikeAfter !== null && altKm < -40 && altKm > -128) {
       this.stormDwell += dt;
-      if (this.stormDwell > 17 || (this.stormDwell > 9 && nearFlash > 0.25)) this.triggerBlackout();
-    } else if (!this.outageDone && this.showcase === null && this.turns > 0 && altKm < -128) {
-      // The next time one waits for it, and it does not come; or it comes far below, and nothing has struck.
+      if (this.stormDwell > this.strikeAfter || (this.stormDwell > 0.55 * this.strikeAfter && nearFlash > 0.25)) this.triggerBlackout();
+    } else if (!this.outageDone && this.showcase === null && this.strikeAfter === null && altKm < -128) {
+      // Another time one waits for it, and it does not come; or it comes far below, and nothing has struck.
       this.failsAt ??= this.rand() < 0.65 ? -this.between(500, 2600) : -Infinity;
       if (altKm < this.failsAt) this.triggerBlackout(true);
     }

@@ -56,6 +56,7 @@ vec4 fieldAt(vec3 q) {
 /** Evaluates the field itself. Needs uShapeTex and uTime. */
 export const CLOUD_FIELD_GLSL = `
 uniform vec2 uShift;           // where this map lies on the plane of the pattern (world/chart.ts), km
+uniform vec2 uWeather;         // how far the noise has been moved under what is laid out by hand, km
 float smax(float a, float b, float k) {
   float h = clamp(0.5 + 0.5 * (a - b) / k, 0.0, 1.0);
   return mix(b, a, h) + k * h * (1.0 - h);
@@ -63,8 +64,8 @@ float smax(float a, float b, float k) {
 float smin(float a, float b, float k) { return -smax(-a, -b, k); }
 
 // Baked noise with a spread of one; its largest features are a quarter of "period" (km) apart.
-float billows(vec3 p, float period) { return (textureLod(uShapeTex, p / period, 0.0).r - 0.5) * 5.9; }
-float swells(vec3 p, float period) { return (textureLod(uShapeTex, p / period, 0.0).g - 0.5) * 5.9; }
+float billows(vec3 p, float period) { p.xz += uWeather; return (textureLod(uShapeTex, p / period, 0.0).r - 0.5) * 5.9; }
+float swells(vec3 p, float period) { p.xz += uWeather; return (textureLod(uShapeTex, p / period, 0.0).g - 0.5) * 5.9; }
 
 vec3 hash32(vec2 p) {
   uvec3 v = uvec3(ivec3(ivec2(p) + 4096, 77));
@@ -173,7 +174,7 @@ vec4 cloudField(vec3 q) {
     vec2 cell = floor(at / 150.0);
     for (int i = 0; i < 9; i++) {
       vec2 id = cell + vec2(i % 3, i / 3) - 1.0;
-      vec3 r = hash32(id);
+      vec3 r = hash32(id + floor(uWeather / 37.0));
       vec2 c = (id + 0.2 + 0.6 * r.xy) * 150.0;
       if (r.z > 0.6 || length(c - vec2(10.0, -270.0)) < 262.0) continue;
       vec2 d = stood - c - (r.xy - 0.5) * 0.3 * (h - 4.0);
