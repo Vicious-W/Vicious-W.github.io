@@ -1,5 +1,4 @@
-// Passive diegetic physical hardbound field notebook (INSIDE / Dark Souls philosophy) +
-// restrained hull-implosion / signal-lost recovery overlay.
+// Passive diegetic physical hardbound field notebook (INSIDE / Dark Souls philosophy).
 // Zero visible text during normal flight; self-contained CSS, paper texture SVG filters,
 // and hand-drafted ink/graphite technical schematics.
 
@@ -112,6 +111,13 @@ const KNOWN_INTERCEPTS: Record<string, InterceptEntry> = {
     body: '李君的球舱旁边多了一只。仪表亮着雷达绿，推杆停在我习惯停的位置，手记摊开在控制台一角。舱内同样空无一人。',
     wavePath:
       'M 2 14 L 44 14 L 48 11 L 52 14 L 58 14 L 62 11 L 66 14 L 90 14 L 94 11 L 98 14 L 104 14 L 108 11 L 112 14 L 136 14 L 140 11 L 144 14 L 182 14',
+  },
+  own_pods: {
+    id: 'own_pods',
+    title: '又一只',
+    tag: '同一处静风隙',
+    body: '又多了一只。仪表同样亮着雷达绿，同样没有人。手记也摊开着，翻到的是这一页，后面还没有字。',
+    wavePath: 'M 2 14 L 46 14 L 52 12 L 58 14 L 88 14 L 94 12 L 100 14 L 130 14 L 136 12 L 142 14 L 182 14',
   },
   same_sky: {
     id: 'same_sky',
@@ -844,82 +850,6 @@ const LOGBOOK_CSS = `
   display: none;
 }
 
-/* Restrained Hard-Sci-Fi Hull Implosion / Signal-Lost Recovery Overlay */
-.nf-imp-overlay {
-  position: fixed;
-  inset: 0;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  z-index: 60;
-  pointer-events: none;
-  opacity: 0;
-  font-family: "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", system-ui, -apple-system, sans-serif;
-}
-.nf-imp-overlay.is-active {
-  display: flex;
-  pointer-events: auto;
-  opacity: 1;
-}
-.nf-imp-content {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  padding: 28px 32px;
-  opacity: 0;
-  transform: translateY(6px);
-  transition: opacity 1.5s ease, transform 1.5s ease;
-  pointer-events: none;
-}
-.nf-imp-content.is-revealed {
-  opacity: 1;
-  transform: translateY(0);
-  pointer-events: auto;
-}
-.nf-imp-heading {
-  font-size: 14px;
-  font-weight: 400;
-  letter-spacing: 0.34em;
-  color: rgba(214, 206, 194, 0.84);
-  margin-bottom: 36px;
-  padding-left: 0.34em;
-}
-.nf-imp-actions {
-  display: flex;
-  gap: 14px;
-  flex-wrap: wrap;
-  justify-content: center;
-}
-.nf-imp-btn {
-  padding: 9px 20px;
-  border: 1px solid rgba(79, 168, 118, 0.36);
-  border-radius: 3px;
-  background: rgba(8, 14, 12, 0.78);
-  color: rgba(188, 224, 200, 0.86);
-  font-family: inherit;
-  font-size: 12px;
-  letter-spacing: 0.16em;
-  cursor: pointer;
-  outline: none;
-  transition: border-color 0.24s ease, color 0.24s ease, background 0.24s ease;
-}
-.nf-imp-btn:hover {
-  border-color: rgba(96, 198, 142, 0.78);
-  color: #cef0db;
-  background: rgba(79, 168, 118, 0.14);
-}
-.nf-imp-btn.is-secondary {
-  border-color: rgba(154, 150, 142, 0.26);
-  background: rgba(10, 12, 16, 0.76);
-  color: rgba(188, 184, 176, 0.76);
-}
-.nf-imp-btn.is-secondary:hover {
-  border-color: rgba(196, 190, 180, 0.56);
-  color: rgba(230, 226, 218, 0.94);
-  background: rgba(165, 160, 152, 0.1);
-}
 `;
 
 /** Paper, a small piece that repeats: made once, since a live filter would hold up the first opening. */
@@ -1030,10 +960,6 @@ export class PersonalLogbook {
   private shieldBarEl: HTMLElement;
 
   // Implosion recovery overlay elements
-  private impOverlayEl: HTMLElement;
-  private impContentEl: HTMLElement;
-  private impSafeBtn: HTMLButtonElement;
-  private impOrbitBtn: HTMLButtonElement;
 
   private open = false;
   private activeTab: LogbookTab = 'voyage';
@@ -1044,11 +970,8 @@ export class PersonalLogbook {
   private everOpened = false;
 
   private implosionActive = false;
-  private implosionRevealed = false;
   private lastUiSyncMs = 0;
 
-  private onRebootSafeCb: () => void = () => {};
-  private onRebootOrbitCb: () => void = () => {};
 
   private boundKeyDown: (e: KeyboardEvent) => void;
   private boundStopProp: (e: Event) => void;
@@ -1124,32 +1047,6 @@ export class PersonalLogbook {
     this.syncTurnControls();
 
     // 3. Restrained Implosion / Signal-Lost recovery screen
-    this.impOverlayEl = document.createElement('div');
-    this.impOverlayEl.className = 'nf-imp-overlay';
-    this.impOverlayEl.setAttribute('aria-hidden', 'true');
-    this.impOverlayEl.innerHTML = `
-      <div class="nf-imp-content" data-imp-content>
-        <div class="nf-imp-heading">遥测信号中断</div>
-        <div class="nf-imp-actions">
-          <button type="button" class="nf-imp-btn" data-imp-safe>返回安全深层</button>
-          <button type="button" class="nf-imp-btn is-secondary" data-imp-orbit>返回外层星夜</button>
-        </div>
-      </div>
-    `;
-
-    this.impContentEl = this.impOverlayEl.querySelector('[data-imp-content]') as HTMLElement;
-    this.impSafeBtn = this.impOverlayEl.querySelector('[data-imp-safe]') as HTMLButtonElement;
-    this.impOrbitBtn = this.impOverlayEl.querySelector('[data-imp-orbit]') as HTMLButtonElement;
-
-    this.impSafeBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.onRebootSafeCb();
-    });
-    this.impOrbitBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.onRebootOrbitCb();
-    });
-
     this.boundKeyDown = (e: KeyboardEvent) => {
       if (this.implosionActive) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1170,7 +1067,6 @@ export class PersonalLogbook {
     window.addEventListener('keydown', this.boundKeyDown);
 
     document.body.appendChild(this.backdropEl);
-    document.body.appendChild(this.impOverlayEl);
 
     // Its type and paper are drawn once behind the black of the beginning, so that nothing stutters when it
     // is first opened.
@@ -1255,41 +1151,12 @@ export class PersonalLogbook {
     }
   }
 
-  update(telemetry: ShipTelemetry, onRebootSafe: () => void, onRebootOrbit: () => void): void {
-    this.onRebootSafeCb = onRebootSafe;
-    this.onRebootOrbitCb = onRebootOrbit;
-
+  update(telemetry: ShipTelemetry): void {
     const p = telemetry.pressure;
-
-    // 1. Handle hull implosion / signal-lost sequence
-    if (p.imploded) {
-      if (!this.implosionActive) {
-        this.implosionActive = true;
-        this.implosionRevealed = false;
-        if (this.open) {
-          this.setOpen(false);
-        }
-        this.impOverlayEl.classList.add('is-active');
-        this.impOverlayEl.setAttribute('aria-hidden', 'false');
-        this.impContentEl.classList.remove('is-revealed');
-      }
-
-      // The breaking itself is drawn with everything else (render/compositePass.ts); then nothing for a while.
-      const t = p.implosionTimer;
-      if (t >= 2.6 && !this.implosionRevealed) {
-        this.implosionRevealed = true;
-        this.impContentEl.classList.add('is-revealed');
-      }
-      return;
-    }
-
-    if (this.implosionActive) {
-      this.implosionActive = false;
-      this.implosionRevealed = false;
-      this.impOverlayEl.classList.remove('is-active');
-      this.impOverlayEl.setAttribute('aria-hidden', 'true');
-      this.impContentEl.classList.remove('is-revealed');
-    }
+    // Once the glass has gone there is nothing to be read, until one finds oneself somewhere again (main.ts).
+    if (p.imploded && this.open) this.setOpen(false);
+    this.implosionActive = p.imploded;
+    if (p.imploded) return;
 
     // 2. Zero per-frame DOM work while closed or outside Spread 3 (Jovian Notes)
     if (!this.open || this.activeTab !== 'jovian') return;
@@ -1372,7 +1239,6 @@ export class PersonalLogbook {
     this.bookStageEl.removeEventListener('dblclick', this.boundStopProp);
     this.bookStageEl.removeEventListener('wheel', this.boundStopProp);
     this.backdropEl.remove();
-    this.impOverlayEl.remove();
     this.styleEl.remove();
   }
 
@@ -1445,14 +1311,14 @@ export class PersonalLogbook {
   private renderExtraSignals(): void {
     const extraIds = this.unlockedOrder.filter((id) => id !== 'sig_01');
     // They are numbered as they come in. What belongs to something found before goes under its number.
-    const goesWith: Record<string, string> = { sig_02: 'beacon_lijun', own_pod: 'empty_pod' };
+    const goesWith: Record<string, string> = { sig_02: 'beacon_lijun', own_pod: 'empty_pod', own_pods: 'empty_pod' };
     const numbers = new Map<string, number>();
     let count = 1;
     const unlockedHtml = extraIds
       .map((id) => {
         const first = numbers.get(goesWith[id] ?? '');
         if (first === undefined) numbers.set(id, ++count);
-        const code = `${String(first ?? count).padStart(2, '0')}${first === undefined ? '' : 'B'}`;
+        const code = `${String(first ?? count).padStart(2, '0')}${first === undefined ? '' : id === 'own_pods' ? 'C' : 'B'}`;
         const entry = KNOWN_INTERCEPTS[id] ?? {
           id,
           title: `未归类截获信号 · ${id}`,

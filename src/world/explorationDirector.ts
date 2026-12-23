@@ -204,6 +204,7 @@ export class ExplorationDirector {
     this.orbWait = this.orbWaits || r > 0.75 ? late() : this.between(6, 95);
     this.beingWait = this.rand() < 0.35 ? late() : this.between(3, 60);
     this.triWait = this.rand() < 0.4 ? late() : this.between(4, 45);
+    this.ahead = { aside: (this.rand() < 0.5 ? -1 : 1) * this.between(0.05, 0.13), along: this.between(-0.07, 0.07), until: this.between(112, 420) };
     // Whoever has come through the source waits for it in vain.
     this.strikeAfter = this.turns === 0 && this.rand() < 0.65 ? this.between(8, 25) : null;
   }
@@ -277,7 +278,9 @@ export class ExplorationDirector {
   private look: Vec3 = [0, 0, -1];
   private craft: { right: Vec3; up: Vec3; forward: Vec3 } = { right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1] };
   /** How long some things have been before one's eyes, s. Nothing is written down of what was never seen. */
-  private seenFor = { hull: 0, own: 0, source: 0 };
+  private seenFor = { hull: 0, own: 0, other: 0, source: 0 };
+  /** The light ahead on later voyages: how far to the side it keeps, and at what height one loses it, km. */
+  private ahead = { aside: -0.127, along: 0.012, until: 240 };
 
   /** Whether a place is in plain view: not at the rim of sight, nor behind the console, nor under the floor. */
   private sees(p: Vec3, within = 0.62): boolean {
@@ -702,6 +705,8 @@ export class ExplorationDirector {
       if (this.turns > 0 && this.podRead && dPod < 0.3) {
         if (this.sees(add3(POD, LATER_PODS[0].at), 0.5)) this.seenFor.own += dt;
         if (this.seenFor.own > 2.5) this.log('own_pod');
+        if (this.turns > 1 && this.seenFor.own > 2.5 && this.sees(add3(POD, LATER_PODS[1].at), 0.5)) this.seenFor.other += dt;
+        if (this.seenFor.other > 2.5) this.log('own_pods');
       }
     }
     if (!scanning) {
@@ -787,13 +792,13 @@ export class ExplorationDirector {
         alpha: calm ? smoothstep(740, 560, dOrigin) : smoothstep(9000, 5000, dMouth) * (altKm > 0 ? 1 : 0), phase: time, accent: doubleBlink(time, 2.2, 0.18, 0.042),
       });
     }
-    if (this.turns > 0 && altKm > 240) {
+    if (this.turns > 0 && altKm > this.ahead.until) {
       // Someone is always a little further down. It goes when one goes, and waits when one waits.
       const up = normalize3(sub3(camPos, PLANET_CENTER));
       const far = altKm / 230600;
-      const side = normalize3(add3(up, [-0.127 * far ** 0.8, 0.012 * far ** 0.8, 0]));
+      const side = normalize3(add3(up, [this.ahead.aside * far ** 0.8, 0.012 * far ** 0.8, this.ahead.along * far ** 0.8]));
       const pos = add3(PLANET_CENTER, scale3(side, PLANET_RADIUS_KM + 96 + (altKm - 96) * 0.42));
-      add({ kind: 'lantern', pos, forward: [0, 0, 1], up: [0, 1, 0], radiusKm: 0.01, alpha: smoothstep(240, 900, altKm), phase: time, accent: doubleBlink(time, 2.2, 0.18, 0.042) });
+      add({ kind: 'lantern', pos, forward: [0, 0, 1], up: [0, 1, 0], radiusKm: 0.01, alpha: smoothstep(this.ahead.until, this.ahead.until * 2.2, altKm), phase: time, accent: doubleBlink(time, 2.2, 0.18, 0.042) });
     }
     if (dOrigin < 740) {
       const o = SOURCE;

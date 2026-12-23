@@ -405,6 +405,13 @@ function bootstrap(): void {
   };
   window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
   document.addEventListener('visibilitychange', () => soundEngine.setAway(document.hidden));
+  // Whoever reaches for the stick puts the notebook down: before anyone else hears of the key.
+  const FLYING = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyF', 'KeyG', 'KeyX', 'Space', 'ShiftLeft', 'ShiftRight']);
+  window.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (!logbook.isOpen() || !FLYING.has(e.code) || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    logbook.setOpen(false);
+  }, true);
   window.addEventListener('keydown', (e: KeyboardEvent) => {
     unlockAudioOnce();
     if (e.code === 'KeyM' && !e.repeat) {
@@ -469,8 +476,17 @@ function bootstrap(): void {
     lightning.triggerShowcaseFlash(cam.eye, cam.forward);
   };
 
-  const onRebootSafe = () => rebootToPreset('chasm');
-  const onRebootOrbit = () => rebootToPreset('deep');
+  /** After the glass has gone: nothing, for a while. Then one is out there again, before it all. */
+  const wake = () => {
+    if (curtain) {
+      curtain.style.transition = 'none';
+      curtain.classList.remove('revealed');
+      void curtain.offsetHeight;
+      curtain.style.transition = '';
+    }
+    rebootToPreset('deep');
+    requestAnimationFrame(() => requestAnimationFrame(() => curtain?.classList.add('revealed')));
+  };
 
   const state = {
     fps: 0,
@@ -693,6 +709,7 @@ function bootstrap(): void {
     lightning.update(dt, cam.eye, cam.forward, flight.localCloudDensity);
     const pressure = pressureSystem.update(dt, flight.altKm);
     hullImploded = pressure.imploded;
+    if (hullImploded && pressure.implosionTimer > 5.2) wake();
     cracks.update(dt, pressure.warningLevel, 1 - pressure.integrity, pressure.imploded);
 
     const effectiveCorePower = hullImploded ? 0.0 : exp.gravityCorePower;
@@ -877,7 +894,7 @@ function bootstrap(): void {
       );
     }
     soundEngine.update(telemetry, cam.right, cam.forward);
-    logbook.update(telemetry, onRebootSafe, onRebootOrbit);
+    logbook.update(telemetry);
 
     if (debugMode && debugHud) {
       const spdStr =

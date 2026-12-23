@@ -480,12 +480,12 @@ export class FlightController {
     if (near) {
       const gap = Math.max(near.gap, 0);
       const pace = near.kind === 'hull' ? 0.09 + 0.34 * gap + 0.05 * gap * gap : 0.0032 + 0.34 * gap + 2.2 * gap * gap;
-      cap = Math.min(cap, pace * Math.exp(1.2 * this.leaving(near) * Math.max(0, this.pushing - 1.2)));
+      cap = Math.min(cap, pace * Math.exp(0.85 * this.leaving(near) * Math.max(0, this.pushing - 1.5)));
     }
     // Among the ice of the rings the same: a touch, and one drifts from block to block; whoever keeps pushing gets out.
     if (this.ring && Math.abs(this.ring.h) < 0.6) {
       const pace = 0.006 + 0.9 * Math.max(0, Math.abs(this.ring.h) - 0.03);
-      cap = Math.min(cap, pace * Math.exp(1.3 * Math.max(0, this.pushing - 1.4)));
+      cap = Math.min(cap, pace * Math.exp(1.0 * Math.max(0, this.pushing - 1.5)));
     }
     return cap;
   }
@@ -859,6 +859,13 @@ export class FlightController {
     } else {
       const entryBlend = smoothstep(2400.0, 130.0, this.altKm);
       aimDir = normalize3([dir[0], dir[1] * (1.0 - 0.65 * entryBlend), dir[2]]);
+      // Down through the storms it sinks nearly level, and the layers rise past like floors; only in the dark below
+      // them does it go nose first.
+      const most = this.altKm < 0 ? lerp(0.36, 1, smoothstep(-150, -800, this.altKm)) : 1;
+      if (-aimDir[1] > most) {
+        const f = this.craftForward, h = Math.hypot(f[0], f[2]) || 1, k = Math.sqrt(1 - most * most);
+        aimDir = [(f[0] / h) * k, -most, (f[2] / h) * k];
+      }
     }
 
     // It turns as something heavy does: it takes a moment to begin, and is never quick. Nose down, "up" says
