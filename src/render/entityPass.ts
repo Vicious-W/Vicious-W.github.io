@@ -243,6 +243,59 @@ void main() {
 // ---- Li Jun's relay -----------------------------------------------------------------------------------
 const RELAY = `${HEAD}
 const vec3 STROBE_LOCAL = vec3(0.196, 0.305, 0.055);
+const vec3 STROBE_OTHER = vec3(-0.196, -0.330, -0.040);   // its twin on the other side
+
+float stroke(vec2 p, vec2 a, vec2 b) {
+  vec2 ab = b - a, ap = p - a;
+  return length(ap - ab * clamp(dot(ap, ab) / dot(ab, ab), 0.0, 1.0));
+}
+// The number it was given at the works, as a stencil leaves it. One unit high.
+float number02(vec2 p) {
+  vec2 o = p - vec2(-0.36, 0.0);
+  float zero = abs(length(max(abs(o) - vec2(0.05, 0.27), 0.0)) - 0.19);
+  zero = max(zero, 0.062 - abs(o.x));                                         // the bridges of the stencil
+  vec2 q = p - vec2(0.36, 0.0);
+  float two = min(min(stroke(q, vec2(-0.24, 0.25), vec2(-0.13, 0.43)), stroke(q, vec2(-0.05, 0.46), vec2(0.13, 0.42))),
+              min(stroke(q, vec2(0.23, 0.27), vec2(0.17, 0.05)), min(stroke(q, vec2(0.17, 0.05), vec2(-0.22, -0.46)), stroke(q, vec2(-0.12, -0.46), vec2(0.25, -0.46)))));
+  return min(zero, two) - 0.058;
+}
+// What the metal looks like at a place: colour, and in w how bright it is worn.
+vec4 plate(vec3 q, float px) {
+  float r = length(q.xz), a = atan(q.z, q.x);
+  float wear = noise3(q * 34.0), broad = noise3(q * 7.0 + 3.1);
+  vec3 c = mix(vec3(0.120, 0.117, 0.112), vec3(0.060, 0.058, 0.058), clamp(0.9 * wear + 0.5 * broad - 0.35, 0.0, 1.0));
+  float bright = 0.0;
+  bool rim = r > 0.232;
+  if (!rim && abs(q.y) < 0.44) {
+    // Between the ribs: old white paint, gone at the edges, and the number on two sides.
+    float lane = abs(abs(q.y) - 0.12);
+    float paint = smoothstep(0.082, 0.070, lane) * smoothstep(0.34, 0.52, 0.55 * wear + 0.45 * broad + 0.10);
+    c = mix(c, vec3(0.44, 0.43, 0.40) * (0.80 + 0.3 * wear), 0.82 * paint);
+    bool upper = q.y > 0.0;
+    float turn = a - (upper ? 2.45 : -1.45);                       // where neither the ice nor the boxes sit
+    turn -= 6.2831853 * floor(turn / 6.2831853 + 0.5);
+    float ink = smoothstep(px / 0.105, -px / 0.105, number02(vec2(-turn * 0.196, q.y - (upper ? 0.12 : -0.12)) / 0.105));
+    c = mix(c, vec3(0.040, 0.038, 0.040), ink * paint * 0.94);
+    // Panels, and a painted ring of warning.
+    float seams = min(abs(fract(a * 6.0 / 6.2831853 + 0.21) - 0.5) * 6.2831853 / 6.0 * 0.196, abs(abs(q.y) - 0.395));
+    c *= mix(0.35, 1.0, smoothstep(0.0, 0.0028 + px, seams));
+    float ring = smoothstep(0.016, 0.013, abs(q.y + 0.355));
+    c = mix(c, mix(vec3(0.33, 0.17, 0.035), vec3(0.03), step(0.5, fract(a * 11.0 / 6.2831853 + q.y * 14.0))), ring * smoothstep(0.30, 0.5, wear + 0.15));
+  }
+  // Bolts around the ribs.
+  float nearest = min(abs(q.y - 0.24), min(abs(q.y), abs(q.y + 0.24)));
+  if (rim || nearest < 0.045) {
+    vec2 bolt = vec2((fract(a * 24.0 / 6.2831853) - 0.5) * 6.2831853 / 24.0 * r, min(abs(nearest - 0.018), abs(r - 0.250)));
+    float head = smoothstep(0.0075 + px, 0.0065, length(bolt));
+    c = mix(c, vec3(0.19, 0.185, 0.175), head * 0.8);
+    c *= mix(1.0, 0.45, smoothstep(0.012, 0.0085, length(bolt)) * (1.0 - head));
+    bright = max(bright, 0.5 * head);
+  }
+  // Scratched to the bare metal, mostly along the way it flew.
+  float scratch = smoothstep(0.90, 0.97, noise3(vec3(a * 26.0, q.y * 3.0, r * 9.0))) + smoothstep(0.93, 0.985, noise3(vec3(q.x * 90.0 + q.y * 30.0, q.z * 14.0, 4.0)));
+  c = mix(c, vec3(0.27, 0.262, 0.25), 0.55 * clamp(scratch, 0.0, 1.0));
+  return vec4(c, max(bright, 0.6 * clamp(scratch, 0.0, 1.0)));
+}
 
 vec2 mapBeacon(vec3 q) {
   float body = sdCylinderY(q, 0.185, 0.43) - 0.012;
@@ -280,7 +333,7 @@ vec2 mapBeacon(vec3 q) {
   }
 
   // ONE small, rugged recessed warm-amber navigation strobe LED on side bulkhead
-  float led = length(q - STROBE_LOCAL) - 0.024;
+  float led = min(length(q - STROBE_LOCAL), length(q - STROBE_OTHER)) - 0.024;
   if (led < d) {
     d = led;
     matId = 3.0;
@@ -298,7 +351,9 @@ void main() {
   float dist = length(uAt.xyz);
   float here = uAhead.w;
   mat3 axes = ownAxes();
-  vec3 lampAt = uAt.xyz + axes * (STROBE_LOCAL * R);
+  // Of its two lamps the one that is towards us.
+  vec3 lampA = axes * (STROBE_LOCAL * R), lampB = axes * (STROBE_OTHER * R);
+  vec3 lampAt = uAt.xyz + (dot(lampA, uAt.xyz) < dot(lampB, uAt.xyz) ? lampA : lampB);
   vec3 amber = vec3(1.0, 0.44, 0.10);
 
   // From far off, a spark that blinks twice.
@@ -346,11 +401,9 @@ void main() {
         float grain = noise3(q * 60.0);
         col = vec3(0.62, 0.66, 0.70) * (0.72 + 0.5 * grain) * light + glint * 0.10;
       } else {
-        float wear = noise3(q * 34.0);
-        float seam = smoothstep(0.010, 0.003, abs(fract(q.y * 4.2) - 0.5));
-        vec3 metal = mix(vec3(0.115, 0.112, 0.108), vec3(0.052, 0.050, 0.050), clamp(seam + 0.8 * wear - 0.2, 0.0, 1.0));
+        vec4 metal = plate(q, uPixel * t / R);
         // Bare metal gives the lamp back where it faces it, and hardly at all beside.
-        col = metal * (light - 0.55 * lampOn(p, n)) + glint * 0.16 + lampOn(p, n) * (0.09 + 0.10 * wear) * pow(max(dot(n, -rd), 0.0), 9.0);
+        col = metal.rgb * (light - 0.30 * lampOn(p, n)) + glint * (0.14 + 0.5 * metal.w) + lampOn(p, n) * (0.05 + 0.30 * metal.w) * pow(max(dot(n, -rd), 0.0), 9.0);
       }
       cover = here;
     }
