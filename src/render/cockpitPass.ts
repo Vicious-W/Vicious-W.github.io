@@ -5,7 +5,7 @@
 // Aesthetic: utilitarian aerospace / deep-submersible hardware (matte anodized titanium & carbon composite,
 // planar chamfered facets, recessed bezels, crisp 1-2px P31 radar phosphor green, zero cartoon/plastic look).
 
-import { keyLight } from '../world/chart';
+import { NIGHT, keyLight } from '../world/chart';
 import { FULLSCREEN_VERT, UniformCache, createProgram, early } from '../core/gl';
 import { Vec3, clamp, cross3, dot3, lerp, normalize3, smoothstep } from '../core/math';
 import { PLANET_RADIUS_KM } from '../world/atmosphereConfig';
@@ -53,8 +53,9 @@ export function inCraft(tel: ShipTelemetry, d: Vec3): Vec3 {
 
 /** The steady light that falls into the cabin at a height: the rings' and the sky's, the hollow's, the fire's. */
 export function lightFromOutside(pos: Vec3, altKm: number, cloud: number, calm: boolean): { above: Vec3; below: Vec3 } {
-  // By day there is the sun, and all the bright cloud.
-  const day = keyLight(pos).day * smoothstep(-20, 60, altKm);
+  // By day there is the sun, and all the bright cloud: from every side, in a ball of glass, and red at dusk.
+  const { colour } = keyLight(pos), night = NIGHT;
+  const day = colour.map((c, n) => Math.max(0, c - night[n]) * smoothstep(-20, 60, altKm)) as Vec3;
   const at: [number, Vec3, Vec3][] = [
     // height, from above, from below
     [90000, [0.016, 0.018, 0.024], [0.010, 0.011, 0.014]],
@@ -76,8 +77,8 @@ export function lightFromOutside(pos: Vec3, altKm: number, cloud: number, calm: 
   const s = (h: number) => Math.sign(h) * Math.log1p(Math.abs(h) / 60);
   const f = clamp((s(altKm) - s(h0)) / (s(h1) - s(h0)), 0, 1);
   const k = calm ? 0.16 : 1 + 0.45 * clamp(cloud, 0, 1);
-  const mix = (a: Vec3, b: Vec3, sun: number): Vec3 => [lerp(a[0], b[0], f) * k + sun, lerp(a[1], b[1], f) * k + sun, lerp(a[2], b[2], f) * k + sun * 1.04];
-  return { above: mix(a0, a1, 0.40 * day), below: mix(b0, b1, 0.26 * day) };
+  const mix = (a: Vec3, b: Vec3, sun: number): Vec3 => [0, 1, 2].map((n) => lerp(a[n], b[n], f) * k + sun * day[n]) as Vec3;
+  return { above: mix(a0, a1, 0.78), below: mix(b0, b1, 0.56) };
 }
 
 /** Plain shapes, by signed distance. */
@@ -945,6 +946,12 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
   float hemi = 0.5 + 0.5 * n.y;
   vec3 ambSky = mix(uFromBelow, uFromAbove, hemi);
   vec3 col = albedo * ambSky * ao;
+  // A few hundredths of what is around are thrown back by the blackest surface: by day it is a grey one.
+  float broad = smoothstep(0.06, 0.45, uFromAbove.g);
+  if (broad > 0.0) {
+    float glance = pow(1.0 - max(dot(n, v), 0.0), 4.0) * (1.0 - 0.6 * rough);
+    col += (f0 + 0.10 * glance) * mix(uFromBelow, uFromAbove, smoothstep(-0.7, 0.7, reflect(-v, n).y)) * broad * (0.35 + 0.65 * ao);
+  }
 
   // 2. Subtle localized Gravity Core thermal glow (strictly confined around floor louvers!)
   vec3 toCore = (CORE_POS + vec3(0.0, 0.04, 0.0)) - p;

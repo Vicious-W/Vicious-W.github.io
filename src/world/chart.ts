@@ -141,7 +141,8 @@ export const chart = {
 const SUN: Vec3 = normalize3([-0.74, -0.34, -0.58]);
 /** The rings' light at the first dive. */
 const RINGS: Vec3 = [-0.3511, 0.8716, -0.3423];
-const NIGHT: Vec3 = [0.078, 0.09, 0.116];
+/** What falls on the clouds by night, from the rings and the sky. */
+export const NIGHT: Vec3 = [0.078, 0.09, 0.116];
 
 export interface KeyLight {
   /** Towards it, on the map in use. */
