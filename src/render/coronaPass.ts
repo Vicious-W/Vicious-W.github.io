@@ -20,6 +20,9 @@ out vec2 vLight;
 flat out float vThread;
 
 void main() {
+  // A piece that reaches behind the eye is left out whole: with only some of its corners moved away it
+  // would be drawn out right across the view.
+  if (min(dot(aFrom, uForward), dot(aTo, uForward)) < 0.08) { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); return; }
   vec3 way = aTo - aFrom;
   float len = length(way);
   way /= max(len, 1e-6);
@@ -33,8 +36,7 @@ void main() {
   vLight = aLight;
   vThread = max(0.00062, uPixel * length(aFrom) * 0.62);
   vec3 q = vec3(dot(p, uRight), dot(p, uUp), dot(p, uForward));
-  gl_Position = vec4(q.xy / uLens, 0.0, max(q.z, 1e-4));
-  if (q.z < 0.02) gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+  gl_Position = vec4(q.xy / uLens, 0.0, q.z);
 }
 `;
 

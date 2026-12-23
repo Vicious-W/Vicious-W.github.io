@@ -66,6 +66,8 @@ declare global {
       jumpEvent: (eventId: ExplorationEventId) => void;
       triggerBlackout: () => void;
       triggerFlash: () => void;
+      /** Lightning leaping across ahead: how far off, how long, how much higher than the craft (km). */
+      bolt: (distKm: number, lengthKm?: number, upKm?: number) => void;
       setLook: (yawDeg: number, pitchDeg: number) => void;
       rotateCraft: (yawDeg: number, pitchDeg: number, rollDeg?: number) => void;
       levelHorizon: () => void;
@@ -464,6 +466,12 @@ function bootstrap(): void {
     triggerFlash: () => {
       const cam = flight.getCameraBasis();
       lightning.triggerShowcaseFlash(cam.eye, cam.forward);
+    },
+    bolt: (distKm: number, lengthKm = 24, upKm = 2) => {
+      const cam = flight.getCameraBasis();
+      const mid = add3(cam.eye, add3(scale3(cam.forward, distKm), scale3(cam.up, upKm)));
+      const half = add3(scale3(cam.right, lengthKm * 0.42), scale3(cam.up, lengthKm * 0.27));
+      lightning.strikeBetween(add3(mid, half), sub3(mid, half), cam.eye, cam.forward);
     },
     setLook: (yawDeg: number, pitchDeg: number) => {
       flight.lookYawOffset = (yawDeg * Math.PI) / 180;

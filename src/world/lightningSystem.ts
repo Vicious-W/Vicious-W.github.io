@@ -11,17 +11,20 @@ import { LightningAudioEvent } from './shipState';
 
 export const MAX_VOLUMETRIC_FLASHES = 4;
 export const FAR_FLICKERS = 5;
-export const MAX_BOLT_SEGMENTS = 1600;
+
+/** Pieces of a channel, as the card gets them: from (3) and when the leader is there (s), to (3) and when, light, rank. */
+export const CHANNEL_WORDS = 10;
+export const MAX_CHANNEL_PIECES = 3600;
 
 /** How deep in cloud (km) a strike may start: covered, yet near enough to the face to light it. */
 const SEAT: readonly [number, number] = [1.5, 9.0];
 const POOL = 72;
 
-export interface BoltSegment {
-  a: Vec3;
-  b: Vec3;
-  thickness: number;
-  brightness: number;
+/** One lightning's channel in the world, km. Its rank: 0 for the channel itself, towards 1 for its last twigs. */
+export interface Channel {
+  id: number;
+  data: Float32Array;
+  count: number;
 }
 
 export interface LightningFlash {
@@ -40,8 +43,10 @@ export interface LightningFlash {
   /** What keeps glowing between the strokes, 0..1. */
   ember: number;
   intensity: number;
-  hasBolt: boolean;
-  boltSegments: BoltSegment[];
+  /** The channel, where it leaps through clear air; the time its leader needs to get across; its light now. */
+  channel: Channel | null;
+  leader: number;
+  glow: { trunk: number; twigs: number };
   /** Whether the volume of its light has been worked out. */
   lit: boolean;
 }
@@ -92,18 +97,12 @@ export class LightningSystem {
   readonly farPosData = new Float32Array(FAR_FLICKERS * 4);
   readonly farColorData = new Float32Array(FAR_FLICKERS * 4);
 
-  readonly segStart = new Float32Array(MAX_BOLT_SEGMENTS * 3);
-  readonly segEnd = new Float32Array(MAX_BOLT_SEGMENTS * 3);
-  readonly segColor = new Float32Array(MAX_BOLT_SEGMENTS * 3);
-  readonly segParams = new Float32Array(MAX_BOLT_SEGMENTS * 2);
-  activeSegmentCount = 0;
-
   constructor() {
     for (let i = 0; i < MAX_VOLUMETRIC_FLASHES; i++) {
       this.flashes.push({
         active: false, pos: [0, 0, 0], endPos: [0, 0, 0], color: [0.6, 0.78, 1.0], radius: 40, peakPower: 0,
-        age: 0, duration: 0.5, strokes: [], strokeWeights: [], ember: 0, intensity: 0, hasBolt: false,
-        boltSegments: [], lit: false,
+        age: 0, duration: 0.5, strokes: [], strokeWeights: [], ember: 0, intensity: 0, channel: null, leader: 0,
+        glow: { trunk: 0, twigs: 0 }, lit: false,
       });
     }
   }
@@ -189,6 +188,11 @@ export class LightningSystem {
     f.duration = 1.75;
   }
 
+  /** A channel between two places (world km), for looking at it. */
+  strikeBetween(from: Vec3, to: Vec3, camPos: Vec3, camForward: Vec3): void {
+    this.light(worldToLocal(from), worldToLocal(to), 4, 46, true, camPos, camForward);
+  }
+
   private hue(altKm: number): Vec3 {
     const r = this.rand();
     if (altKm > 30) return r < 0.7 ? [0.62, 0.78, 1.0] : r < 0.9 ? [0.70, 0.80, 1.0] : [0.62, 0.62, 1.0];
@@ -256,7 +260,9 @@ export class LightningSystem {
 
     const strokes: number[] = [];
     const weights: number[] = [];
-    let t = 0;
+    // The leader feels its way across first; then the strokes run through the channel it has made.
+    const leader = visible ? 0.02 + 0.0018 * len3(sub3(to, from)) : 0;
+    let t = leader;
     const count = 1 + Math.floor(this.between(1, 4.6));
     for (let i = 0; i < count; i++) {
       strokes.push(t);
@@ -276,8 +282,9 @@ export class LightningSystem {
     slot.strokeWeights = weights;
     slot.ember = this.rand() < 0.35 ? this.between(0.10, 0.26) : 0.03;
     slot.intensity = 0;
-    slot.hasBolt = visible;
-    slot.boltSegments = visible ? this.channel(localToWorld(from), localToWorld(to)) : [];
+    slot.leader = leader;
+    slot.channel = visible ? this.channel(localToWorld(from), localToWorld(to), leader, camPos) : null;
+    slot.glow = { trunk: 0, twigs: 0 };
 
     const w = localToWorld(from);
     const alt = getSphericalAltKm(camPos);
@@ -294,35 +301,73 @@ export class LightningSystem {
     return slot;
   }
 
-  /** A forked channel between two places, by breaking a line again and again. */
-  private channel(start: Vec3, end: Vec3): BoltSegment[] {
-    const out: BoltSegment[] = [];
-    const grow = (a: Vec3, b: Vec3, depth: number, thickness: number, brightness: number, bend: number) => {
-      if (out.length >= 380) return;
-      const along = sub3(b, a);
-      const len = len3(along);
-      if (depth <= 0 || len < 0.25) {
-        out.push({ a, b, thickness, brightness });
+  private gauss(): number {
+    return Math.sqrt(-2 * Math.log(1 - this.rand() * 0.9999)) * Math.cos(6.2831853 * this.rand());
+  }
+
+  /**
+   * A forked channel between two places. A line is broken again and again, bent as much at every size as at
+   * any other, down to pieces too short to be told apart from where the craft is: nothing of it is straight.
+   */
+  private channel(start: Vec3, end: Vec3, leader: number, eye: Vec3): Channel {
+    const data = new Float32Array(MAX_CHANNEL_PIECES * CHANNEL_WORDS);
+    let n = 0;
+    const whole = len3(sub3(end, start));
+
+    const bend = (a: Vec3, b: Vec3, out: Vec3[], room: number): void => {
+      const way = sub3(b, a);
+      const len = len3(way);
+      const far = Math.max(1.2, len3(sub3(scale3(add3(a, b), 0.5), eye)) - len * 0.5);
+      if (len < far * 0.0042 || len < 0.006 || room <= 0) {
+        out.push(b);
         return;
       }
-      const dir = normalize3(along);
-      const ref: Vec3 = Math.abs(dir[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-      const u = normalize3(cross3(dir, ref));
+      const dir = scale3(way, 1 / len);
+      const u = normalize3(cross3(dir, Math.abs(dir[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
       const v = cross3(dir, u);
-      const mid = add3(
-        add3(scale3(add3(a, b), 0.5), scale3(u, (this.rand() - 0.5) * len * bend)),
-        scale3(v, (this.rand() - 0.5) * len * bend)
-      );
-      grow(a, mid, depth - 1, thickness, brightness, bend * 0.95);
-      grow(mid, b, depth - 1, thickness * 0.94, brightness * 0.95, bend * 0.95);
-      if (depth >= 2 && thickness > 0.2 && this.rand() < 0.42) {
-        const side = this.between(-1.2, 1.2);
-        const fork = normalize3(add3(scale3(dir, 0.75), add3(scale3(u, Math.sin(side) * 0.8), scale3(v, Math.cos(side) * 0.55))));
-        grow(mid, add3(mid, scale3(fork, len * this.between(0.3, 0.8))), depth - 2, thickness * 0.42, brightness * 0.5, bend * 1.15);
+      // Now and then it turns off sharply.
+      const k = len * (this.rand() < 0.09 ? 0.21 : 0.098);
+      const at = 0.5 + 0.16 * (this.rand() - 0.5);
+      const mid = add3(add3(a, scale3(way, at)), add3(scale3(u, this.gauss() * k), scale3(v, this.gauss() * k)));
+      bend(a, mid, out, room - 1);
+      bend(mid, b, out, room - 1);
+    };
+
+    const grow = (from: Vec3, to: Vec3, rank: number, light: number, t0: number, t1: number): void => {
+      const points: Vec3[] = [from];
+      bend(from, to, points, 14);
+      const last = points.length - 1;
+      const taper = rank === 0 ? 0.12 : 1; // a twig thins out to nothing
+      for (let i = 0; i < last && n < MAX_CHANNEL_PIECES; i++) {
+        const a = points[i], b = points[i + 1];
+        const x = i / last;
+        data.set([
+          a[0], a[1], a[2], t0 + (t1 - t0) * x, b[0], b[1], b[2], t0 + (t1 - t0) * (i + 1) / last,
+          light * (1 - taper * x) ** 0.8, Math.min(1, rank / 3),
+        ], n++ * CHANNEL_WORDS);
+      }
+      if (rank >= 3) return;
+      // It forks where it goes on, seldom far, most of them near where it set out.
+      const length = len3(sub3(to, from));
+      const forks = rank === 0 ? 7 + Math.floor(9 * this.rand()) : Math.floor((rank === 1 ? 4.6 : 2.4) * this.rand() + 0.6 * length / (whole * 0.2));
+      for (let k = 0; k < forks; k++) {
+        const x = 0.04 + 0.90 * this.rand() ** 1.15;
+        const i = Math.min(last - 1, Math.floor(x * last));
+        const step = Math.max(1, Math.round(last / 14));
+        const here = points[i];
+        const ahead = normalize3(sub3(points[Math.min(last, i + step)], points[Math.max(0, i - step)]));
+        const u = normalize3(cross3(ahead, Math.abs(ahead[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
+        const v = cross3(ahead, u);
+        const open = 0.35 + 0.65 * this.rand();
+        const turn = 6.2831853 * this.rand();
+        const way = add3(scale3(ahead, Math.cos(open)), scale3(add3(scale3(u, Math.cos(turn)), scale3(v, Math.sin(turn))), Math.sin(open)));
+        const reach = Math.min(0.5, 0.055 * (0.06 + 0.94 * this.rand()) ** -0.75) * (rank === 0 ? whole : length * 1.6) * (1 - 0.5 * x);
+        const at = t0 + (t1 - t0) * x;
+        grow(here, add3(here, scale3(way, reach)), rank + 1, light * (0.30 + 0.35 * this.rand()), at, at + (t1 - t0) * Math.min(0.8, (1.3 * reach) / Math.max(length, 1e-3)));
       }
     };
-    grow(start, end, 6, 1, 1, 0.34);
-    return out;
+    grow(start, end, 0, 1, 0, leader);
+    return { id: this.nextEventId, data, count: n };
   }
 
   drainAudioEvents(): LightningAudioEvent[] {
@@ -364,7 +409,6 @@ export class LightningSystem {
     let sum = 0;
     let nearest = 0;
     let from: Vec3 = [0, 0, 0];
-    this.activeSegmentCount = 0;
     for (let i = 0; i < MAX_VOLUMETRIC_FLASHES; i++) {
       const f = this.flashes[i];
       const o = i * 4;
@@ -372,6 +416,7 @@ export class LightningSystem {
       if (!f.active || f.age >= f.duration || this.suppressed || alt > 260 || alt < -190) {
         f.active = false;
         f.intensity = 0;
+        f.channel = null;
         this.posRadiusData[o + 3] = 0;
         this.localPosData[o + 3] = 1;
         this.colorPowerData[o + 3] = 0;
@@ -384,7 +429,13 @@ export class LightningSystem {
       }
       const after = f.strokes[f.strokes.length - 1];
       const ember = f.ember * Math.max(0, 1 - Math.max(0, f.age - after) / (f.duration - after));
-      env = Math.max(env, ember * (0.75 + 0.25 * Math.sin(f.age * 61 + i * 2)));
+      env = Math.max(env, f.age < f.leader ? 0 : ember * (0.75 + 0.25 * Math.sin(f.age * 61 + i * 2)));
+      // Its twigs burn with the first stroke only; what follows runs through the channel alone.
+      const first = f.age - f.strokes[0];
+      f.glow.trunk = env;
+      f.glow.twigs = first >= 0 ? Math.min(1, first / 0.010) * Math.exp(-first * 22) * f.strokeWeights[0] + 0.07 * env : 0;
+      // While the leader gropes its way there is only a glimmer.
+      if (f.age < f.leader) env = 0.05 * (f.age / f.leader);
       f.intensity = env * f.peakPower;
       sum += f.intensity;
 
@@ -401,18 +452,6 @@ export class LightningSystem {
       this.localEndData.set([f.endPos[0], f.endPos[1], f.endPos[2], 0], o);
       this.colorPowerData.set([f.color[0], f.color[1], f.color[2], f.intensity], o);
 
-      if (f.hasBolt && env > 0.02) {
-        for (const seg of f.boltSegments) {
-          const k = this.activeSegmentCount;
-          if (k >= MAX_BOLT_SEGMENTS) break;
-          this.segStart.set(seg.a, k * 3);
-          this.segEnd.set(seg.b, k * 3);
-          this.segColor.set(f.color, k * 3);
-          this.segParams[k * 2] = seg.thickness;
-          this.segParams[k * 2 + 1] = seg.brightness * env;
-          this.activeSegmentCount++;
-        }
-      }
     }
     this.totalEnergy = sum;
     this.flashDelta = Math.abs(sum - before);

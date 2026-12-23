@@ -269,8 +269,9 @@ vec3 deepGlow(float h) {
   return c * uDeep * (0.30 + 0.70 * smoothstep(66.0, 0.0, h)) * DROWNED(h);
 }
 
-// The light of the four lightnings at a point of cloud or haze. "towards" is the way to the strongest.
-vec3 flashLight(vec3 q, vec3 rd, out vec3 towards) {
+// The light of the four lightnings at a point of cloud or haze. "towards" is the way to the strongest. For
+// a stride through haze, "stride" is where it begins and ends along the ray, seen from the point.
+vec3 flashLight(vec3 q, vec3 rd, vec2 stride, out vec3 towards) {
   vec4 through = textureLod(uFlashVol, vec3(q.x, q.z, q.y - ${n1(FIELD.bottom)}) * FIELD_INV, 0.0);
   vec3 sum = vec3(0.0);
   float most = 0.0;
@@ -289,7 +290,13 @@ vec3 flashLight(vec3 q, vec3 rd, out vec3 towards) {
     float mu = dot(rd, to) / sqrt(d2 + 1e-4);
     // Straight through, scattered a few times, scattered many times.
     float got = s2 * s2 * (0.45 + 0.55 * hg(mu, 0.55)) + 0.42 * s2 * (0.7 + 0.3 * hg(mu, 0.25)) + 0.16 * s;
-    got *= power * window * window / (1.0 + d2 / (reach * reach * 0.10));
+    float c2 = reach * reach * 0.10, near = c2 / (c2 + d2), span = stride.y - stride.x;
+    if (span > 0.5) {
+      // What the whole stride gets on the average: worked out, not guessed from one point.
+      float over = dot(to, rd), h = sqrt(c2 + max(d2 - over * over, 0.0));
+      near = c2 / (h * span) * (atan((stride.y - over) / h) - atan((stride.x - over) / h));
+    }
+    got *= power * window * window * near;
     if (uBeing.w > 0.0) {
       // Its shadow, and the light that comes through between the threads.
       vec3 n = vec3(-uBeingAxis.z, 0.0, uBeingAxis.x);
@@ -367,7 +374,7 @@ void main() {
   vec3 sky = vec3(0.0), deep = vec3(0.0), flash = vec3(0.0), beyond = vec3(0.0), albedo = vec3(1.0), air = vec3(0.0);
   float g0 = 0.5, g1 = 0.5, open = 1.0;
   int inside = 0;
-  bool asked = false;
+  float asked = -1e3;           // how far along that was
 
   for (int i = 0; i < 84; i++) {
     if (t > end || through < 0.015) break;
@@ -411,14 +418,18 @@ void main() {
 
     bool cloud = body > 0.0;
     if (cloud) inside++; else inside = 0;
-    if (!asked || (cloud ? (inside < 3 || (i & 1) == 0) : ds > 1.8)) {
-      asked = true;
-      vec3 L = lightAt(q);
+    if (cloud ? (inside < 3 || (i & 1) == 0) : t + ds - asked > 1.8) {
+      asked = t;
+      // A long stride through clear air is lit as some place along it is, another one every time: asked
+      // where it sets out, every change in the number of strides would show as a line across the sky.
+      float some = cloud ? 0.0 : ds * fract(rnd.z + float(i) * 0.61803399);
+      vec3 p = cloud ? q : toLocal(uCamPos + rd * (t + some));
+      vec3 L = lightAt(p);
       vec3 towards = vec3(0.0, 1.0, 0.0);
-      flash = uFlashOn == 1 ? flashLight(q, rd, towards) : vec3(0.0);
-      beyond = farLight(q);
+      flash = uFlashOn == 1 ? flashLight(p, rd, cloud ? vec2(0.0) : vec2(-some, ds - some), towards) : vec3(0.0);
+      beyond = farLight(p);
       sky = uKeyLight * L.r;
-      deep = deepGlow(q.y) * L.g;
+      deep = deepGlow(p.y) * L.g;
       open = L.b;
       if (cloud) {
         albedo = mix(vec3(0.94, 0.98, 1.04), vec3(1.12, 0.88, 0.70), f.z) * mix(1.0, 0.80, smoothstep(-20.0, -60.0, q.y));
@@ -428,7 +439,7 @@ void main() {
         g1 = uFlashOn == 1 ? 0.5 + (f.x - fieldAt(q + towards * 5.0).x) / 8.0 : 0.5;
       }
       // Haze scatters less of a lamp's light back, more of what lies behind it.
-      air = sky * 0.55 + deep * 0.9 + vec3(0.0030, 0.0040, 0.0060) * DROWNED(q.y) + beyond * 0.5;
+      air = sky * 0.55 + deep * 0.9 + vec3(0.0030, 0.0040, 0.0060) * DROWNED(p.y) + beyond * 0.5;
     }
     vec3 lit = air * seen + flash * (0.55 * seenFlash);
     if (cloud) {

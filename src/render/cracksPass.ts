@@ -22,7 +22,10 @@ flat out vec4 vMore;
 flat out float vWide;
 
 void main() {
-  if (aOuter0.w > uLevel) { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); return; }
+  // Not there yet; or it reaches behind the eye: then it is left out whole, or it would be drawn out
+  // right across the view.
+  float nearest = min(min(dot(aOuter0.xyz, uForward), dot(aOuter1.xyz, uForward)), min(dot(aInner0.xyz, uForward), dot(aInner1.xyz, uForward)));
+  if (aOuter0.w > uLevel || nearest < 0.08) { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); return; }
   vec3 outer = mix(aOuter0.xyz, aOuter1.xyz, aCorner.x), inner = mix(aInner0.xyz, aInner1.xyz, aCorner.x);
   vec3 p = mix(outer, inner, aCorner.y);
   vec3 way = normalize(aOuter1.xyz - aOuter0.xyz);
@@ -39,7 +42,7 @@ void main() {
   vAt = vec2(aInner0.w + aCorner.x * 0.021, aCorner.y);
   vMore = vec4(aOuter0.w, aOuter1.w, aInner1.w, aInner0.w);
   vec3 q = vec3(dot(p, uRight), dot(p, uUp), dot(p, uForward));
-  gl_Position = q.z < 0.02 ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(q.xy / uLens, 0.0, q.z);
+  gl_Position = vec4(q.xy / uLens, 0.0, q.z);
 }
 `;
 
