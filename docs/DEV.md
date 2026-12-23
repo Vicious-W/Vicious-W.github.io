@@ -4,7 +4,7 @@
 
 ## 没有写给 M. A 的设计
 
-- **源头是一个出口**（`src/world/gate.ts`）。它的球面里看到的是旅程起点的真实星空，每帧现画。自动导航只停在 29 公里外；自己飞进去，会从起点那片星空出来，朝向和速度都连续。起点背后其实一直有另一个出口，开头几秒回头能看见。
+- **源头是一个出口**（`src/world/gate.ts`）。它的球面里看到的是旅程起点的真实星空，每帧现画。自动导航只停在 29 公里外；自己飞进去，会从起点那片星空出来，朝向和速度都连续。60 公里以外它一直悄悄转向来者（`facing`），所以不管从哪个方向进去，里面看到的、出来面对的都是巨行星。起点背后其实一直有另一个出口，开头几秒回头能看见。
 - 每穿过一次，`director.turns` 加一：前方多出一盏总在更低处的琥珀色灯；李君的空球舱旁边多一只绿灯的空球舱（最多三只）；手记多出「同一片星空」「另一只球舱」。
 - 调试：`?event=pod&turns=2`。
 
@@ -15,16 +15,19 @@
 | 位置 | 内容 |
 | --- | --- |
 | `src/main.ts` | 网址参数、每帧顺序：`simulate`（飞行→导演→闪电→压力→裂纹、电晕）→ `present`（画、问云、声音、手记）；`window.__NF` 给工具用 |
-| `src/world/chart.ts` | 云的平面图只在极点附近有效，所以人飞到哪里就把整个空间转到极点；`place()`/`where()` 在行星坐标和当前坐标之间换算；昼夜的主光也在这里 |
+| `src/world/chart.ts` | 云的平面图只在极点附近有效，所以人飞到哪里就把整个空间转到极点；`place()`/`where()` 在行星坐标和当前坐标之间换算；`shift` 是云的花纹平面上的位置，换图时接着用，所以周围的云不变、各地的云都不同；昼夜的主光也在这里 |
 | `src/world/cloudField.ts` | 云的形状：离云边的距离场（峡谷、空洞、云柱、竖井、气旋） |
 | `src/render/atmospherePass.ts` | 云的体积、光照体积、步进、时间重建、读回探针 |
-| `src/render/skyPass.ts`、`src/world/planetPaint.ts` | 星空、光环、从外面看的巨行星 |
+| `src/render/cloudTops.ts` | 飞船周围 8000 公里的云顶高度图（和体积云同一个云场）：远处和低轨道的云由它给步进用 |
+| `src/render/skyPass.ts`、`src/world/planetPaint.ts` | 星空、光环（远看）、从外面看的巨行星；两极的气旋圈 |
+| `src/world/rings.ts`、`src/render/ringPass.ts` | 光环的疏密、近处的冰块；飞船接近时自动慢下来 |
 | `src/render/abyssPass.ts` | 云层以下的氢；花纹大小跟着速度变 |
 | `src/render/entityPass.ts`、`gateSky.ts` | 异常体、空球舱、源头 |
 | `src/world/explorationDirector.ts` | 什么时候发生什么 |
-| `src/world/lightningSystem.ts`、`src/render/boltPass.ts` | 闪电从探针确认过的云里起落 |
+| `src/world/lightningSystem.ts`、`src/render/boltPass.ts` | 闪电从探针确认过的云里起落；通道一次长成、直接交给显卡，先有先驱再有回击 |
 | `src/world/corona.ts`、`cracks.ts`、`src/render/coronaPass.ts`、`cracksPass.ts`、`glassWeatherPass.ts` | 玻璃上的电晕、裂纹、水 |
-| `src/render/cockpitPass.ts`、`holoGlobePass.ts` | 座舱、立体星图 |
+| `src/render/cockpitPass.ts`、`holoGlobePass.ts`、`mapRelief.ts` | 座舱、立体星图、星图放大后的真实云海地形 |
+| `src/render/compositePass.ts` | 合成、泛光、调色；玻璃碎裂的一瞬（`breaking`） |
 | `src/audio/` | `craftSound.ts` 音频线程上的持续声音；`forge.ts` 后台合成的单个声音；`soundEngine.ts` 决定何时、从哪边响 |
 
 `craftSound.ts` 和 `forge.ts` 的主函数会把自己的源码交给别的线程运行，里面不能引用外面的任何东西。
@@ -33,6 +36,9 @@
 
 | 命令 | 用途 |
 | --- | --- |
+| `node tools/hand.mjs serve --query="layer=storm"`（放后台），再 `node tools/hand.mjs "turn 300 -80 1; hold KeyW 3; wait 5" --every=1` | **亲手玩**：真实的键鼠，两次动作之间时间停住，可以看图再决定下一步。大多数问题只有这样才看得到 |
+| `node tools/chaos.mjs --seconds=48` | 几个地方同时乱按乱拖，报告异常，留一张总览图 |
+| `node tools/ground.mjs --over=8000,3000,900,300 --sites=dive,red,day,polar` | 从不同高度看行星各处 |
 | `node tools/journey.mjs` | 整段旅程连续播放、每帧都画，每隔几秒一张，附事件时间表（约两分钟，放后台） |
 | `node tools/tour.mjs --query="layer=abyss" --from=0 --to=60 --every=4` | 某一段，多个浏览器并行 |
 | `node tools/views.mjs 名字 "at=x,高度,z&head=度&tilt=度" ... --extra=""` | 任意位置的静止画面 |
@@ -52,5 +58,9 @@
 - 自动导航接近目标时，跟随物（光球）要先随飞船平移再收拢间距，否则永远落后一大截。
 - 声音的共振器要按 `sin(频率)` 归一，不然低频会大上几十分贝。
 - 可见窗口必须在最前面，否则 Chrome 把动画限到每秒一两帧。
+- 自动导航走得漂亮不等于好玩：离开航线的地方（行星别处、光环、两极、手动接近中继）都要亲手去一遍。
+- 顶点落在眼睛后面时要整段剔除，不能只挪走一个顶点，否则三角形会横穿画面。
+- 环光是很宽的灯：夜面的云不能有硬浮雕，否则像树皮、像岩石。
+- 长步子穿过晴空时，光要按整段来算（`flashLight` 的 `stride`），只在起点取一次会出现弧形接缝。
 - 着色器第一次真正用来画的时候还会再停几百毫秒，所以第二帧（还是黑屏）把所有东西各画一个像素（`rehearse`、`everyone`）。云的体积从 1100 公里高度起每帧填一点。
 - 着色器在启动时一起提交编译（`early`/`startPrograms`），新增着色器记得登记，否则首次启动会慢几秒。
