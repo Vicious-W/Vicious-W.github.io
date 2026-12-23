@@ -14,12 +14,14 @@ import {
   startPrograms,
 } from '../core/gl';
 import {
-  damp,
   Vec3,
+  add3,
+  damp,
   len3,
   mat4FromBasis,
   mat4Multiply,
   mat4Perspective,
+  normalize3,
   scale3,
   smoothstep,
   sub3,
@@ -112,6 +114,8 @@ export class NightFlightRenderer {
   private stainTo: Vec3 = [1, 1, 1];
   /** The work light under the seat: it comes on by itself beside what people left behind. */
   private lamp: { dir: Vec3; level: number } = { dir: [0, 0, -1], level: 0 };
+  /** Which way the craft goes, smoothed: the ice of the rings gives way before it. */
+  private way: Vec3 = [0, 0, -1];
   /** How much of the clouds' relief shows (see chart.seam). */
   private shown = 1;
   private dazzled = 0;
@@ -309,6 +313,9 @@ export class NightFlightRenderer {
     const key = keyLight(cam.eye);
     const lit = flight.lampOn();
     if (lit) this.lamp.dir = lit;
+    // Slowly or standing it is where the nose points.
+    const going = add3(flight.vel, scale3(flight.craftForward, 0.004));
+    this.way = normalize3(this.way.map((w, k) => damp(w, going[k] / Math.max(len3(going), 1e-9), 2.2, telemetry.dt)) as Vec3);
     this.lamp.level = damp(this.lamp.level, lit ? telemetry.gravityCorePower : 0, 1.6, telemetry.dt);
     this.stain = this.stain.map((c, k) => damp(c, this.stainTo[k], 0.8, telemetry.dt)) as Vec3;
     // It sinks as fast as the seam comes nearer, and rises again in its own time.
@@ -345,7 +352,7 @@ export class NightFlightRenderer {
       this.ringPass.render({
         at: ring, right: chart.out(cam.right), up: chart.out(cam.up), forward: chart.out(cam.forward), tanHalfFov: TAN_HALF_FOV, aspect,
         width: this.width, height: this.height, time: flight.elapsed, shapeTex: this.volumes.shapeTex3D,
-        toPlanet: scale3(upHere, -1), shine: (0.30 * lit ** 1.6) / ring.r ** 2,
+        way: chart.out(this.way), toPlanet: scale3(upHere, -1), shine: (0.30 * lit ** 1.6) / ring.r ** 2,
         glow: [0.02 * power + 0.55 * flight.beaconIntensity, 0.15 * power + 0.03 * flight.beaconIntensity, 0.065 * power + 0.02 * flight.beaconIntensity],
       }, !amongIce);
       gl.bindVertexArray(this.emptyVao);

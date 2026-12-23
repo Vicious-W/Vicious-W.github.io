@@ -50,6 +50,9 @@ uniform int uSide;                      // cells across
 uniform vec2 uRange;                    // blocks from .. to this distance
 uniform vec3 uRight, uUp, uForward;     // in the frame of the rings
 uniform vec2 uLens;
+uniform vec3 uWay;                      // the way the craft goes, in that frame
+uniform bool uFine;                     // a mesh fine enough to carry the shape's own slope
+out vec3 vFace;                         // which way the surface looks, before it was turned (if so)
 out vec3 vAt;                           // from the eye, in the frame of the rings, km
 out vec3 vDir;                          // on the block, before it was turned
 flat out mat3 vTurn;
@@ -64,6 +67,23 @@ uvec3 mixed(uvec3 v) {
   return v;
 }
 ${SHAPE_GLSL}
+// The same through a smooth curve, for the slope: along the straight lines the card draws between the texture's
+// points the light on a big block would break into steps.
+vec4 smoothTex(vec3 p) {
+  vec3 x = p * 128.0 - 0.5, f = fract(x);
+  x -= f;
+  vec3 k = 1.0 - f, w0 = k * k * k / 6.0, w3 = f * f * f / 6.0, w1 = 0.6666667 - f * f * (1.0 - 0.5 * f);
+  vec3 g0 = w0 + w1, g1 = 1.0 - g0;
+  vec3 a = (x - 0.5 + w1 / g0) / 128.0, b = (x + 1.5 + w3 / g1) / 128.0;
+  vec4 low = mix(mix(textureLod(uShapeTex, b, 0.0), textureLod(uShapeTex, vec3(a.x, b.yz), 0.0), g0.x),
+                 mix(textureLod(uShapeTex, vec3(b.x, a.y, b.z), 0.0), textureLod(uShapeTex, vec3(a.xy, b.z), 0.0), g0.x), g0.y);
+  vec4 high = mix(mix(textureLod(uShapeTex, vec3(b.xy, a.z), 0.0), textureLod(uShapeTex, vec3(a.x, b.y, a.z), 0.0), g0.x),
+                  mix(textureLod(uShapeTex, vec3(b.x, a.yz), 0.0), textureLod(uShapeTex, a, 0.0), g0.x), g0.y);
+  return mix(low, high, g0.z);
+}
+float smoothShape(vec3 n, vec3 seed) {
+  return 1.0 + clamp((smoothTex(n * 0.17 + seed).g - 0.5) * 1.45 + (smoothTex(n * 0.34 + seed * 1.7).r - 0.5) * 0.75, -0.5, 0.6);
+}
 vec3 dice(ivec2 c, int n) { return vec3(mixed(uvec3(c + 4194304, n)) >> 8u) / 16777215.0; }
 
 void main() {
@@ -82,15 +102,28 @@ void main() {
   float far = length(at);
   if (far < uRange.x || far >= uRange.y) return;
   size *= smoothstep(${f(RING_REACH_KM)}, ${f(RING_REACH_KM * 0.72)}, far);
-  // What would touch the glass is pushed aside.
-  float clear = size * 1.35 + 0.0042;
-  if (far < clear) at *= clear / max(far, 1e-6);
+  // What would touch the glass is pushed aside: it gives way before the craft gets there, goes round, and
+  // comes back behind it.
+  float clear = size * 1.8 + 0.0045, along = dot(at, uWay);
+  if (abs(along) < clear * 2.4) {
+    vec3 beside = at - uWay * along;
+    float off = length(beside), room = clear * pow(cos(1.5707963 * along / (clear * 2.4)), 2.0);
+    if (off < room) at = uWay * along + (off > 1e-5 ? beside / off : normalize(cross(uWay, vec3(d.y, d.z, c.x) - 0.5))) * room;
+  }
 
   // Its shape: long or flat, with great dents; then turned about.
   vec3 seed = c * 7.0 + d * 3.0;
   vec3 axes = 0.72 + 0.56 * vec3(d.y, d.z, c.x);
   vec3 n = aDir;
-  vec3 p = n * axes * shapeOf(n, seed);
+  float r = uFine ? smoothShape(n, seed) : shapeOf(n, seed);
+  vec3 p = n * axes * r;
+  vFace = vec3(0.0);
+  if (uFine) {
+    const float E = 0.05;
+    vec3 g = (vec3(smoothShape(normalize(n + vec3(E, 0.0, 0.0)), seed), smoothShape(normalize(n + vec3(0.0, E, 0.0)), seed), smoothShape(normalize(n + vec3(0.0, 0.0, E)), seed)) - r) / E;
+    g -= n * dot(g, n);
+    vFace = normalize((n * r - g) / axes);
+  }
   float w = uTime * (0.02 + 0.10 * c.y * c.y) + c.z * 6.2831853, s = sin(w), q = cos(w);
   vec3 ax = normalize(d * 2.0 - 1.0 + 1e-3);
   mat3 K = mat3(0.0, ax.z, -ax.y, -ax.z, 0.0, ax.x, ax.y, -ax.x, 0.0);
@@ -113,11 +146,13 @@ precision highp float;
 precision highp sampler3D;
 in vec3 vAt;
 in vec3 vDir;
+in vec3 vFace;
 flat in mat3 vTurn;
 flat in vec3 vSeed, vAxes;
 flat in vec4 vOwn;
 out vec4 fragColor;
 uniform sampler3D uShapeTex;
+uniform bool uFine;
 uniform float uSun, uDensity, uFlash;
 uniform vec3 uPlanetAt;                 // which way the planet is, and how much light it gives back
 uniform vec3 uGlow;                     // light from inside the cabin, on what is next to it
@@ -137,10 +172,14 @@ void main() {
   // Which way its surface faces: from its shape, not from the mesh.
   vec3 d = normalize(vDir);
   float r = shapeOf(d, vSeed);
-  const float E = 0.045;
-  vec3 g = (vec3(shapeOf(normalize(d + vec3(E, 0.0, 0.0)), vSeed), shapeOf(normalize(d + vec3(0.0, E, 0.0)), vSeed), shapeOf(normalize(d + vec3(0.0, 0.0, E)), vSeed)) - r) / E;
-  g -= d * dot(g, d);
-  vec3 n = normalize((d * r - g) / vAxes);
+  vec3 n;
+  if (uFine) n = normalize(vFace);
+  else {
+    const float E = 0.045;
+    vec3 g = (vec3(shapeOf(normalize(d + vec3(E, 0.0, 0.0)), vSeed), shapeOf(normalize(d + vec3(0.0, E, 0.0)), vSeed), shapeOf(normalize(d + vec3(0.0, 0.0, E)), vSeed)) - r) / E;
+    g -= d * dot(g, d);
+    n = normalize((d * r - g) / vAxes);
+  }
   // Its grain, in metres: boulders, stones, frost.
   vec3 m = d * r * vAxes * vOwn.x * 1000.0;
   float k1 = smoothstep(0.35, 0.10, pixel), k2 = smoothstep(0.075, 0.020, pixel), k3 = smoothstep(0.016, 0.004, pixel);
@@ -279,7 +318,7 @@ export class RingPass {
   /** Draws the ice into its own picture. Directions are in the planet's frame. */
   render(p: {
     at: RingPlace; right: Vec3; up: Vec3; forward: Vec3; tanHalfFov: number; aspect: number; width: number; height: number;
-    time: number; shapeTex: WebGLTexture; toPlanet: Vec3; shine: number; glow: Vec3;
+    time: number; shapeTex: WebGLTexture; way: Vec3; toPlanet: Vec3; shine: number; glow: Vec3;
   }, rehearsal = false): void {
     const gl = this.gl;
     this.fit(rehearsal ? 8 : p.width, rehearsal ? 8 : p.height);
@@ -299,6 +338,7 @@ export class RingPass {
     gl.uniform3fv(u.loc('uUp'), inRing(p.up));
     gl.uniform3fv(u.loc('uForward'), inRing(p.forward));
     gl.uniform2f(u.loc('uLens'), p.tanHalfFov * p.aspect, p.tanHalfFov);
+    gl.uniform3fv(u.loc('uWay'), inRing(p.way));
     const cx = Math.floor(p.at.x / CELL);
     const cy = Math.floor(p.at.y / CELL);
     gl.uniform2i(u.loc('uCell'), cx, cy);
@@ -314,6 +354,7 @@ export class RingPass {
       const side = 2 * Math.ceil(level.to / CELL) + 1;
       gl.uniform1i(u.loc('uSide'), side);
       gl.uniform2f(u.loc('uRange'), level.from, level.to);
+      gl.uniform1i(u.loc('uFine'), level.fine >= 3 ? 1 : 0);
       gl.bindVertexArray(this.meshes[i].vao);
       gl.drawElementsInstanced(gl.TRIANGLES, this.meshes[i].count, gl.UNSIGNED_SHORT, 0, rehearsal ? 1 : side * side * EACH);
     });
