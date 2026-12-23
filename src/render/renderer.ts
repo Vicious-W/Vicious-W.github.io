@@ -110,6 +110,8 @@ export class NightFlightRenderer {
   /** The clouds' colour, and what it is changing to. */
   private stain: Vec3 = [1, 1, 1];
   private stainTo: Vec3 = [1, 1, 1];
+  /** The work light under the seat: it comes on by itself beside what people left behind. */
+  private lamp: { dir: Vec3; level: number } = { dir: [0, 0, -1], level: 0 };
   /** How much of the clouds' relief shows (see chart.seam). */
   private shown = 1;
   private dazzled = 0;
@@ -305,6 +307,9 @@ export class NightFlightRenderer {
 
     const pRel = getPlanetRelInfo(cam.eye);
     const key = keyLight(cam.eye);
+    const lit = flight.lampOn();
+    if (lit) this.lamp.dir = lit;
+    this.lamp.level = damp(this.lamp.level, lit ? telemetry.gravityCorePower : 0, 1.6, telemetry.dt);
     this.stain = this.stain.map((c, k) => damp(c, this.stainTo[k], 0.8, telemetry.dt)) as Vec3;
     // It sinks as fast as the seam comes nearer, and rises again in its own time.
     this.shown = Math.min(chart.seam(cam.eye, flight.vel, pRel.altKm), this.shown + telemetry.dt / 1.6);
@@ -420,7 +425,7 @@ export class NightFlightRenderer {
       density: Math.max(telemetry.rainIntensity, 0.42 * smoothstep(-112, -165, flight.altKm) * smoothstep(-2400, -900, flight.altKm)),
       beacon: flight.beaconIntensity * telemetry.gravityCorePower,
       cabin: 0.55 * telemetry.gravityCorePower * smoothstep(-90, -160, flight.altKm),
-      lamp: { dir: cam.forward, level: 0 },
+      lamp: { dir: this.lamp.dir, level: this.lamp.level * 0.35 },
       lightning,
     });
 
@@ -477,7 +482,7 @@ export class NightFlightRenderer {
           key,
           backTex: this.skyRT!.textures[0],
           gate: { sky: this.gateSky.texture, ready: rehearsal || this.gateSky.ready(farEnd), mouth: otherMouth(farEnd) },
-          lamp: { dir: cam.forward, level: 0 },
+          lamp: { dir: this.lamp.dir, level: this.lamp.level * 0.046 },
         });
         gl.bindVertexArray(this.emptyVao);
         if (this.hideCabin) return;

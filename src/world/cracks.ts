@@ -8,8 +8,12 @@
 
 import { Vec3, add3, clamp, cross3, dot3, normalize3, scale3 } from '../core/math';
 
-/** Per piece: outer and inner edge at its start, the same at its end, when, and how far along (4 x vec4). */
-export const CRACK_WORDS = 16;
+/**
+ * Per piece, 6 x vec4: outer edge at its start, when; inner edge there, how far along; the same two at its end,
+ * thinning out, order; which way its face looks at the start, where its run stops; the same at the end, when
+ * the crack runs on from there (below zero: not any more).
+ */
+export const CRACK_WORDS = 24;
 export const MAX_CRACK_PIECES = 8000;
 
 /** How thick the glass is, metres. */
@@ -105,12 +109,23 @@ export class Cracks {
       let mid: Vec3 = s;
       let long = 0;
       const recent: string[] = [this.key(s)];
-      let before = this.edge(s, way, lean);
+      // It does not go equally deep into the glass everywhere.
+      let deep = 0.75, deepTo = 0.75;
+      let before = this.edge(s, way, lean, deep);
+      let began = this.count;
+      const stops = (next: number) => {
+        for (let i = began; i < this.count; i++) {
+          this.data[i * CRACK_WORDS + 19] = along;
+          this.data[i * CRACK_WORDS + 23] = next;
+        }
+        began = this.count;
+      };
       while (left > 0 && this.count < MAX_CRACK_PIECES - 2) {
         if (run <= 0) {
           // The next sudden run, a little later than the last.
           if (long > 0) this.runs.push({ when, dir: mid, size: clamp(long / 0.5, 0.1, 1) });
           if (along > 0) when += order === 0 ? 0.012 + 0.035 * this.rand() : 0.03 + 0.07 * this.rand();
+          stops(when);
           run = 0.08 + 0.34 * this.rand() ** 2;
           long = run;
         }
@@ -127,9 +142,14 @@ export class Cracks {
         const meets = who !== undefined && !recent.includes(k) && along > STEP * 3;
         leanTo = clamp(leanTo + this.gauss() * 0.16, -0.95, 0.95);
         lean += (leanTo - lean) * 0.25;
-        const after = this.edge(t, way, lean * (left < 0.12 ? left / 0.12 : 1));
+        deepTo = clamp(deepTo + this.gauss() * 0.10, 0.22, 1);
+        deep += (deepTo - deep) * 0.18;
+        const after = this.edge(t, way, lean * (left < 0.12 ? left / 0.12 : 1), deep * Math.sqrt(Math.min(1, left / 0.16)));
         const o = this.count * CRACK_WORDS;
-        this.data.set([...before.outer, when, ...before.inner, along, ...after.outer, Math.min(1, left / 0.10), ...after.inner, order], o);
+        this.data.set([
+          ...before.outer, when, ...before.inner, along, ...after.outer, Math.min(1, left / 0.10), ...after.inner, order,
+          ...before.face, 0, ...after.face, -1,
+        ], o);
         this.count++;
         before = after;
         s = t;
@@ -148,6 +168,7 @@ export class Cracks {
         }
       }
       if (long > 0) this.runs.push({ when, dir: mid, size: clamp(long / 0.5, 0.1, 1) });
+      stops(-1);
     };
     // From the ring below, where the load is; the first of them somewhere ahead, to the side.
     const first = (this.rand() < 0.5 ? -1 : 1) * (0.62 + 0.25 * this.rand());
@@ -167,12 +188,12 @@ export class Cracks {
     this.runs.sort((a, b) => a.when - b.when);
   }
 
-  /** The two edges of the crack's surface at a place: on the outside of the glass and on the inside. */
-  private edge(s: Vec3, way: Vec3, lean: number): { outer: Vec3; inner: Vec3 } {
+  /** The two edges of the crack's surface at a place, outside and further in, and which way the surface looks. */
+  private edge(s: Vec3, way: Vec3, lean: number, deep: number): { outer: Vec3; inner: Vec3; face: Vec3 } {
     const across = cross3(s, way);
     const outer = add3(this.centre, scale3(s, this.radius + THICK));
-    const inner = add3(this.centre, add3(scale3(s, this.radius), scale3(across, lean * THICK)));
-    return { outer, inner };
+    const inner = add3(this.centre, add3(scale3(s, this.radius + THICK * (1 - deep)), scale3(across, lean * THICK * deep)));
+    return { outer, inner, face: normalize3(cross3(way, add3(scale3(s, -1), scale3(across, lean)))) };
   }
 }
 

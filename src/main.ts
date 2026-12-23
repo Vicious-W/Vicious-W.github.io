@@ -553,7 +553,7 @@ function bootstrap(): void {
   };
   window.__NF = state;
   // For looking into things by hand while developing; not in the finished page.
-  if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(window, { __dev: { flight, renderer, director, lightning, chart, logbook } });
+  if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(window, { __dev: { flight, renderer, director, lightning, chart, logbook, cracks } });
 
   let lastTime = performance.now();
   let fpsFrames = 0;

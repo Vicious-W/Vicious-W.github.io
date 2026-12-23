@@ -190,7 +190,7 @@ vec3 lampOn(vec3 p, vec3 n) {
   if (uLamp.w <= 0.0) return vec3(0.0);
   float d = length(p);
   vec3 l = p / max(d, 1e-6);
-  float cone = smoothstep(0.9870, 0.9965, dot(l, uLamp.xyz)) + 0.05 * smoothstep(0.90, 0.99, dot(l, uLamp.xyz));
+  float cone = smoothstep(0.80, 0.975, dot(l, uLamp.xyz));
   return vec3(1.0, 0.96, 0.88) * uLamp.w * cone * max(dot(n, -l), 0.0) * 0.010 / (d * d + 0.0009);
 }
 `;
@@ -210,24 +210,33 @@ void main() {
   vec4 a = airTo(rd, along);
   vec3 tint = vec3(1.0, 0.975, 0.930);
 
+  // A light among lights: whatever flares up around it, it is the brighter. (Or lightning would show a ball.)
+  float around = 0.0;
+  for (int k = 0; k < ${MAX_VOLUMETRIC_FLASHES}; k++) {
+    vec3 to = uFlashPos[k].xyz;
+    float reach = uFlashPos[k].w;
+    around += uFlashCol[k].w / (1.0 + dot(to, to) / (reach * reach * 0.10));
+  }
+  float outshine = 1.0 + 1.5 * around;
+
   // It has no skin: the light is thickest within, and thins out to where it ends. The clouds show through
   // its edge.
-  float disc = smoothstep(1.0 + px, 0.93 - px, b);
+  float disc = smoothstep(1.0 + px, 1.0 - px, b);
   vec3 col = vec3(0.0);
   float body = 0.0;
   if (disc > 0.0) {
     float mu = sqrt(max(0.0, 1.0 - b * b));
     vec3 n = normalize(rd * along - rd * mu * R - uAt.xyz);
     float stir = noise3(n * 5.0 + vec3(0.0, uOver.w * 0.22, 0.0)) - 0.5;
-    body = disc * (1.0 - 0.45 * pow(1.0 - mu, 2.0));
-    col = tint * (0.085 + 0.50 * mu * mu * (1.0 + 0.45 * stir));
+    body = disc * 0.93 * pow(mu, 1.5);
+    col = tint * (0.60 * pow(mu, 1.7) * (1.0 + 0.45 * stir));
   }
   // Its light in the mist, and in the eye.
   float r = max(b, 1.0);
   float glow = (0.024 + 0.50 * uFogHere) * 0.16 / (r * r) + 0.075 * exp(-(r - 1.0) * 1.9);
   glow *= smoothstep(9.0, 5.0, b);
   float cover = body * uAhead.w;
-  fragColor = vec4((col * a.w + a.rgb) * cover + tint * glow * (1.0 - disc) * here * a.w, cover);
+  fragColor = vec4(a.rgb * cover + (col * disc + tint * glow) * outshine * here * a.w, cover);
 }
 `;
 
@@ -340,7 +349,8 @@ void main() {
         float wear = noise3(q * 34.0);
         float seam = smoothstep(0.010, 0.003, abs(fract(q.y * 4.2) - 0.5));
         vec3 metal = mix(vec3(0.115, 0.112, 0.108), vec3(0.052, 0.050, 0.050), clamp(seam + 0.8 * wear - 0.2, 0.0, 1.0));
-        col = metal * light + glint * 0.16;
+        // Bare metal gives the lamp back where it faces it, and hardly at all beside.
+        col = metal * (light - 0.55 * lampOn(p, n)) + glint * 0.16 + lampOn(p, n) * (0.09 + 0.10 * wear) * pow(max(dot(n, -rd), 0.0), 9.0);
       }
       cover = here;
     }
@@ -595,6 +605,8 @@ void main() {
   float ice = smoothstep(0.50, 0.70, noise3(lg * 19.0) * 0.6 + noise3(lg * 57.0) * 0.4 + 0.10 * smoothstep(0.1, -0.9, lg.y) - 0.06 * lg.z);
   vec3 glass = (daylight(w, reflect(rd, ng)) * 1.1 + matte * 0.10) * fresnel + glint * 0.8;
   glass += daylight(w, ng) * vec3(0.56, 0.62, 0.68) * ice * 0.30 + lit * alive * 0.010 * ice;
+  // One's own lamp, small and round in the middle of it, and on the rime.
+  glass += lampOn(p0, ng) * (vec3(0.50, 0.54, 0.58) * ice * 0.030 + 9.0 * pow(facing, 5200.0));
   // The far side of the glass gives back the console.
   vec3 far = normalize(rd * (t1 / M) - uAt.xyz) * axes;
   glass += lit * alive * 0.007 * (pow(1.0 - clamp(dot(axes * far, rd), 0.0, 1.0), 2.0) + 0.15) * smoothstep(0.2, 0.9, far.z) * (1.0 - cover);

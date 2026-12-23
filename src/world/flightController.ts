@@ -1138,6 +1138,14 @@ export class FlightController {
     }
   }
 
+  /** Where the work light points, if there is something for it within reach. */
+  lampOn(): Vec3 | null {
+    const t = this.beside.find((b) => b.kind !== 'hull');
+    if (!t || t.gap > 0.13) return null;
+    const to = normalize3(sub3(t.at, this.pos));
+    return dot3(to, this.craftForward) > 0.1 ? to : null;
+  }
+
   /** What is beside the craft, and which of the places on the way it has seen by now. */
   private lookAround(dt: number): void {
     this.beside = this.altKm < 160 && this.altKm > -160 ? nearby(this.pos, this.pods, 14) : [];
