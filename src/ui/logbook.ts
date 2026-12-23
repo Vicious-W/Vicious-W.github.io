@@ -424,7 +424,8 @@ const LOGBOOK_CSS = `
   width: 100%;
   height: 100%;
   pointer-events: none;
-  opacity: 0.14;
+  background-size: 256px 256px;
+  opacity: 0.16;
   mix-blend-mode: multiply;
   z-index: 8;
 }
@@ -997,6 +998,38 @@ const LOGBOOK_CSS = `
 }
 `;
 
+/** Paper, a small piece that repeats: made once, since a live filter would hold up the first opening. */
+function paperGrain(): string {
+  const n = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = n;
+  const g = c.getContext('2d')!;
+  const im = g.createImageData(n, n);
+  let seed = 11;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const layers = [4, 2, 1].map((cell) => {
+    const m = n / cell;
+    const v = Float32Array.from({ length: m * m }, rand);
+    return (x: number, y: number) => {
+      const u = x / cell;
+      const w = y / cell;
+      const [i, j] = [Math.floor(u), Math.floor(w)];
+      const [f, h] = [u - i, w - j];
+      const at = (a: number, b: number) => v[((b + m) % m) * m + ((a + m) % m)];
+      return (at(i, j) * (1 - f) + at(i + 1, j) * f) * (1 - h) + (at(i, j + 1) * (1 - f) + at(i + 1, j + 1) * f) * h;
+    };
+  });
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const v = layers[0](x, y) * 0.4 + layers[1](x, y) * 0.33 + layers[2](x, y) * 0.27;
+      const o = (y * n + x) * 4;
+      im.data.set([255 * (0.32 * v + 0.25), 255 * (0.28 * v + 0.21), 255 * (0.22 * v + 0.16), 255 * Math.min(1, Math.max(0, (v - 0.25) * 0.9))], o);
+    }
+  }
+  g.putImageData(im, 0, 0);
+  return c.toDataURL();
+}
+
 function formatAltitude(altKm: number): string {
   const sign = altKm >= 0 ? '+' : '-';
   const abs = Math.abs(altKm);
@@ -1256,6 +1289,17 @@ export class PersonalLogbook {
     document.body.appendChild(this.tabBtn);
     document.body.appendChild(this.backdropEl);
     document.body.appendChild(this.impOverlayEl);
+
+    // Its type and paper are drawn once behind the black of the beginning, so that nothing stutters when it
+    // is first opened.
+    const { style } = this.backdropEl;
+    Object.assign(style, { transition: 'none', visibility: 'visible', opacity: '0.004' });
+    let frames = 4;
+    const settle = () => {
+      if (--frames > 0) requestAnimationFrame(settle);
+      else Object.assign(style, { transition: '', visibility: '', opacity: '' });
+    };
+    requestAnimationFrame(settle);
   }
 
   toggle(): void {
@@ -1592,14 +1636,7 @@ export class PersonalLogbook {
           <div class="nf-page-stack nf-page-stack-left" data-nf-stack-l aria-hidden="true"></div>
 
           <div class="nf-book-spread-wrap">
-            <!-- Shared inline SVG archival paper grain turbulence overlay -->
-            <svg class="nf-paper-grain-overlay" aria-hidden="true">
-              <filter id="nf-paper-fiber" x="0%" y="0%" width="100%" height="100%">
-                <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves="3" seed="11" stitchTiles="stitch"/>
-                <feColorMatrix type="matrix" values="0.32 0 0 0 0.25  0.28 0 0 0 0.21  0.22 0 0 0 0.16  0 0 0 0.45 0"/>
-              </filter>
-              <rect width="100%" height="100%" filter="url(#nf-paper-fiber)"/>
-            </svg>
+            <div class="nf-paper-grain-overlay" style="background-image:url(${paperGrain()})" aria-hidden="true"></div>
 
             <div class="nf-book-spine-stitch" aria-hidden="true"></div>
 
