@@ -134,8 +134,8 @@ function bake3DTexture(gl: WebGL2RenderingContext, size: number, fragSrc: string
   const tex = gl.createTexture();
   if (!tex) throw new Error(`Failed to create 3D texture: ${label}`);
   gl.bindTexture(gl.TEXTURE_3D, tex);
-  gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGBA8, size, size, size);
-  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texStorage3D(gl.TEXTURE_3D, Math.log2(size) + 1, gl.RGBA8, size, size, size);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.REPEAT);
   gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.REPEAT);
@@ -153,6 +153,10 @@ function bake3DTexture(gl: WebGL2RenderingContext, size: number, fragSrc: string
     gl.uniform1f(uSliceZ, (z + 0.5) / size);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
+  // Smaller copies, for clouds so far off that a pixel holds more than one of its grains.
+  gl.bindTexture(gl.TEXTURE_3D, tex);
+  gl.generateMipmap(gl.TEXTURE_3D);
+  gl.bindTexture(gl.TEXTURE_3D, null);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.deleteFramebuffer(fbo);
   gl.deleteProgram(prog);

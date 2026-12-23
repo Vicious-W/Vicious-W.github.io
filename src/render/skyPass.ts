@@ -294,6 +294,13 @@ vec4 paintNear(vec2 uv, vec2 dx, vec2 dy) {
   vec4 soft = smoothly(uv, 0.0);
   return size < 0.7 ? soft : mix(soft, paint(uv, dx, dy), smoothstep(0.7, 1.3, size));
 }
+// The paint with its thinnest threads left out, down to pieces of 2^level of its pixels.
+vec4 paintSoft(vec2 uv, vec2 dx, vec2 dy, float level) {
+  float size = max(length(dx), length(dy)) * 2048.0 / exp2(level);
+  if (size > 1.3) return paint(uv, dx, dy);
+  vec4 soft = smoothly(uv, level);
+  return size < 0.7 ? soft : mix(soft, paint(uv, dx, dy), smoothstep(0.7, 1.3, size));
+}
 // How a finer scale is folded by the one above it, going by a blurred look at that. It has to be smooth and
 // gentle: where it ran back as fast as the paint runs on, the paint would be drawn out into panes.
 vec2 folded(vec2 uv) { return (smoothly(uv, 6.0).bg - 0.5) * 0.45; }
@@ -410,7 +417,8 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
     // Each finer scale is folded by the one above it, so no tile of it looks like its neighbour.
     vec2 fold = folded(uv);
     a += w * paintNear(uv, dx, dy);
-    b += w * mix(vec4(0.5), paintNear(uv * 8.0 + fold, dx * 8.0, dy * 8.0), wb);
+    // Threads thinner than a few leagues wind up into knots, like those in wood: they are left to the clouds.
+    b += w * mix(vec4(0.5), paintSoft(uv * 8.0 + fold, dx * 8.0, dy * 8.0, 3.0), wb);
     if (wb > 0.0) {
       slope *= 0.008 / max(length(slope), 0.25);
       vec2 bx = dx * 8.0 * BLUR, by = dy * 8.0 * BLUR;
@@ -419,35 +427,29 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
   }
 
   // The finer clouds are not drawn out by the great storms: their own turmoil is quicker than that. They are
-  // laid on from the three sides of a cube, so there is no seam and no stretching anywhere.
+  // heaped up, as clouds are that rise; only between them something of the streaks remains. (All of it was
+  // paint once, drawn out finer and finer: from half way down it looked like agate, or the grain of wood.)
   vec4 m = vec4(0.5), c = vec4(0.5);
   if (mid > 0.0) {
-    m = c = vec4(0.0);
-    vec3 sides = max(abs(q) - 0.40, 0.0);
-    sides *= sides * sides;
-    sides /= sides.x + sides.y + sides.z;
-    for (int k = 0; k < 3; k++) {
-      float w = sides[k];
-      if (w < 0.004) continue;
-      vec2 u = (k == 0 ? q.zy : k == 1 ? q.xz : q.xy) * GROUND + 0.37 * float(k);
-      vec2 ux = (k == 0 ? qx.zy : k == 1 ? qx.xz : qx.xy) * GROUND, uy = (k == 0 ? qy.zy : k == 1 ? qy.xz : qy.xy) * GROUND;
-      vec2 slope = k == 0 ? lq.zy : k == 1 ? lq.xz : lq.xy;
-      slope /= max(length(slope), 0.25);
-      vec2 um = u * 27.0 + folded(u * 3.4);
-      const float SOFT = 1.7;
-      m += w * mix(vec4(0.5), paint(um, ux * 27.0 * SOFT, uy * 27.0 * SOFT), mid);
-      vec2 bx = ux * 27.0 * BLUR, by = uy * 27.0 * BLUR;
-      bump += w * mid * (1.0 - 0.5 * near) * 3.0 * (paint(um - slope * 0.009, bx, by).b - paint(um + slope * 0.009, bx, by).b);
-      if (near > 0.0) {
-        vec2 uc = u * 131.0 + folded(u * 16.4 + 0.4);
-        c += w * mix(vec4(0.5), paint(uc, ux * 131.0 * SOFT, uy * 131.0 * SOFT), near);
-        bx = ux * 131.0 * BLUR; by = uy * 131.0 * BLUR;
-        bump += w * near * 3.4 * (paint(uc - slope * 0.010, bx, by).b - paint(uc + slope * 0.010, bx, by).b);
-      } else c += w * 0.5;
+    vec3 at_ = q * (GROUND * TAU / 6.2831853) * vec3(1.0, 1.35, 1.0);
+    vec3 fold3 = vec3(b.b, b.g, a.b) - 0.5;
+    vec3 way = lq - q * dot(lq, q);
+    way /= max(length(way), 0.25);
+    float lod = log2(pixel * 27.0 * 128.0) + 0.35;
+    vec3 pm = at_ * 27.0 + fold3 * 0.30;
+    vec4 h = textureLod(uShapeTex, pm, lod);
+    m = mix(vec4(0.5), vec4(mix(h.r, h.a, 0.30), h.g, h.r, h.b), mid);
+    bump += mid * (1.0 - 0.5 * near) * 1.5 * (textureLod(uShapeTex, pm - way * 0.030, lod + 0.5).r - textureLod(uShapeTex, pm + way * 0.030, lod + 0.5).r);
+    if (near > 0.0) {
+      lod += log2(131.0 / 27.0);
+      vec3 pc = at_ * 131.0 + (h.rgb - 0.5) * 0.45;
+      h = textureLod(uShapeTex, pc, lod);
+      c = mix(vec4(0.5), vec4(mix(h.r, h.b, 0.35), h.g, h.r, h.b), near);
+      bump += near * 1.7 * (textureLod(uShapeTex, pc - way * 0.030, lod + 0.5).r - textureLod(uShapeTex, pc + way * 0.030, lod + 0.5).r);
     }
   }
 
-  float pale = a.r * 0.60 + 0.20 + (b.r - 0.5) * mix(0.40, 0.24, mid) + (m.r - 0.5) * mix(0.42, 0.26, near) + (c.r - 0.5) * 0.40;
+  float pale = a.r * 0.60 + 0.20 + (b.r - 0.5) * mix(0.40, 0.15, mid) + (m.r - 0.5) * mix(0.46, 0.32, near) + (c.r - 0.5) * 0.42;
   float hue = a.g * 0.7 + b.g * 0.3;
 
   // The planet's own order of colours: rust and cream about the middle, slate towards the poles.
@@ -537,9 +539,12 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
 
 // ---- the air over the clouds --------------------------------------------------------------------------
 
-// What the sun makes the haze shine with: red where it is low, blue where it is high. "mu": its height there.
-vec3 sunlit(float mu) {
-  return mix(vec3(0.62, 0.30, 0.15), vec3(0.36, 0.56, 0.92), smoothstep(-0.10, 0.22, mu)) * smoothstep(-0.16, 0.24, mu) * 0.95;
+// What the sun makes the air shine with: red where it is low. Where it is high, the haze over the clouds is
+// the colour of cream, and the thin clear air above that is blue. "mu": the sun's height there, "thin": how much of
+// it is clear air. (All of it was blue once, and the day looked like one on Earth.)
+vec3 sunlit(float mu, float thin) {
+  vec3 high = mix(vec3(0.66, 0.575, 0.45), vec3(0.24, 0.46, 0.98), thin);
+  return mix(vec3(0.62, 0.30, 0.15), high, smoothstep(-0.10, 0.22, mu)) * smoothstep(-0.16, 0.24, mu) * 0.95;
 }
 
 // Light scattered by the haze above the cloud tops between two distances along a ray, and what it hides.
@@ -557,8 +562,8 @@ vec4 air(vec3 oc, vec3 rd, float t0, float t1) {
     vec3 p = oc + rd * t;
     float r = length(p);
     float h = max(r - TOP_R, 0.0);
-    float dense = exp(-h / 36.0) * 0.0034 + exp(-h / 150.0) * 0.000030;
-    vec3 lit = sunlit(dot(p / r, SUN)) + vec3(0.026, 0.034, 0.048) + vec3(0.03, 0.05, 0.10) * uFlash;
+    float haze = exp(-h / 36.0) * 0.0034, clear = exp(-h / 150.0) * 0.000120, dense = haze + clear, thin = clear / dense;
+    vec3 lit = sunlit(dot(p / r, SUN), thin) + (vec3(0.026, 0.034, 0.048) + vec3(0.03, 0.05, 0.10) * uFlash) * (1.0 - 0.75 * thin);
     float k = exp(-dense * dt);
     sum += through * (1.0 - k) * lit;
     through *= k;
@@ -572,7 +577,7 @@ vec4 air(vec3 oc, vec3 rd, float t0, float t1) {
 ${DROWNED_GLSL}
 vec3 backdrop(float up) {
   // By day as bright as the far clouds it ends behind, or their horizon would be cut out with a knife.
-  vec3 above = vec3(0.017, 0.022, 0.031) + sunlit(dot(uCamRelCenter, SUN) / length(uCamRelCenter));
+  vec3 above = vec3(0.017, 0.022, 0.031) + sunlit(dot(uCamRelCenter, SUN) / length(uCamRelCenter), 0.12);
   vec3 hollow = mix(vec3(0.022, 0.040, 0.047), vec3(0.010, 0.017, 0.022), smoothstep(-0.2, 0.3, up));
   vec3 water = mix(vec3(0.050, 0.062, 0.098), vec3(0.018, 0.028, 0.040), smoothstep(-0.5, 0.4, up));
   vec3 c = mix(hollow, above, smoothstep(26.0, 60.0, uAlt));

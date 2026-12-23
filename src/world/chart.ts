@@ -192,7 +192,7 @@ const HAZE: Vec3 = [0.026, 0.034, 0.048];
 function hazeAt(height: number): Vec3 {
   const day = 0.95 * smoothstep(-0.16, 0.24, height);
   const blue = smoothstep(-0.10, 0.22, height);
-  return [0, 1, 2].map((k) => HAZE[k] + day * ([0.62, 0.30, 0.15][k] * (1 - blue) + [0.36, 0.56, 0.92][k] * blue)) as Vec3;
+  return [0, 1, 2].map((k) => HAZE[k] + day * ([0.62, 0.30, 0.15][k] * (1 - blue) + [0.61, 0.56, 0.51][k] * blue)) as Vec3;
 }
 
 /**

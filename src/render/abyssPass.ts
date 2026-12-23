@@ -67,12 +67,15 @@ void main() {
   vec3 rd = normalize(uCamForward + uCamRight * (ndc.x * uAspect * uTanHalfFov) + uCamUp * (ndc.y * uTanHalfFov));
   float up = dot(uUpwards, rd);
 
-  // How hot it is, as light: nothing, dull red, a dark orange, then the pale violet of the metal.
-  float glow = smoothstep(300.0, 4800.0, uDepth) * mix(1.0, 0.62, smoothstep(12000.0, 30000.0, uDepth));
+  // How hot it is, as light: nothing, dull red, a dark orange, old gold, then white, and in the metal at last the
+  // blue-white of ten thousand degrees. Never darker again on the way down, nor colder.
+  float glow = smoothstep(300.0, 4800.0, uDepth);
   float metal = smoothstep(11000.0, 29000.0, uDepth);
-  vec3 ember = mix(vec3(0.120, 0.0125, 0.0045), vec3(0.215, 0.058, 0.0165), smoothstep(1800.0, 11000.0, uDepth));
-  vec3 pale = vec3(0.086, 0.086, 0.132);
-  vec3 heat = mix(ember, pale, metal) * glow;
+  vec3 heat = mix(vec3(0.120, 0.0125, 0.0045), vec3(0.215, 0.058, 0.0165), smoothstep(1800.0, 9000.0, uDepth));
+  heat = mix(heat, vec3(0.225, 0.112, 0.046), smoothstep(8000.0, 16000.0, uDepth));
+  heat = mix(heat, vec3(0.172, 0.142, 0.120), smoothstep(14000.0, 25000.0, uDepth));
+  heat = mix(heat, vec3(0.128, 0.142, 0.196), smoothstep(23000.0, 37000.0, uDepth));
+  heat = mix(heat, vec3(0.215, 0.245, 0.330), smoothstep(42500.0, 52000.0, uDepth)) * glow;
   slack = mix(0.45, 0.68, metal);
 
   float below = 0.5 - 0.5 * up;
@@ -113,7 +116,7 @@ void main() {
   }
   // In the still place one is out of its light: the wall is far, and dim.
   float still = uCalm.w > 0.0 ? smoothstep(0.35, 1.5, length(uCalm.xyz) / uCalm.w) : 1.0;
-  vec3 col = (sum + through * back) * mix(0.17, 1.0, still);
+  vec3 col = (sum + through * back) * mix(0.066, 1.0, still);
 
   float far = (away + 6.0 * uSize * through) / (weight + through);
   if (uKeep > 0.0) {

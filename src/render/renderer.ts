@@ -403,7 +403,8 @@ export class NightFlightRenderer {
       time: flight.elapsed,
       being: this.hideEntities ? null : telemetry.being,
       key,
-      stain: this.stain,
+      // By day one sees what colour they are: cream, and more of what the place gives them.
+      stain: this.stain.map((c, k) => c ** (1 + 0.35 * key.day) * (1 + key.day * ([1.18, 0.97, 0.72][k] - 1))) as Vec3,
       shown: this.shown,
     };
     if (this.frameCount === 1) this.atmosphere.rehearse(air);

@@ -131,11 +131,12 @@ uniform vec2 uShift;
 const vec2 EYE = vec2(${LANDMARKS.vortexCenter[0].toFixed(2)}, ${LANDMARKS.vortexCenter[2].toFixed(2)});
 
 // The cloud's finer relief, added to the field's distance (km). Smooth swells far off; close by,
-// billows and drawn-out wisps.
-float relief(vec3 q, float t, float ribbon, float base) {
+// billows and drawn-out wisps. "foot": the size of a pixel there; what is finer than that has to be left
+// out, or from high up the clouds are strewn with foam.
+float relief(vec3 q, float t, float ribbon, float base, float foot) {
   vec3 p = q + vec3(0.10, 0.015, 0.04) * uTime;
   p += (textureLod(uCurlTex, p / 67.0, 0.0).rgb - 0.5) * 8.0;
-  vec4 a = textureLod(uShapeTex, p / vec3(34.0, 25.0, 34.0), 0.0);
+  vec4 a = textureLod(uShapeTex, p / vec3(34.0, 25.0, 34.0), log2(foot * 3.8 + 1e-3));
   float d = (mix(a.r, 0.6 * a.g + 0.4 * a.a, ribbon) - 0.5) * 9.5;
   if (ribbon > 0.6) {
     // The great cyclone's wall is combed into threads that climb as they go round.
@@ -429,7 +430,7 @@ void main() {
       body = THICK;
       ds = max(fine * 1.6, 0.62);
     } else {
-      if (f.x < 15.0) d += relief(q, t, f.y, f.x);
+      if (f.x < 15.0) d += relief(q, t, f.y, f.x, foot);
       inner = smoothstep(3.0, 10.0, d) * smoothstep(18.0, 9.0, t);
       if (inner > 0.0) {
         // Close by it is no even grey: thinner places go past, and here and there a hollow.
@@ -620,7 +621,7 @@ ${CLOUD_DETAIL_GLSL}
 void main() {
   vec3 q = toLocal(uProbes[int(gl_FragCoord.x)]);
   vec4 f = fieldAt(q);
-  float d = f.x + relief(q, 2.0, f.y, f.x);
+  float d = f.x + relief(q, 2.0, f.y, f.x, 0.0);
   float in_ = step(${n1(FIELD.bottom)}, q.y) * step(q.y, 110.0);
   fragColor = vec4(f.x, d, cloudBody(d) / THICK * in_, f.w * in_);
 }
