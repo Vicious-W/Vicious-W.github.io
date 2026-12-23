@@ -51,6 +51,8 @@ export interface ExplorationUpdateResult {
   beaconChirpPulse: number;
   beaconDirWorld: Vec3;
   humanBeaconPos: Vec3 | null; // Only what people made answers the radar.
+  /** What has been found stays on the map, also on the next voyage. */
+  knownPlaces: Vec3[];
   worldEntities: WorldEntityRenderItem[];
   being: LivingThing | null;
   turns: number;
@@ -143,10 +145,13 @@ export class ExplorationDirector {
 
   private cigarFlash = 4;
 
-  private outage: { age: number } | null = null;
+  /** "silent": nothing struck; it just went out. */
+  private outage: { age: number; silent: boolean } | null = null;
   private outageDone = false;
   private stormDwell = 0;
   private outageIn = -1;
+  /** On later voyages: how far down the lights go out by themselves, km; or never. */
+  private failsAt: number | null = null;
 
   private echoWait = 6;
   private echoAge = -1;
@@ -157,11 +162,13 @@ export class ExplorationDirector {
 
   /** How many times the craft has come up through the source. */
   private turns = 0;
+  private found = new Set<'relay' | 'pod'>();
 
   reset(): void {
-    const { turns, seedState } = this;
+    const { turns, seedState, found } = this;
     Object.assign(this, new ExplorationDirector());
     this.turns = turns;
+    this.found = found;
     this.seedState = seedState;
   }
 
@@ -228,8 +235,8 @@ export class ExplorationDirector {
     this.newLogs.push(id);
   }
 
-  triggerBlackout(): void {
-    this.outage = { age: 0 };
+  triggerBlackout(silent = false): void {
+    this.outage = { age: 0, silent };
     this.outageDone = true;
     this.outageIn = -1;
   }
@@ -451,10 +458,10 @@ export class ExplorationDirector {
 
   private updateOutage(dt: number): { power: number; dark: number; flash: number; struck: boolean } {
     if (!this.outage) return { power: 1, dark: 0, flash: 0, struck: false };
-    const struck = this.outage.age === 0;
+    const struck = this.outage.age === 0 && !this.outage.silent;
     this.outage.age += dt;
     const t = this.outage.age;
-    const flash = t < 0.42 ? clamp(t < 0.03 ? t / 0.03 : Math.exp(-(t - 0.03) * 9), 0, 1) : 0;
+    const flash = this.outage.silent ? 0 : t < 0.42 ? clamp(t < 0.03 ? t / 0.03 : Math.exp(-(t - 0.03) * 9), 0, 1) : 0;
     let power = 1;
     if (t < 0.08) power = 1 - t / 0.08;
     else if (t < 5.6) power = 0;
@@ -518,9 +525,13 @@ export class ExplorationDirector {
     } else if (this.outageIn >= 0) {
       this.outageIn -= dt;
       if (this.outageIn < 0) this.triggerBlackout();
-    } else if (!this.outageDone && this.showcase === null && altKm < -40 && altKm > -128) {
+    } else if (!this.outageDone && this.showcase === null && this.turns === 0 && altKm < -40 && altKm > -128) {
       this.stormDwell += dt;
       if (this.stormDwell > 17 || (this.stormDwell > 9 && nearFlash > 0.25)) this.triggerBlackout();
+    } else if (!this.outageDone && this.showcase === null && this.turns > 0 && altKm < -128) {
+      // The next time one waits for it, and it does not come; or it comes far below, and nothing has struck.
+      this.failsAt ??= this.rand() < 0.65 ? -this.between(500, 2600) : -Infinity;
+      if (altKm < this.failsAt) this.triggerBlackout(true);
     }
     const outage = this.updateOutage(dt);
     if (outage.struck) flashAt = add3(camPos, add3(scale3(camForward, 5), [0, 1.6, 0]));
@@ -547,6 +558,7 @@ export class ExplorationDirector {
         this.scan = clamp(this.scan + dt / 4.2, 0, 1);
         if (this.scan >= 1) {
           this.relayRead = true;
+          this.found.add('relay');
           this.scanHold = 1.25;
           this.log('beacon_lijun');
           this.log('sig_02');
@@ -579,6 +591,7 @@ export class ExplorationDirector {
         this.scan = clamp(this.scan + dt / 5, 0, 1);
         if (this.scan >= 1) {
           this.podRead = true;
+          this.found.add('pod');
           this.scanHold = 1.35;
           this.log('empty_pod');
           if (this.turns > 0) this.log('own_pod');
@@ -715,6 +728,7 @@ export class ExplorationDirector {
       beaconChirpPulse: clamp(chirp, 0, 1),
       beaconDirWorld: chirpDir,
       humanBeaconPos,
+      knownPlaces: [...this.found].map((f) => [...(f === 'relay' ? RELAY : POD)] as Vec3),
       worldEntities: items.slice(0, MAX_ACTIVE_WORLD_ENTITIES).map((i) => i.item),
       being: this.being && this.being.step >= 0 ? { at: this.being.at, along: this.being.along, size: this.being.size, presence: this.being.presence, time: this.being.time, step: this.being.step } : null,
       turns: this.turns,

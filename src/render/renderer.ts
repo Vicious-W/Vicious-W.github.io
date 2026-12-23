@@ -63,7 +63,7 @@ function inPlanetFrame(t: ShipTelemetry): ShipTelemetry {
     ...t,
     pos: where(t.pos), vel: out(t.vel), craftRight: out(t.craftRight), craftUp: out(t.craftUp), craftForward: out(t.craftForward),
     signalDirWorld: out(t.signalDirWorld), signalTargetPos: where(t.signalTargetPos), beaconDirWorld: out(t.beaconDirWorld),
-    humanBeaconPos: t.humanBeaconPos && where(t.humanBeaconPos),
+    humanBeaconPos: t.humanBeaconPos && where(t.humanBeaconPos), knownPlaces: t.knownPlaces.map(where),
   };
 }
 

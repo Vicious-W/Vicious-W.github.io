@@ -490,11 +490,14 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
       // The light finds its way along the cloud, not in a circle.
       vec3 off = fract(g) - (0.35 + 0.30 * j) + (k == 0 ? vec3(b.b, b.g, a.b) : vec3(m.b, m.g, b.b) * 0.6 + vec3(c.b, c.g, m.r) * 0.4) * 0.62 - 0.31;
       float d2 = dot(off, off);
+      // Many are small and dim, a few light up a whole province; or they would look like a string of lamps.
+      float big = pow(fract(h.x * 91.7 + j.y), 3.0);
+      d2 *= mix(4.5, 0.85, big);
       // The stroke itself, the cloud it stands in, and all the cloud around, faintly.
       float body = exp(-d2 * 260.0) * 0.42 + exp(-d2 * 52.0) * 0.62 + exp(-d2 * 16.0) * 0.44;
       float seen = smoothstep(0.21, 0.09, d2);
       vec3 blue = j.x < 0.6 ? vec3(0.46, 0.66, 1.0) : vec3(0.62, 0.66, 1.0);
-      glow += blue * (body * seen * pulse * (0.10 + 1.9 * pow(clamp(mix(b.r, m.r * 0.5 + c.r * 0.5, near) + 0.12, 0.0, 1.0), 2.0)));
+      glow += blue * (mix(0.30, 1.35, big) * body * seen * pulse * (0.10 + 1.9 * pow(clamp(mix(b.r, m.r * 0.5 + c.r * 0.5, near) + 0.12, 0.0, 1.0), 2.0)));
     }
     col += glow * night * 1.15;
   }

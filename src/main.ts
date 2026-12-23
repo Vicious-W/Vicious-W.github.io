@@ -764,6 +764,7 @@ function bootstrap(): void {
       beaconChirpPulse: exp.beaconChirpPulse,
       beaconDirWorld: exp.beaconDirWorld,
       humanBeaconPos: exp.humanBeaconPos,
+      knownPlaces: exp.knownPlaces,
       worldEntities: exp.worldEntities,
       being: exp.being,
       guest: exp.guest,

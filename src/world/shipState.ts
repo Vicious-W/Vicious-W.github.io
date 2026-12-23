@@ -132,6 +132,7 @@ export interface ShipTelemetry {
   beaconChirpPulse: number;           // 0..1 short-range human transponder ping (Li Jun relay / Pod-02)
   beaconDirWorld: Vec3;               // Unit world vector toward active human beacon (3D audio)
   humanBeaconPos: Vec3 | null;        // Nearby/discovered human hardware world pos (non-human UAPs stay zero-echo!)
+  knownPlaces: Vec3[];                // What has been found once stays marked on the map
   worldEntities: WorldEntityRenderItem[]; // Active 3D world entities rendered by EntityPass (max 8)
   /** The living thing in the hollow: drawn by the clouds' own march, as what hides the light. */
   being: { at: Vec3; along: [number, number]; size: number; presence: number; time: number; step: number } | null;

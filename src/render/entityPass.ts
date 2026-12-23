@@ -683,8 +683,8 @@ void main() {
   vec3 to = uAt.xyz / dist;
   float miss = length(rd - to);
   if (dot(rd, to) <= 0.0 || miss > 0.03) discard;
-  float eye = max(uPixel * 1.05, 0.0008);
-  vec3 col = vec3(1.0, 0.44, 0.10) * (exp(-miss * miss / (eye * eye)) * 2.2 + exp(-miss / 0.0030) * 0.10) * (0.03 + uAccent);
+  float eye = max(uPixel * 1.3, 0.0010);
+  vec3 col = vec3(1.0, 0.44, 0.10) * (exp(-miss * miss / (eye * eye)) * 2.8 + exp(-miss / 0.0042) * 0.13) * (0.16 + uAccent);
   fragColor = vec4(col * uAhead.w * texture(uClouds, vUv).a, 0.0);
 }
 `;

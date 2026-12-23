@@ -85,7 +85,7 @@ void main() {
   float low = own.r;
   for (int i = 0; i < 24; i++) {
     float a = float(i) * 2.39996, r = 3.6 * sqrt(float(i) + 0.8);
-    low = min(low, top(at + r * vec2(cos(a), sin(a))) + 2.3 * r + 2.0);
+    low = min(low, top(at + r * vec2(cos(a), sin(a))) + 1.35 * r + 1.6);
   }
   outTops = vec4(low, own.gba);
 }

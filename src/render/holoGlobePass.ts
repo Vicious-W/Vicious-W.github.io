@@ -93,6 +93,13 @@ const DEPTH_KNOTS: readonly [number, number][] = [
   [250000.0,  1.00], // Deep space approach
 ];
 
+/** What people made: what answers the radar now, and what was found before. */
+function peoplesPlaces(t: ShipTelemetry): { at: Vec3; answers: boolean }[] {
+  const now = t.humanBeaconPos;
+  const before = t.knownPlaces.filter((p) => !now || Math.hypot(p[0] - now[0], p[1] - now[1], p[2] - now[2]) > 1);
+  return [...(now ? [{ at: now, answers: true }] : []), ...before.map((at) => ({ at, answers: false }))];
+}
+
 function altKmToDepthBarNorm(altKm: number): number {
   if (altKm <= DEPTH_KNOTS[0][0]) return DEPTH_KNOTS[0][1];
   const last = DEPTH_KNOTS.length - 1;
@@ -1534,8 +1541,7 @@ export class HoloGlobePass {
     }
 
     // 5. Discovered Human Hardware Marker on Global Mini-Globe (Li Jun Relay / Empty Pod-02 ONLY)
-    const hb = telemetry.humanBeaconPos;
-    if (hb !== null) {
+    for (const { at: hb, answers } of peoplesPlaces(telemetry)) {
       const hbRelY = hb[1] + PLANET_RADIUS_KM;
       const hbDistKm = Math.hypot(hb[0], hbRelY, hb[2]);
       if (hbDistKm > 1.0) {
@@ -1565,9 +1571,9 @@ export class HoloGlobePass {
           hbMiniZ = craftMiniBaseZ + hbdn[2] * minHbSep;
         }
 
-        const chirp = clamp(telemetry.beaconChirpPulse ?? 0, 0, 1);
+        const chirp = answers ? clamp(telemetry.beaconChirpPulse ?? 0, 0, 1) : 0;
         const sqR = 0.0022;
-        const sqA = (0.74 + 0.24 * chirp) * insetFade;
+        const sqA = (answers ? 0.74 + 0.24 * chirp : 0.42) * insetFade;
         const bc: Vec3 = [
           COL_HUMAN_AMBER[0] * (0.90 + 0.45 * chirp),
           COL_HUMAN_AMBER[1] * (0.90 + 0.45 * chirp),
@@ -2331,8 +2337,7 @@ export class HoloGlobePass {
     // -------------------------------------------------------------------------
     // 7. Discovered Human Hardware Marker (Li Jun Relay / Empty Pod-02 ONLY — UAPs stay zero-echo!)
     // -------------------------------------------------------------------------
-    const humanPos = telemetry.humanBeaconPos;
-    if (humanPos !== null) {
+    for (const { at: humanPos, answers } of peoplesPlaces(telemetry)) {
       const hbHolo: Vec3 = [0, 0, 0];
       this.worldKmToHolo(humanPos, hbHolo);
       const dHbKm = Math.hypot(
@@ -2373,17 +2378,17 @@ export class HoloGlobePass {
         }
       }
 
-      const chirp = clamp(telemetry.beaconChirpPulse ?? 0, 0, 1);
+      const chirp = answers ? clamp(telemetry.beaconChirpPulse ?? 0, 0, 1) : 0;
       const hbCol: Vec3 = [
         COL_HUMAN_AMBER[0] * (0.90 + 0.55 * chirp),
         COL_HUMAN_AMBER[1] * (0.90 + 0.55 * chirp),
         COL_HUMAN_AMBER[2] * (0.90 + 0.55 * chirp),
       ];
       const sqHalf = lerp(0.0030, 0.0064, mapZoom);
-      const sqAlpha = 0.82 + 0.16 * chirp;
+      const sqAlpha = answers ? 0.82 + 0.16 * chirp : 0.45;
 
       // Tiny dark-amber center pip + crisp upright micro-square blip
-      this.pushPinpointOctahedron(hbHolo[0], hbHolo[1], hbHolo[2], lerp(0.0011, 0.0021, mapZoom), hbCol, 0.88, 6.0);
+      this.pushPinpointOctahedron(hbHolo[0], hbHolo[1], hbHolo[2], lerp(0.0011, 0.0021, mapZoom), hbCol, answers ? 0.88 : 0.45, 6.0);
 
       const rx = scopeRight[0] * sqHalf, ry = scopeRight[1] * sqHalf, rz = scopeRight[2] * sqHalf;
       const ux = scopeUp[0] * sqHalf, uy = scopeUp[1] * sqHalf, uz = scopeUp[2] * sqHalf;

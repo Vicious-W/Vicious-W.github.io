@@ -249,8 +249,10 @@ float being(vec2 p, float blur) {
   float u = p.x;
   float e = 1.0 - (u * u) / (66.0 * 66.0);
   if (e <= 0.0 || p.y > 26.0 || p.y < -58.0) return 0.0;
-  float spine = 15.0 * e - 8.0 + 2.4 * sin(u * 0.074 - T * 0.23) + 1.0 * sin(u * 0.19 + T * 0.17 + 1.3);
-  float girth = (0.25 + 3.2 * pow(e, 1.6)) * (1.0 + 0.10 * (0.5 + 0.5 * sin(u * 0.31 + 2.0)) * cos(u * 1.18 + 1.4 * sin(u * 0.11)) + 0.12 * sin(u * 0.27 - T * 0.09));
+  // It breathes: the great dome draws together and spreads again, and a wave runs along it.
+  float breath = sin(T * 0.52 + 0.5 * sin(T * 0.13));
+  float spine = (15.0 + 2.6 * breath) * e - 8.0 + 2.8 * sin(u * 0.074 - T * 0.45) + 1.1 * sin(u * 0.19 + T * 0.31 + 1.3);
+  float girth = (0.25 + 3.2 * (1.0 - 0.13 * breath) * pow(e, 1.6)) * (1.0 + 0.10 * (0.5 + 0.5 * sin(u * 0.31 + 2.0)) * cos(u * 1.18 + 1.4 * sin(u * 0.11)) + 0.12 * sin(u * 0.27 - T * 0.09));
   float v = p.y - spine;
   float a = smoothstep(blur, -blur * 0.5, abs(v) - girth * (v > 0.0 ? 0.62 : 1.0));
   float below = -v - girth * 0.55;
@@ -259,8 +261,8 @@ float being(vec2 p, float blur) {
     a = max(a, 0.55 * exp(-below / (1.2 + 3.0 * e)) * smoothstep(0.0, 0.25, e));
     for (int k = 0; k < 2; k++) {
       float cell = k == 0 ? 1.45 : 5.2;
-      float sway = 0.0020 * below * below * sin(T * 0.11 + u * 0.045 + float(k) * 2.0)
-                 + 0.34 * smoothstep(0.0, 9.0, below) * sin(below * 0.21 - T * 0.42 + u * 0.31);
+      float sway = 0.0032 * below * below * sin(T * 0.26 - below * 0.05 + u * 0.045 + float(k) * 2.0)
+                 + 0.40 * smoothstep(0.0, 9.0, below) * sin(below * 0.21 - T * 0.80 + u * 0.31);
       float x = (u + sway) / cell;
       vec3 h = beingHash(floor(x), float(k));
       float len = mix(4.0, k == 0 ? 25.0 : 47.0, h.x * h.x) * (0.18 + 0.82 * e);
