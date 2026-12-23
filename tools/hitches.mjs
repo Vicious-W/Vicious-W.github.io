@@ -7,7 +7,7 @@ const to = Number(options.to ?? 560), over = Number(options.over ?? 30);
 const chrome = await launch({ unlocked: true });
 const page = await chrome.open(sizeFrom(options.size ?? '1600x1000'));
 await page.goto(`${BASE_URL}?hold=1${options.query ? `&${options.query}` : ''}`);
-await page.until('window.__NF', 20);
+await page.ready();
 const all = [];
 for (let t = 0; t < to; t += 2) {
   const { ms, alt, ents } = await page.eval('({ ms: __NF.bench(120), alt: __NF.altKm, ents: __NF.entityKinds.join("+") })');

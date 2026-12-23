@@ -42,10 +42,12 @@ import {
   LayerPreset,
   PLANET_CENTER,
   PLANET_RADIUS_KM,
+  PLANET_RING_NORMAL,
   PRESETS,
   getSphericalAltKm,
 } from './atmosphereConfig';
 import { chart } from './chart';
+import { RING_REACH_ICE_KM, RingPlace, inRings, ringPace } from './rings';
 
 interface AutoWaypoint {
   pos: Vec3;
@@ -370,6 +372,28 @@ export class FlightController {
     return AUTO_WAYPOINTS.length - 1;
   }
 
+  /** Where the craft is in the rings, while they are dense there and near enough to matter. */
+  private ring: RingPlace | null = null;
+  private feelRings(): void {
+    this.ring = null;
+    if (this.altKm < 15000 || this.altKm > 95000) return;
+    const at = inRings(this.pos);
+    if (at.density > 0.05 && Math.abs(at.h) < 24000) this.ring = at;
+  }
+
+  /** Nobody tears through the ice: coming down on it the craft slows, so that one arrives among the blocks. */
+  private easeIntoRings(): void {
+    if (!this.ring) return;
+    const pace = ringPace(this.ring.h);
+    const n = chart.in(PLANET_RING_NORMAL);
+    const off = dot3(this.vel, n);
+    let flat = sub3(this.vel, scale3(n, off));
+    const speed = len3(flat);
+    if (speed > pace.along) flat = scale3(flat, pace.along / speed);
+    const closing = off * this.ring.h < 0 || Math.abs(this.ring.h) < 0.03;
+    this.vel = add3(flat, scale3(n, closing ? clamp(off, -pace.closing, pace.closing) : off));
+  }
+
   /** Whether this is what calls at present. */
   private isSignal(mark: Vec3): boolean {
     return len3(sub3(chart.place(mark), this.getSignalTarget())) < 0.05;
@@ -479,7 +503,11 @@ export class FlightController {
   private getThrustAccelKmS2(altKm: number): number {
     const aboveAtmo = Math.max(0, altKm - 102.0);
     const belowCloud = Math.max(0, -135.0 - altKm);
-    const rawAccel = 0.88 + aboveAtmo * 0.082 + belowCloud * 0.085;
+    let rawAccel = 0.88 + aboveAtmo * 0.082 + belowCloud * 0.085;
+    if (this.ring) {
+      const pace = ringPace(this.ring.h);
+      rawAccel = Math.min(rawAccel, 1.1 * (pace.closing + pace.along));
+    }
     const proxCap = this.getLandmarkProximitySpeedCap();
     return Number.isFinite(proxCap) ? Math.min(rawAccel, Math.max(0.025, proxCap * 0.85)) : rawAccel;
   }
@@ -672,6 +700,7 @@ export class FlightController {
 
   private stepAutoNav(dt: number): void {
     this.altKm = getSphericalAltKm(this.pos);
+    this.ring = null;
     this.thrustInput = [0, 0, 0];
     this.angularVelLocal = [0, 0, 0];
     this.levelingHorizon = false;
@@ -846,6 +875,7 @@ export class FlightController {
 
   private stepManualNewtonian(dt: number, gravityCorePower: number): void {
     this.altKm = getSphericalAltKm(this.pos);
+    this.feelRings();
 
     // 1. Local 6-DOF Roll (Q / E or Middle-Drag) + F One-Key Planetary Horizon Leveling
     let rollInput = 0;
@@ -996,6 +1026,7 @@ export class FlightController {
     }
 
     this.settleTowards(dt, thrFwd > 0.1);
+    this.easeIntoRings();
 
     // 6. Integrate inertial position relative to Jupiter + gentle landmark repulsion buffer
     this.pos[0] += this.vel[0] * dt;
@@ -1064,7 +1095,9 @@ export class FlightController {
     const p1 = Math.exp(-Math.pow((cycle - 0.08) / 0.035, 2));
     const p2 = Math.exp(-Math.pow((cycle - 0.24) / 0.04, 2)) * 0.85;
     // Down in the dark there is nothing for it to light.
-    this.beaconIntensity = Math.max(p1, p2) * smoothstep(260.0, 115.0, this.altKm) * (1 - 0.8 * smoothstep(-140, -400, this.altKm));
+    // Out in space neither, but among the ice of the rings.
+    const lit = Math.max(smoothstep(260.0, 115.0, this.altKm), this.ring ? smoothstep(RING_REACH_ICE_KM, 0.05, Math.abs(this.ring.h)) : 0);
+    this.beaconIntensity = Math.max(p1, p2) * lit * (1 - 0.8 * smoothstep(-140, -400, this.altKm));
   }
 
   getLocalHeadBasis(): { right: Vec3; up: Vec3; forward: Vec3 } {

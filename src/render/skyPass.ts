@@ -9,6 +9,7 @@ import { FULLSCREEN_VERT, UniformCache, createProgram, early } from '../core/gl'
 import { Vec3 } from '../core/math';
 import { PLANET_CLOUD_TOP_R, PLANET_RADIUS_KM, PLANET_RING_NORMAL } from '../world/atmosphereConfig';
 import { bakePlanetPaint } from '../world/planetPaint';
+import { RING_E1, RING_E2, ringDetail } from '../world/rings';
 import { DROWNED_GLSL } from './atmospherePass';
 
 const v3 = (v: readonly number[]) => `vec3(${v.map((x) => x.toFixed(5)).join(', ')})`;
@@ -32,10 +33,15 @@ uniform float uTanHalfFov, uAspect, uPixel;   // uPixel: the angle one pixel cov
 uniform float uTime;
 uniform float uFlash;         // lightning going on around the craft
 uniform float uStars;         // their light (more, where they will be seen made small)
+uniform vec4 uRingAt;         // the craft over the sheet of the rings (km), its distance from the axis, that modulo 512; how far off ice is drawn as such
+uniform vec2 uRingRadial;     // outwards, in the sheet
+uniform vec4 uWake;           // along the streaks and across them, in the sheet
+uniform vec2 uWakeAt;         // where the craft is among them
 
 const float R = ${PLANET_RADIUS_KM.toFixed(1)};
 const float TOP_R = ${PLANET_CLOUD_TOP_R.toFixed(1)};
 const vec3 AXIS = ${v3(PLANET_RING_NORMAL)};
+const vec3 E1 = ${v3(RING_E1)}, E2 = ${v3(RING_E2)};    // in the sheet of the rings
 // Behind and below the dive: the craft goes down on the night side, a crescent of day at its edge.
 const vec3 SUN = normalize(vec3(-0.74, -0.34, -0.58));
 const vec3 RING_LIGHT = vec3(-0.3511, 0.8716, -0.3423);
@@ -119,8 +125,12 @@ vec4 rings(vec3 oc, vec3 rd, out float t) {
   t = -1.0;
   float d = dot(rd, AXIS);
   if (abs(d) < 1e-4) return vec4(0.0);
-  float at = -dot(oc, AXIS) / d;
-  if (at <= 0.0) return vec4(0.0);
+  float at = -uRingAt.x / d;
+  // Among the ice itself, or just over it, the sheet is seen edge on, a band around the horizon.
+  float band = uRingAt.w > 0.0 ? exp(-pow((uRingAt.x + d * uRingAt.w * 1.6) / 0.026, 2.0)) * smoothstep(0.075, 0.030, abs(uRingAt.x)) : 0.0;
+  bool beside = at <= 0.0;
+  if (beside && band < 0.004) return vec4(0.0);
+  if (beside || at > 60.0 && band > 0.0) at = mix(60.0, uRingAt.w * 1.6, band);
   vec3 p = oc + rd * at;
   float r = length(p) / R;
   if (r < 1.28 || r > 2.26) return vec4(0.0);
@@ -138,16 +148,50 @@ vec4 rings(vec3 oc, vec3 rd, out float t) {
   float a = smoothstep(0.60, 0.66, u) * smoothstep(1.0, 0.84, u) * (0.34 + 0.52 * n0);
   float gaps = (1.0 - 0.95 * exp(-pow((u - 0.585) / 0.025, 2.0))) * (1.0 - 0.8 * exp(-pow((u - 0.86) / 0.008, 2.0)));
   float dense = (c + b + a) * gaps * (0.40 + 0.74 * n1 + 0.46 * (n2 - 0.5));
+  // Nearer: ringlets within the ringlets, and the ice drawn together by its own weight into slanting streaks.
+  float foot = uPixel * at / max(abs(d), 0.02), uneven = 1.0;
+  vec2 to = vec2(dot(rd, E1), dot(rd, E2)) * at;
+  if (foot < 90.0) {
+    float out_ = dot(to, uRingRadial), side = dot(to, to) - out_ * out_;
+    float w = uRingAt.z + out_ + side / (2.0 * uRingAt.y);
+    float k2 = smoothstep(80.0, 14.0, foot), k3 = smoothstep(9.0, 1.5, foot), k4 = smoothstep(1.2, 0.2, foot), k5 = smoothstep(0.16, 0.03, foot);
+    float n3 = textureLod(uShapeTex, vec3(w / 128.0, 0.37, 0.11), 0.0).g, n4 = textureLod(uShapeTex, vec3(w / 16.0, 0.71, 0.53), 0.0).g;
+    float n2b = textureLod(uShapeTex, vec3(w / 512.0, 0.19, 0.83), 0.0).g;
+    float fine = 1.0 + k2 * 2.6 * (n2b - 0.5) + k3 * 2.4 * (n3 - 0.5) + k4 * 1.7 * (n4 - 0.5);
+    if (k5 > 0.0) {
+      vec2 s = uWakeAt + vec2(dot(to, uWake.xy), dot(to, uWake.zw));
+      float v = textureLod(uShapeTex, vec3(s.x / 9.6, s.y / 1.6, 0.27), 0.0).g * 0.62 + textureLod(uShapeTex, vec3(s.x / 2.4, s.y / 0.48, 0.61), 0.0).g * 0.38;
+      fine *= mix(1.0, clamp(3.4 * (v - 0.5) + 0.95, 0.10, 2.2), k5);
+    }
+    uneven = clamp(fine, 0.08, 2.4);
+    dense *= uneven;
+  }
   // The planet's shadow lies across them.
   float along = dot(p, SUN);
   float off = length(p - SUN * along);
   float sun = along < 0.0 ? smoothstep(TOP_R * 0.985, TOP_R * 1.03, off) : 1.0;
   vec3 ice = mix(vec3(0.30, 0.285, 0.29), vec3(0.58, 0.52, 0.47), clamp(n1 * 0.6 + n0 * 0.5, 0.0, 1.0));
-  float through = exp(-dense * 1.7);
+  // Close by one looks through more and more of it the flatter one looks; and where the ice is drawn block by
+  // block the sheet is left out.
+  float flat_ = smoothstep(3000.0, 60.0, abs(uRingAt.x));
+  float through = exp(-dense * 1.7 * mix(1.0, clamp(0.42 / max(abs(d), 0.02), 0.7, 14.0), flat_));
   // Lit through or lit from the front, by which side the sun is on.
   float back = pow(max(0.0, dot(rd, SUN)), 6.0);
   vec3 col = ice * dense * mix(0.010, 0.40 + 0.7 * back, sun);
-  return vec4(col, 1.0 - through);
+  // Flat along it, no brighter than its own ice.
+  float lit = uRingAt.x * dot(SUN, AXIS) > 0.0 ? 0.52 : 0.27;       // the side the sun is on
+  float close = smoothstep(14.0, 2.0, at) * step(0.001, uRingAt.w);
+  // Block by block it is no longer to be made out, but it is uneven still.
+  float grit = 1.0;
+  if (close > 0.0) {
+    vec2 g = uWakeAt + vec2(dot(to, uWake.xy), dot(to, uWake.zw));
+    float lie = textureLod(uShapeTex, vec3(g / 0.1875, 0.4), 0.0).b * 0.6 + textureLod(uShapeTex, vec3(g / 0.75, 0.7), 0.0).b * 0.4;
+    float edge_ = textureLod(uShapeTex, rd * 37.0, 0.0).b;
+    grit = mix(1.0, mix(clamp(1.0 + 2.6 * (lie - 0.5), 0.3, 1.8), 0.45 + 1.1 * edge_, band), close);
+  }
+  col = mix(col, ice * (1.0 - through) * mix(0.008, mix(0.27, lit, close) + 0.5 * back, sun) * mix(1.0, uneven, 0.55) * grit, flat_);
+  float ends = uRingAt.w > 0.0 ? smoothstep(uRingAt.w * 0.55, uRingAt.w * 0.98, at) : 1.0;
+  return vec4(col, 1.0 - through) * (beside ? band : max(ends, band));
 }
 
 // ---- the giant's face ---------------------------------------------------------------------------------
@@ -550,6 +594,8 @@ export class SkyPass {
     time: number;
     globalFlash: number;
     stars?: number;
+    /** Where the craft is in the rings, and how far off their ice is drawn as such (km, 0: not at all). */
+    ring?: { at: ReturnType<typeof ringDetail>; ice: number };
   }): void {
     const gl = this.gl;
     gl.useProgram(this.program);
@@ -574,6 +620,12 @@ export class SkyPass {
     gl.uniform1f(this.u.loc('uTime'), p.time);
     gl.uniform1f(this.u.loc('uFlash'), Math.min(0.4, p.globalFlash * 0.05));
     gl.uniform1f(this.u.loc('uStars'), p.stars ?? 1);
+    const r = p.ring?.at;
+    const o = p.camRelCenter;
+    gl.uniform4f(this.u.loc('uRingAt'), r ? r.height : PLANET_RING_NORMAL[0] * o[0] + PLANET_RING_NORMAL[1] * o[1] + PLANET_RING_NORMAL[2] * o[2], r?.radius ?? 1e5, r?.across ?? 0, p.ring?.ice ?? 0);
+    gl.uniform2f(this.u.loc('uRingRadial'), r?.radial[0] ?? 1, r?.radial[1] ?? 0);
+    gl.uniform4f(this.u.loc('uWake'), r?.wake[0] ?? 1, r?.wake[1] ?? 0, r?.wake[2] ?? 0, r?.wake[3] ?? 1);
+    gl.uniform2f(this.u.loc('uWakeAt'), r?.wakeAt[0] ?? 0, r?.wakeAt[1] ?? 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 

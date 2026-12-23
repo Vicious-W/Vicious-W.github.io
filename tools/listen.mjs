@@ -39,7 +39,7 @@ async function record(name, query) {
   const page = await chrome.open({ width: 640, height: 400, dpr: 1 });
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: TAP });
   await page.goto(`${BASE_URL}?${query}`);
-  await page.until('window.__NF', 20);
+  await page.ready();
   await page.click(20, 200);
   if (options.eval) await page.eval(options.eval);
   await new Promise((r) => setTimeout(r, lead * 1000));

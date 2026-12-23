@@ -31,7 +31,7 @@ const chrome = await launch({ unlocked: true });
 const desk = await chrome.open({ width: 800, height: 600, dpr: 1 });
 const page = await chrome.open(PANEL);
 await page.goto(`${BASE_URL}?hold=1${options.query ? `&${options.query}` : ''}`);
-if (!(await page.until('window.__NF', 60))) throw new Error('the page did not start');
+await page.ready();
 await page.eval('document.getElementById("fade-curtain").style.display = "none"');
 
 let clock = 0;

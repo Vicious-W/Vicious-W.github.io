@@ -19,7 +19,7 @@ await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `
 const shots = [];
 for (let i = 0; i + 1 < rest.length; i += 2) {
   await page.goto(`${BASE_URL}?hold=1&cabin=0&entities=0&${rest[i + 1]}`);
-  await page.until('window.__NF', 20);
+  await page.ready();
   await page.eval('document.getElementById("fade-curtain").style.display = "none"; __NF.advance(4, 60, false); __NF.advance(0.3, 60, true)');
   const file = join('captures/steps', `${rest[i]}.png`);
   await page.shot(file);

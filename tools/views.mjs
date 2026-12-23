@@ -11,7 +11,7 @@ const page = await chrome.open(sizeFrom(options.size ?? '1600x1000', Number(opti
 const shots = [];
 for (let i = 0; i + 1 < rest.length; i += 2) {
   await page.goto(`${BASE_URL}?hold=1&${options.extra ?? 'cabin=0&entities=0'}&${rest[i + 1]}`);
-  await page.until('window.__NF', 20);
+  await page.ready();
   await page.eval('document.getElementById("fade-curtain").style.display = "none"');
   const time = Number(options.time ?? 6), warm = Number(options.warm ?? 40);
   await page.eval(`__NF.advance(${time}, 60, false); __NF.advance(${warm / 60}, 60, true)`);

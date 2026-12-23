@@ -12,7 +12,7 @@ const page = await chrome.open(sizeFrom(options.size ?? '2560x1600'));
 for (const item of rest) {
   const [query, ahead] = item.split(' @');
   await page.goto(`${BASE_URL}?hold=1&${query}`);
-  await page.until('window.__NF', 20);
+  await page.ready();
   if (options.eval) await page.eval(options.eval);
   if (ahead) for (let left = Number(ahead); left > 0; left -= 20) await page.eval(`__NF.advance(${Math.min(20, left)}, 60, false)`);
   await page.eval(`__NF.bench(${skip}) && 0`);

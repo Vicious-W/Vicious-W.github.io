@@ -18,7 +18,7 @@ const chrome = await launch({ unlocked: true });
 const desk = await chrome.open({ width: 800, height: 600, dpr: 1 });
 const page = await chrome.open(sizeFrom(options.size ?? '1280x800', 1));
 await page.goto(`${BASE_URL}?hold=1&cabin=0&entities=0`);
-await page.until('window.__NF', 30);
+await page.ready();
 await page.eval('document.getElementById("fade-curtain").style.display = "none"; __NF.advance(0.1, 60, true)');
 const shots = [];
 for (const n of names) for (const over of overs) {

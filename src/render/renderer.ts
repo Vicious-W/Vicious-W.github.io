@@ -25,6 +25,7 @@ import {
 } from '../core/math';
 import { PLANET_CLOUD_TOP_R, PLANET_RADIUS_KM, getPlanetRelInfo } from '../world/atmosphereConfig';
 import { mouthNear, otherMouth } from '../world/gate';
+import { RING_SUN, inRings, ringDetail } from '../world/rings';
 import { chart, keyLight } from '../world/chart';
 import { Corona } from '../world/corona';
 import { Cracks } from '../world/cracks';
@@ -45,6 +46,7 @@ import { GateSky } from './gateSky';
 import { GlassWeatherPass } from './glassWeatherPass';
 import { HoloGlobePass } from './holoGlobePass';
 import { MistPass } from './mistPass';
+import { RING_REACH_KM, RingPass } from './ringPass';
 import { SkyPass } from './skyPass';
 
 const FOV_Y_DEG = 68;
@@ -91,6 +93,7 @@ export class NightFlightRenderer {
   private cloudTops: CloudTops;
   private boltPass: BoltPass;
   private mistPass: MistPass;
+  private ringPass: RingPass;
   private entityPass: EntityPass;
   private glassWeatherPass: GlassWeatherPass;
   private coronaPass: CoronaPass;
@@ -131,6 +134,7 @@ export class NightFlightRenderer {
     this.cloudTops = new CloudTops(gl);
     this.boltPass = new BoltPass(gl);
     this.mistPass = new MistPass(gl);
+    this.ringPass = new RingPass(gl);
     this.entityPass = new EntityPass(gl);
     this.glassWeatherPass = new GlassWeatherPass(gl);
     this.coronaPass = new CoronaPass(gl);
@@ -302,7 +306,21 @@ export class NightFlightRenderer {
       }, telemetry.dt);
     }
 
-    // 1. Everything beyond the clouds.
+    // 1. Everything beyond the clouds; close to the rings, their ice.
+    const ring = inRings(cam.eye);
+    const amongIce = RingPass.near(ring);
+    if (amongIce || this.frameCount === 1) {
+      const upHere = scale3(chart.out(pRel.oc), 1 / pRel.distToCenter);
+      const lit = 0.5 + 0.5 * (upHere[0] * RING_SUN[0] + upHere[1] * RING_SUN[1] + upHere[2] * RING_SUN[2]);
+      const power = telemetry.gravityCorePower;
+      this.ringPass.render({
+        at: ring, right: chart.out(cam.right), up: chart.out(cam.up), forward: chart.out(cam.forward), tanHalfFov: TAN_HALF_FOV, aspect,
+        width: this.width, height: this.height, time: flight.elapsed, shapeTex: this.volumes.shapeTex3D,
+        toPlanet: scale3(upHere, -1), shine: (0.30 * lit ** 1.6) / ring.r ** 2,
+        glow: [0.02 * power + 0.55 * flight.beaconIntensity, 0.15 * power + 0.03 * flight.beaconIntensity, 0.065 * power + 0.02 * flight.beaconIntensity],
+      }, !amongIce);
+      gl.bindVertexArray(this.emptyVao);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.skyRT.fbo);
     gl.viewport(0, 0, this.width, this.height);
     this.skyPass.render({
@@ -320,6 +338,7 @@ export class NightFlightRenderer {
       height: this.height,
       time: flight.elapsed,
       globalFlash: lightning.totalEnergy,
+      ring: { at: ringDetail(ring), ice: amongIce ? RING_REACH_KM : 0 },
     });
 
     // 2. The clouds: the map of their tops, volumes that follow the craft, the march, the full-resolution resolve.
@@ -414,6 +433,7 @@ export class NightFlightRenderer {
         // In the black before the beginning everything one will meet is drawn once, unseen: the first use of
         // a program takes a moment.
         const rehearsal = this.frameCount === 1;
+        if (amongIce) this.ringPass.over();
         if (!this.hideEntities) this.entityPass.render({
           camPos: cam.eye,
           right: cam.right,
@@ -490,6 +510,7 @@ export class NightFlightRenderer {
     this.cloudTops.dispose();
     this.boltPass.dispose();
     this.mistPass.dispose();
+    this.ringPass.dispose();
     this.entityPass.dispose();
     this.glassWeatherPass.dispose();
     this.coronaPass.dispose();

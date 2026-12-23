@@ -110,6 +110,17 @@ export class Page {
     return false;
   }
 
+  /** Waits until the game runs; says at once why it does not (a shader that fails to compile, say). */
+  async ready(seconds = 40) {
+    for (let t = 0; t < seconds; t += 0.1) {
+      if (await this.eval('!!window.__NF').catch(() => false)) return;
+      const broken = this.problems.find((p) => p.startsWith('exception'));
+      if (broken) throw new Error(broken.slice(0, 900));
+      await sleep(100);
+    }
+    throw new Error(`the page did not start\n${this.problems.join('\n').slice(0, 900)}`);
+  }
+
   async shot(file, { clip, quality, scale = 1 } = {}) {
     const jpeg = /\.jpe?g$/.test(file);
     const full = { x: 0, y: 0, width: this.size.width, height: this.size.height };

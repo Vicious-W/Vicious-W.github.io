@@ -26,7 +26,7 @@ const chrome = await launch();
 const desk = await chrome.open({ width: 800, height: 600, dpr: 1 });
 const page = await chrome.open(sizeFrom(options.size ?? '1280x800', Number(options.dpr ?? 1)));
 await page.goto(`${BASE_URL}?hold=1${options.query ? `&${options.query}` : ''}`);
-await page.until('window.__NF', 20);
+await page.ready();
 await page.eval('document.getElementById("fade-curtain").style.transition = "none"; document.getElementById("fade-curtain").style.opacity = 0');
 if (options.eval) await page.eval(options.eval);
 
