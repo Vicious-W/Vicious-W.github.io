@@ -411,6 +411,11 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
   vec4 at = onPaint(n, globe);
   vec4 px = step4(onPaint(winding(normalize(n0 + dX), unused), globe) - at);
   vec4 py = step4(onPaint(winding(normalize(n0 + dY), unused), globe) - at);
+  // The second scale is drawn out by them only a third as far, for its eddies live less long: wound up as far as
+  // the first, all of it ran in fine even grooves round every storm, like a record's.
+  vec4 at2 = onPaint(n0, globe);
+  vec4 px2 = mix(step4(onPaint(normalize(n0 + dX), globe) - at2), px, 0.34), py2 = mix(step4(onPaint(normalize(n0 + dY), globe) - at2), py, 0.34);
+  at2 += 0.34 * step4(at - at2);
 
   float lat = at.y / GROUND;
   float sinLat = sin(lat);
@@ -443,22 +448,24 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
     if (k > 0) w /= pow(patch_[0].z, 5.0) + pow(patch_[1].z, 5.0) + pow(patch_[2].z, 5.0);
     if (w <= 0.002) continue;
     vec2 uv = at.xy + vec2(jet, 0.0), dx = px.xy, dy = py.xy, slope = vec2(dot(lq, east), dot(lq, cross(q, east)));
+    vec2 uv2 = at2.xy + vec2(jet, 0.0), dx2 = px2.xy, dy2 = py2.xy;
     if (k > 0) {
       vec3 h = hash33(vec3(patch_[k - 1].xy, 7.0));
       float si = sin(h.x * TAU), co = cos(h.x * TAU);
       mat2 turn = mat2(co, si, -si, co);
       uv = turn * at.zw + h.yz * 7.0;
       dx = turn * px.zw; dy = turn * py.zw; slope = turn * lq.xz;
+      uv2 = turn * at2.zw + h.yz * 7.0; dx2 = turn * px2.zw; dy2 = turn * py2.zw;
     }
     // Each finer scale is folded by the one above it, so no tile of it looks like its neighbour.
     vec2 fold = folded(uv);
     a += w * paintNear(uv, dx, dy);
     // Threads thinner than a few leagues wind up into knots, like those in wood: they are left to the clouds.
-    b += w * mix(vec4(0.5), paintSoft(uv * 8.0 + fold, dx * 8.0, dy * 8.0, 3.0), wb);
+    b += w * mix(vec4(0.5), paintSoft(uv2 * 8.0 + fold, dx2 * 8.0, dy2 * 8.0, 3.0), wb);
     if (wb > 0.0) {
       slope *= 0.008 / max(length(slope), 0.25);
-      vec2 bx = dx * 8.0 * BLUR, by = dy * 8.0 * BLUR;
-      bump += w * wb * (1.0 - 0.6 * mid) * 2.6 * (paint(uv * 8.0 + fold - slope, bx, by).b - paint(uv * 8.0 + fold + slope, bx, by).b);
+      vec2 bx = dx2 * 8.0 * BLUR, by = dy2 * 8.0 * BLUR;
+      bump += w * wb * (1.0 - 0.6 * mid) * 2.6 * (paint(uv2 * 8.0 + fold - slope, bx, by).b - paint(uv2 * 8.0 + fold + slope, bx, by).b);
     }
   }
 
