@@ -20,7 +20,7 @@ const KINDS: WorldEntityKind[] = ['uap_orb', 'beacon_lijun', 'cigar', 'triangle'
 
 /** The sphere each is drawn in, in units of its radius (the scissor box comes from it). */
 const REACH: Record<string, number> = {
-  uap_orb: 9.0,
+  uap_orb: 30.0,
   beacon_lijun: 1.06,
   cigar: 1.02,
   triangle: 1.6,
@@ -219,8 +219,9 @@ void main() {
   }
   float outshine = 1.0 + 1.5 * around;
 
-  // It has no skin: the light is thickest within, and thins out to where it ends. The clouds show through
-  // its edge.
+  // It has no skin: the light is thickest within, more than an eye can take in, and thins out to where it ends;
+  // there the light it throws into the air takes over, without a border. (Even and grey-white, with a border,
+  // it was a frosted lamp.)
   float disc = smoothstep(1.0 + px, 1.0 - px, b);
   vec3 col = vec3(0.0);
   float body = 0.0;
@@ -228,13 +229,13 @@ void main() {
     float mu = sqrt(max(0.0, 1.0 - b * b));
     vec3 n = normalize(rd * along - rd * mu * R - uAt.xyz);
     float stir = noise3(n * 5.0 + vec3(0.0, uOver.w * 0.22, 0.0)) - 0.5;
-    body = disc * 0.93 * pow(mu, 1.5);
-    col = tint * (0.60 * pow(mu, 1.7) * (1.0 + 0.45 * stir));
+    body = disc * 0.95 * pow(mu, 1.2);
+    col = tint * (0.10 + 2.7 * pow(mu, 1.6) * (1.0 + 0.40 * stir));
   }
   // Its light in the mist, and in the eye.
   float r = max(b, 1.0);
-  float glow = (0.024 + 0.50 * uFogHere) * 0.16 / (r * r) + 0.075 * exp(-(r - 1.0) * 1.9);
-  glow *= smoothstep(9.0, 5.0, b);
+  float glow = (0.030 + 0.42 * uFogHere) * 0.30 / r + 0.16 * exp(-(r - 1.0) * 2.6) + 0.045 * exp(-(r - 1.0) * 0.55);
+  glow *= smoothstep(30.0, 12.0, b) * mix(1.0, disc > 0.0 ? b * b : 1.0, 0.6);
   float cover = body * uAhead.w;
   fragColor = vec4(a.rgb * cover + (col * disc + tint * glow) * outshine * here * a.w, cover);
 }

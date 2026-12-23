@@ -25,6 +25,7 @@ uniform vec3 uAmbient;
 uniform float uBeacon;
 uniform float uCabin;          // the instruments' green light, which reaches a few metres out
 uniform vec4 uLamp;            // xyz the lamp's direction, w its strength
+uniform vec4 uGuest;           // a light close outside: where, from the craft (km), how strong
 uniform vec4 uFlashPos[${MAX_VOLUMETRIC_FLASHES}];
 uniform vec4 uFlashCol[${MAX_VOLUMETRIC_FLASHES}];
 
@@ -75,6 +76,10 @@ void main() {
     vec3 n = p / max(length(p), 1e-6);
     float c = dot(n, uLamp.xyz);
     light += vec3(1.0, 0.97, 0.90) * uLamp.w * smoothstep(0.966, 0.992, c) * 7.0 / (1.0 + 90.0 * d * 10.0);
+  }
+  if (uGuest.w > 0.0) {
+    float off = length(p - uGuest.xyz) / 0.0050;
+    light += vec3(1.0, 0.975, 0.93) * uGuest.w * 2.6 / (1.0 + off * off);
   }
   vLight = light * shown * spread;
 }
@@ -136,6 +141,8 @@ export class MistPass {
     beacon: number;
     cabin: number;
     lamp: { dir: Vec3; level: number };
+    /** Something that shines close outside, from the craft. */
+    guest: { at: Vec3; level: number };
     lightning: LightningSystem;
   }): void {
     if (p.density < 0.02) return;
@@ -162,6 +169,7 @@ export class MistPass {
     gl.uniform1f(this.u.loc('uBeacon'), p.beacon);
     gl.uniform1f(this.u.loc('uCabin'), p.cabin);
     gl.uniform4f(this.u.loc('uLamp'), p.lamp.dir[0], p.lamp.dir[1], p.lamp.dir[2], p.lamp.level);
+    gl.uniform4f(this.u.loc('uGuest'), p.guest.at[0], p.guest.at[1], p.guest.at[2], p.guest.level);
     gl.uniform4fv(this.u.loc('uFlashPos'), p.lightning.posRadiusData);
     gl.uniform4fv(this.u.loc('uFlashCol'), p.lightning.colorPowerData);
     gl.enable(gl.BLEND);

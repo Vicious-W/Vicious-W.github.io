@@ -426,6 +426,7 @@ export class NightFlightRenderer {
       cloudTex: this.atmosphere.colour,
     });
 
+    const guest = this.hideEntities ? undefined : telemetry.worldEntities.find((e) => e.kind === 'uap_orb');
     this.mistPass.render({
       viewProj,
       camPos: cam.eye,
@@ -438,6 +439,7 @@ export class NightFlightRenderer {
       beacon: flight.beaconIntensity * telemetry.gravityCorePower,
       cabin: 0.55 * telemetry.gravityCorePower * smoothstep(-90, -160, flight.altKm),
       lamp: { dir: this.lamp.dir, level: this.lamp.level * 0.35 },
+      guest: guest ? { at: sub3(guest.pos, cam.eye), level: guest.alpha } : { at: [0, 0, 0], level: 0 },
       lightning,
     });
 

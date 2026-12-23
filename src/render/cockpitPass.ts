@@ -67,8 +67,11 @@ export function lightFromOutside(pos: Vec3, altKm: number, cloud: number, calm: 
     [-160, [0.0024, 0.0032, 0.0050], [0.0012, 0.0014, 0.0022]],
     [-700, [0.0010, 0.0012, 0.0018], [0.0012, 0.0010, 0.0010]],
     [-4500, [0.0040, 0.0010, 0.0008], [0.0480, 0.0070, 0.0030]],
-    [-12000, [0.0240, 0.0070, 0.0026], [0.1050, 0.0300, 0.0090]],
-    [-30000, [0.0100, 0.0100, 0.0160], [0.0300, 0.0290, 0.0460]],
+    [-12000, [0.0230, 0.0090, 0.0034], [0.1060, 0.0400, 0.0145]],
+    [-20000, [0.0210, 0.0140, 0.0095], [0.0940, 0.0620, 0.0420]],
+    [-30000, [0.0170, 0.0165, 0.0180], [0.0720, 0.0690, 0.0760]],
+    [-42000, [0.0160, 0.0175, 0.0235], [0.0650, 0.0720, 0.0990]],
+    [-52000, [0.0260, 0.0295, 0.0400], [0.1000, 0.1140, 0.1540]],
   ];
   let i = 0;
   while (i < at.length - 2 && altKm < at[i + 1][0]) i++;
@@ -76,7 +79,7 @@ export function lightFromOutside(pos: Vec3, altKm: number, cloud: number, calm: 
   const [h1, a1, b1] = at[i + 1];
   const s = (h: number) => Math.sign(h) * Math.log1p(Math.abs(h) / 60);
   const f = clamp((s(altKm) - s(h0)) / (s(h1) - s(h0)), 0, 1);
-  const k = calm ? 0.16 : 1 + 0.45 * clamp(cloud, 0, 1);
+  const k = calm ? 0.066 : 1 + 0.45 * clamp(cloud, 0, 1);
   const mix = (a: Vec3, b: Vec3, sun: number): Vec3 => [0, 1, 2].map((n) => lerp(a[n], b[n], f) * k + sun * day[n]) as Vec3;
   return { above: mix(a0, a1, 0.78), below: mix(b0, b1, 0.56) };
 }
@@ -1003,10 +1006,12 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
     col += (albedo * ndlF * 1.75 + f0 * specF) * uFlashColor * flashStrength * ao;
   }
 
-  // Something close outside that shines.
+  // Something close outside that shines: as it moves, the shadows of the desk and the levers go round.
   if (uGuest.w > 0.002) {
     vec3 hG = normalize(uGuest.xyz + v);
-    col += (albedo * max(dot(n, uGuest.xyz), 0.0) * 1.7 + f0 * pow(max(dot(n, hG), 0.0), specPow) * specScale * 1.3)
+    float toIt = dot(n, uGuest.xyz), clear = 1.0;
+    if (toIt > 0.0) for (float t = 0.012; t < 0.62; t *= 1.55) clear = min(clear, smoothstep(-0.05 * t, 0.09 * t + 0.0015, mapInterior(p + n * 0.003 + uGuest.xyz * t).x));
+    col += (albedo * max(toIt, 0.0) * 2.1 * clear + f0 * pow(max(dot(n, hG), 0.0), specPow) * specScale * 1.3 * clear + albedo * 0.10)
          * vec3(1.0, 0.975, 0.93) * uGuest.w * ao;
   }
 
