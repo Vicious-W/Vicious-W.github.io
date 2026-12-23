@@ -8,7 +8,7 @@ import { VolumeTextures } from '../world/volumeTextures';
 import { AbyssPass } from './abyssPass';
 import { SkyPass } from './skyPass';
 
-const SIZE = 1280;
+const SIZE = 2048;
 const MIPS = 11;
 
 // [forward, right, up] of each side as cube maps want them: "up" is where the rows go.
