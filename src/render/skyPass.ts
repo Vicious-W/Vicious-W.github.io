@@ -144,8 +144,9 @@ vec3 star(vec3 rd) {
 
 // Dust and ice in a plane, in a thousand ringlets. rgb is light, a what it hides.
 // Blocks of ice strewn over a sheet: in cells of "size" km, anywhere in them, a few large and many small. "foot"
-// is what a pixel covers. On the whole neither brighter nor darker than an even sheet.
-float gravel(vec2 g, float size, float foot) {
+// is what a pixel covers. On the whole neither brighter nor darker than an even sheet. They are as high as they are
+// wide: looked at aslant ("flatly", along "ahead" in the sheet) they do not lie there like scraps of paper.
+float gravel(vec2 g, float size, float foot, vec2 ahead, float flatly) {
   g /= size;
   vec2 id = floor(g - 0.5);
   float soft = max(foot / size, 0.02), there = 0.0, lit = 1.0;
@@ -154,15 +155,33 @@ float gravel(vec2 g, float size, float foot) {
     vec3 h = hash33(vec3(c, size * 1000.0));
     if (h.z < 0.30) continue;
     vec2 off = g - c - h.xy;
-    float d = length(off), r = 0.07 + 0.33 * pow((h.z - 0.30) / 0.70, 2.5);
-    if (d > r * 1.3 + soft) continue;
-    float ang = atan(off.y, off.x);
-    r *= 1.0 + 0.17 * sin(ang * 3.0 + h.x * 40.0) + 0.11 * sin(ang * 7.0 + h.y * 60.0);
-    float k = smoothstep(r + soft, r - soft, d);
-    // The sun's side of it is the brighter.
-    if (k > there) { there = k; lit = 1.0 + 0.5 * dot(off / r, vec2(0.8, 0.6)); }
+    off -= ahead * dot(off, ahead) * (1.0 - flatly);
+    float d = length(off), r = 0.05 + 0.33 * pow((h.z - 0.30) / 0.70, 3.2);
+    if (d > r * 1.35 + soft) continue;
+    // A lump, knocked about: longer one way, dented, its face broken into slopes that the sun strikes or misses.
+    vec2 l = off / r, axis = vec2(cos(h.x * 40.0), sin(h.x * 40.0));
+    l += axis * dot(l, axis) * 0.55 * h.y;
+    vec3 rough = textureLod(uShapeTex, vec3(l * 0.085 + h.xy * 7.0, h.z * 5.0), 1.0).rgb - 0.5;
+    float rim = 0.92 + 1.5 * rough.r;
+    float q = length(l) / max(rim, 0.3), k = smoothstep(soft, -soft, (q - 1.0) * r * rim);
+    vec3 n = normalize(vec3(l / rim + 2.6 * rough.gb, sqrt(max(1.0 - q * q, 0.0)) + 0.15));
+    if (k > there) { there = k; lit = (0.72 + 0.50 * h.x) * (0.30 + 1.25 * max(dot(n, vec3(0.62, 0.46, 0.635)), 0.0)); }
   }
   return mix(0.66, 2.2 * lit, there);
+}
+
+// Ringlets: bands of every width with an edge to each, no two of the same density. "id": which band this is, whole and
+// fraction, for a middle width of one; "foot": how much of that a pixel covers. -0.5..0.5.
+float ringlets(float whole, float f, float foot, float seed) {
+  float shown = smoothstep(0.55, 0.12, foot);
+  if (shown <= 0.0) return 0.0;
+  whole += floor(f); f = fract(f);
+  // The edge that lies within this stretch; some have none, so some bands are far wider than others.
+  vec3 own = hash33(vec3(whole, seed, 5.0)), last = hash33(vec3(whole - 1.0, seed, 5.0));
+  if (last.z < 0.38) last.y = hash33(vec3(whole - 2.0, seed, 5.0)).y;
+  float level = own.z < 0.38 ? last.y : own.y;
+  float edge = 0.08 + 0.84 * own.x, soft = max(foot * 0.8, 0.015 + 0.16 * own.z * own.z);
+  return (mix(last.y, level, smoothstep(edge - soft, edge + soft, f)) - 0.5) * shown;
 }
 
 vec4 rings(vec3 oc, vec3 rd, out float t) {
@@ -194,9 +213,11 @@ vec4 rings(vec3 oc, vec3 rd, out float t) {
   float wide = uPixel * at / (R * 0.98) / max(abs(d), 0.05);
   float n0 = textureLod(uShapeTex, vec3(u * 1.7, 0.13, 0.31), 0.0).g;
   float n1 = textureLod(uShapeTex, vec3(u * 9.0, 0.43, 0.61), 0.0).g;
-  float n2 = textureLod(uShapeTex, vec3(u * 43.0, 0.73, 0.21), 0.0).g;
   n1 = mix(n1, 0.5, smoothstep(0.004, 0.02, wide));
-  n2 = mix(n2, 0.5, smoothstep(0.0008, 0.004, wide));
+  // Here they crowd, there the sheet is smooth for a thousand kilometres.
+  float km = r * R, blur = wide * R * 0.98;
+  float busy = smoothstep(0.34, 0.66, textureLod(uShapeTex, vec3(u * 5.3, 0.27, 0.77), 1.0).g);
+  float n2 = 0.5 + 0.62 * ringlets(0.0, km / 730.0, blur / 730.0, 1.0) + (0.25 + 0.75 * busy) * (0.72 * ringlets(0.0, km / 230.0, blur / 230.0, 2.0) + 0.60 * ringlets(0.0, km / 74.0, blur / 74.0, 3.0));
   float c = smoothstep(0.0, 0.17, u) * smoothstep(0.32, 0.17, u) * 0.24;
   float b = smoothstep(0.15, 0.28, u) * smoothstep(0.61, 0.53, u) * (0.45 + 0.72 * n0);
   float a = smoothstep(0.60, 0.66, u) * smoothstep(1.0, 0.84, u) * (0.34 + 0.52 * n0);
@@ -209,18 +230,31 @@ vec4 rings(vec3 oc, vec3 rd, out float t) {
     float out_ = dot(to, uRingRadial), side = dot(to, to) - out_ * out_;
     float w = uRingAt.z + out_ + side / (2.0 * uRingAt.y);
     float k2 = smoothstep(80.0, 14.0, foot), k3 = smoothstep(9.0, 1.5, foot), k4 = smoothstep(1.2, 0.2, foot);
-    float n3 = textureLod(uShapeTex, vec3(w / 128.0, 0.37, 0.11), 0.0).g, n4 = textureLod(uShapeTex, vec3(w / 16.0, 0.71, 0.53), 0.0).g;
-    float n2b = textureLod(uShapeTex, vec3(w / 512.0, 0.19, 0.83), 0.0).g;
-    float fine = 1.0 + k2 * 2.6 * (n2b - 0.5) + k3 * 2.4 * (n3 - 0.5) + k4 * 1.7 * (n4 - 0.5);
+    float n3 = textureLod(uShapeTex, vec3(w / 128.0, 0.37, 0.11), 1.0).g, n4 = textureLod(uShapeTex, vec3(w / 16.0, 0.71, 0.53), 1.0).g;
+    float n2b = textureLod(uShapeTex, vec3(w / 512.0, 0.19, 0.83), 1.0).g;
+    // Bands counted from the planet: the whole part of it exactly, however near the craft is.
+    float whole = floor((uRingAt.y - uRingAt.z) / 512.0 + 0.5);
+    float some = 0.30 + 0.70 * smoothstep(0.38, 0.62, n2b);
+    float fine = 1.0 + k2 * 1.1 * (n2b - 0.5) + k3 * 0.9 * (n3 - 0.5) + k4 * 0.8 * (n4 - 0.5)
+               + some * (0.85 * ringlets(whole * 20.0, w / 25.6, foot / 25.6, 4.0) + 0.80 * ringlets(whole * 64.0, w / 8.0, foot / 8.0, 5.0))
+               + (0.30 + 0.55 * some) * ringlets(whole * 200.0, w / 2.56, foot / 2.56, 6.0)
+               + 0.42 * some * ringlets(whole * 640.0, w / 0.8, foot / 0.8, 7.0) + 0.34 * ringlets(whole * 2048.0, w / 0.25, foot / 0.25, 8.0);
     if (foot < 2.6) {
       // Each size of them as far off as it can be told, so they fade into one another.
       vec2 s = uWakeAt + vec2(dot(to, uWake.xy), dot(to, uWake.zw));
       float j6 = smoothstep(2.6, 0.45, foot), j5 = smoothstep(0.50, 0.09, foot), j4 = smoothstep(0.14, 0.03, foot);
       // (Outwards another slice of the noise comes up, or one would see it repeat.)
-      float v = 1.2 * j6 * (textureLod(uShapeTex, vec3(s.x / 40.0, s.y / 6.4, w / 32.0), 0.0).g - 0.5) * (1.0 - 0.45 * j5)
-              + 2.1 * j5 * (textureLod(uShapeTex, vec3(s.x / 9.6, s.y / 1.6, w / 8.0 + 0.27), 0.0).g - 0.5)
-              + 1.3 * j4 * (textureLod(uShapeTex, vec3(s.x / 2.4, s.y / 0.48, w / 2.0 + 0.61), 0.0).g - 0.5);
-      fine *= clamp(1.0 + v - 0.05 * j5, 0.10, 2.2);
+      // Clouds of ice a few kilometres long, faint; and in them what its own weight makes of it: short ridges a
+      // hundred metres apart, aslant, that part and join again. From farther off one sees nothing of those.
+      float j3 = smoothstep(0.050, 0.012, foot);
+      vec4 slow = textureLod(uShapeTex, vec3(s.x / 30.0, s.y / 19.0, w / 32.0), 1.5);
+      vec4 g5 = textureLod(uShapeTex, vec3(s.x / 7.0, s.y / 3.4 + 0.3 * slow.g, w / 8.0 + 0.27), 1.0);
+      vec4 g4 = textureLod(uShapeTex, vec3(s.x / 2.0 + 0.3 * g5.r, s.y / 0.80 + 0.12 * g5.g, w / 2.0 + 0.61), 0.7);
+      vec4 g3 = textureLod(uShapeTex, vec3(s.x / 0.70 + 0.3 * g4.r, s.y / 0.27, w / 0.5 + 0.13), 0.7);
+      float torn = 0.45 + 0.80 * smoothstep(0.36, 0.64, slow.b);
+      float v = 0.50 * j6 * (slow.r - 0.5) + 0.75 * j5 * torn * (g5.r - 0.5)
+              + 1.30 * j4 * torn * (0.6 * g4.r + 0.4 * g4.g - 0.5) + 1.10 * j3 * (0.6 * g3.r + 0.4 * g3.g - 0.5);
+      fine *= clamp(1.0 + v, 0.10, 2.2);
     }
     uneven = clamp(fine, 0.08, 2.4);
     dense *= uneven;
@@ -245,9 +279,11 @@ vec4 rings(vec3 oc, vec3 rd, out float t) {
   if (foot < 0.011) {
     vec2 g = uWakeAt + vec2(dot(to, uWake.xy), dot(to, uWake.zw));
     vec2 g2 = vec2(0.6 * g.x + 0.8 * g.y, 0.6 * g.y - 0.8 * g.x);
-    grit = mix(1.0, gravel(g2, 0.034, foot), smoothstep(0.011, 0.0035, foot));
-    if (foot < 0.0045) grit *= mix(1.0, gravel(g, 0.013, foot), smoothstep(0.0045, 0.0014, foot));
-    if (foot < 0.0018) grit *= mix(1.0, gravel(g2.yx, 0.0057, foot), smoothstep(0.0018, 0.0006, foot));
+    vec2 a1 = normalize(vec2(dot(to, uWake.xy), dot(to, uWake.zw)) + 1e-6), a2 = vec2(0.6 * a1.x + 0.8 * a1.y, 0.6 * a1.y - 0.8 * a1.x);
+    float flatly = clamp(abs(d), 0.45, 1.0);
+    grit = mix(1.0, gravel(g2, 0.034, foot, a2, flatly), smoothstep(0.011, 0.0035, foot));
+    if (foot < 0.0045) grit *= mix(1.0, gravel(g, 0.013, foot, a1, flatly), smoothstep(0.0045, 0.0014, foot));
+    if (foot < 0.0018) grit *= mix(1.0, gravel(g2.yx, 0.0057, foot, a2.yx, flatly), smoothstep(0.0018, 0.0006, foot));
     float edge_ = textureLod(uShapeTex, rd * 37.0, 0.0).b;
     grit = mix(grit, 0.45 + 1.1 * edge_, band * close);
   }
