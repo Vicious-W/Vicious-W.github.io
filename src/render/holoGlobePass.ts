@@ -972,14 +972,6 @@ export class HoloGlobePass {
     this.worldKmToHoloXYZ(wp[0], wp[1], wp[2], out);
   }
 
-  // Convert horizontal (wx, wz) at exact spherical altitude altKm into craft-local radar meters.
-  private sphericalHorizKmToHolo(wx: number, wz: number, altKm: number, out: Vec3): void {
-    const rTarget = PLANET_RADIUS_KM + altKm;
-    const hSq = wx * wx + wz * wz;
-    const ry = Math.sqrt(Math.max(1.0, rTarget * rTarget - hSq));
-    this.worldKmToHoloXYZ(wx, ry - PLANET_RADIUS_KM, wz, out);
-  }
-
   // Exact O(1) zero-alloc 3D segment-vs-sphere interval clip: writes [t0, t1] in [0, 1] into this.segClipT.
   private clipSegmentToSphere(
     ax: number, ay: number, az: number,

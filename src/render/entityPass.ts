@@ -14,7 +14,7 @@ import { Mouth, turnThrough } from '../world/gate';
 import { LightningSystem, MAX_VOLUMETRIC_FLASHES } from '../world/lightningSystem';
 import { WorldEntityKind, WorldEntityRenderItem } from '../world/shipState';
 import { DROWNED_GLSL, KEY_LIGHT_GLSL } from './atmospherePass';
-import { CABIN_FORM_GLSL, GLASS_SPHERE_RADIUS, SHAPES_GLSL } from './cockpitPass';
+import { CABIN_FORM_GLSL, SHAPES_GLSL } from './cockpitPass';
 
 const KINDS: WorldEntityKind[] = ['uap_orb', 'beacon_lijun', 'cigar', 'triangle', 'empty_pod', 'abyss_origin', 'lantern'];
 

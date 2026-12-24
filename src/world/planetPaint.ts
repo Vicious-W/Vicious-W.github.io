@@ -139,7 +139,7 @@ void main() { fragColor = dyeAt(vUv + uPart / ${PAINT}.0); }
 
 /** Bakes the picture: R how pale, G hue, B height of the cloud tops, A small towering clouds. */
 export function bakePlanetPaint(gl: WebGL2RenderingContext): WebGLTexture {
-  const make = (size: number, internal: number, type: number, mips: boolean) => {
+  const make = (size: number, internal: number, mips: boolean) => {
     const tex = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texStorage2D(gl.TEXTURE_2D, mips ? Math.log2(size) + 1 : 1, internal, size, size);
@@ -149,11 +149,11 @@ export function bakePlanetPaint(gl: WebGL2RenderingContext): WebGLTexture {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
     return tex;
   };
-  const stream = make(FLOW, gl.RGBA32F, gl.FLOAT, false);
+  const stream = make(FLOW, gl.RGBA32F, false);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  const flow = make(FLOW, gl.RGBA16F, gl.HALF_FLOAT, false);
-  const paint = make(PAINT, gl.RGBA8, gl.UNSIGNED_BYTE, true);
+  const flow = make(FLOW, gl.RGBA16F, false);
+  const paint = make(PAINT, gl.RGBA8, true);
   const fbo = gl.createFramebuffer();
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
 
