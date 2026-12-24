@@ -439,6 +439,9 @@ uniform vec3 uSun, uSunLight; // the sun: towards it, and what of it gets here
 uniform vec4 uCorona;         // the same, for St. Elmo's fire on the glass
 uniform vec3 uFromAbove, uFromBelow;  // what falls in from outside all the time
 uniform float uBeaconScanProgress;   // 0..1 passive Li Jun relay / Pod-02 capture lock progress
+// Always nought, but the compiler cannot know: so it leaves a loop a loop. Unrolled, the whole shape of the cabin was
+// compiled two dozen times over, and the first start took seconds longer.
+uniform int uNought;
 
 // Hard-sci-fi P31 aviation/radar phosphor green + restrained dark amber + tactical warning red (Linear HDR)
 const vec3 COL_RADAR = vec3(0.060, 0.560, 0.240);
@@ -506,25 +509,37 @@ float intersectGlassSphere(vec3 rd) {
 }
 
 vec3 calcNormal(vec3 p) {
-  const vec2 e = vec2(0.0012, -0.0012);
-  return normalize(
-    e.xyy * mapInterior(p + e.xyy).x +
-    e.yyx * mapInterior(p + e.yyx).x +
-    e.yxy * mapInterior(p + e.yxy).x +
-    e.xxx * mapInterior(p + e.xxx).x
-  );
+  vec3 n = vec3(0.0);
+  for (int i = uNought; i < 4; i++) {
+    vec3 e = (vec3(((i + 3) >> 1) & 1, (i >> 1) & 1, i & 1) * 2.0 - 1.0) * 0.0012;
+    n += e * mapInterior(p + e).x;
+  }
+  return normalize(n);
 }
 
-float calcAO(vec3 p, vec3 n) {
-  float ao = 0.0;
-  float w = 0.58;
-  for (int i = 1; i <= 3; i++) {
-    float h = 0.018 * float(i) * float(i);
-    float d = mapInterior(p + n * h).x;
-    ao += (h - d) * w;
-    w *= 0.50;
+// How deep a place lies in a corner, and how free the ways from it to the two lights outside are: a guest close by
+// and the sun. All of it is asked in one loop, so that the shape is compiled once for it and not three times.
+void feel(vec3 p, vec3 n, out float ao, out float toGuest, out float toSun) {
+  bool guest = uGuest.w > 0.002 && dot(n, uGuest.xyz) > -0.25, sun = uSunLight.r > 0.004 && dot(n, uSun) > -0.25;
+  float deep = 0.0, w = 0.58, t = 0.012;
+  toGuest = 1.0;
+  toSun = 1.0;
+  for (int i = uNought; i < 23; i++) {
+    if (i == 3 && !guest) i = 13;
+    if (i == 13) { if (!sun) break; t = 0.012; }
+    float h = 0.018 * float((i + 1) * (i + 1));
+    float d = mapInterior(i < 3 ? p + n * h : p + n * 0.003 + (i < 13 ? uGuest.xyz : uSun) * t).x;
+    if (i < 3) {
+      deep += (h - d) * w;
+      w *= 0.50;
+    } else {
+      // Their shadows' edges widen with the distance.
+      if (i < 13) toGuest = min(toGuest, smoothstep(-0.05 * t, 0.09 * t + 0.0015, d));
+      else toSun = min(toSun, smoothstep(0.0, 0.035 * t + 0.0012, d));
+      t *= 1.55;
+    }
   }
-  return clamp(1.0 - ao * 4.8, 0.14, 1.0);
+  ao = clamp(1.0 - deep * 4.8, 0.14, 1.0);
 }
 
 // Restrained gravity core thermal state (subtle dark-amber deep in floor louvers; pulsing dark red on overload)
@@ -849,7 +864,8 @@ vec3 shadeGravityCoreCavity(vec3 p, vec3 coreCol, float corePulse) {
 
 // Shade solid grounded matte anodized titanium & carbon-composite interior hardware
 vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, float corePulse) {
-  float ao = calcAO(p, n);
+  float ao, toGuest, toSun;
+  feel(p, n, ao, toGuest, toSun);
   vec3 v = -rd;
   float ndv = max(dot(n, v), 0.0);
 
@@ -1061,19 +1077,15 @@ vec3 shadeSolid(vec3 p, vec3 rd, vec3 n, float matId, float tHit, vec3 coreCol, 
   // Something close outside that shines: as it moves, the shadows of the desk and the levers go round.
   if (uGuest.w > 0.002) {
     vec3 hG = normalize(uGuest.xyz + v);
-    float toIt = dot(n, uGuest.xyz), clear = 1.0;
-    if (toIt > 0.0) for (float t = 0.012; t < 0.62; t *= 1.55) clear = min(clear, smoothstep(-0.05 * t, 0.09 * t + 0.0015, mapInterior(p + n * 0.003 + uGuest.xyz * t).x));
-    col += (albedo * max(toIt, 0.0) * 2.1 * clear + f0 * pow(max(dot(n, hG), 0.0), specPow) * specScale * 1.3 * clear + albedo * 0.10)
+    col += (albedo * max(dot(n, uGuest.xyz), 0.0) * 2.1 * toGuest + f0 * pow(max(dot(n, hG), 0.0), specPow) * specScale * 1.3 * toGuest + albedo * 0.10)
          * vec3(1.0, 0.975, 0.93) * uGuest.w * ao;
   }
 
   // The sun itself, hard and from one side; what stands before it throws a shadow.
   float facing = dot(n, uSun);
   if (uSunLight.r > 0.004 && facing > 0.0) {
-    float clear = 1.0;
-    for (float t = 0.012; t < 0.62; t *= 1.55) clear = min(clear, smoothstep(0.0, 0.035 * t + 0.0012, mapInterior(p + n * 0.003 + uSun * t).x));
     vec3 hS = normalize(uSun + v);
-    col += (albedo * facing * 0.95 + f0 * pow(max(dot(n, hS), 0.0), specPow) * specScale * 2.0) * uSunLight * clear;
+    col += (albedo * facing * 0.95 + f0 * pow(max(dot(n, hS), 0.0), specPow) * specScale * 2.0) * uSunLight * toSun;
   }
 
   if (uCorona.w > 0.002) {

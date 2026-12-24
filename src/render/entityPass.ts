@@ -528,6 +528,7 @@ const float uThrottle = 0.30;
 const float uBook = 1.0;
 ${CABIN_FORM_GLSL}
 uniform float uOwn;            // whose lights: 0 amber, 1 the green of one's own
+uniform int uNought;           // always 0, which the compiler cannot know: a loop stays a loop
 
 vec2 inside(vec3 p) { return mapInterior(p); }
 
@@ -583,8 +584,12 @@ void main() {
     }
     if (t <= end && hit.x < eps * 2.0) {
       seen = t;
-      const vec2 e = vec2(0.0018, -0.0018);
-      vec3 nl = normalize(e.xyy * inside(q + e.xyy).x + e.yyx * inside(q + e.yyx).x + e.yxy * inside(q + e.yxy).x + e.xxx * inside(q + e.xxx).x);
+      vec3 nl = vec3(0.0);
+      for (int i = uNought; i < 4; i++) {
+        vec3 e = (vec3(((i + 3) >> 1) & 1, (i >> 1) & 1, i & 1) * 2.0 - 1.0) * 0.0018;
+        nl += e * inside(q + e).x;
+      }
+      nl = normalize(nl);
       vec3 n = axes * vec3(nl.xy, -nl.z);
       float corner = clamp(inside(q + nl * 0.06).x / 0.06, 0.0, 1.0) * 0.65 + 0.35;
       vec3 matte, glint;

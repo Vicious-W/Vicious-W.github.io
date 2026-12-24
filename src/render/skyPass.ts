@@ -25,6 +25,7 @@ out vec4 fragColor;
 
 uniform sampler2D uPaint;
 uniform sampler3D uShapeTex;
+uniform int uNought;           // always 0, which the compiler cannot know: loops stay loops, and it is done sooner
 uniform sampler2D uInner;      // the fluid below the clouds, when the craft is near or in it
 uniform vec3 uCamRelCenter;   // camera from the planet's centre, exact
 uniform float uCloudTop;      // (d - r)(d + r) for the painted sphere, exact
@@ -151,7 +152,7 @@ float gravel(vec2 g, float size, float foot, vec2 ahead, float flatly) {
   g /= size;
   vec2 id = floor(g - 0.5);
   float soft = max(foot / size, 0.02), there = 0.0, lit = 1.0;
-  for (int i = 0; i < 4; i++) {
+  for (int i = uNought; i < 4; i++) {
     vec2 c = id + vec2(i & 1, i >> 1);
     vec3 h = hash33(vec3(c, size * 1000.0));
     if (h.z < 0.30) continue;
@@ -405,13 +406,15 @@ vec4 step4(vec4 d) { d.x -= TILES * floor(d.x / TILES + 0.5); return d; }
 vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
   vec3 ax = normalize(cross(vec3(0.0, 1.0, 0.0), AXIS));
   mat3 globe = mat3(ax, AXIS, cross(ax, AXIS));
-  Storms s, unused;
-  vec3 n = winding(n0, s);
+  Storms s, storms;
   // The paint is wound up near the storms; what that does to its size under a pixel has to be known,
   // or it would swarm with grain.
-  vec4 at = onPaint(n, globe);
-  vec4 px = step4(onPaint(winding(normalize(n0 + dX), unused), globe) - at);
-  vec4 py = step4(onPaint(winding(normalize(n0 + dY), unused), globe) - at);
+  vec4 spot[3];
+  for (int i = uNought; i < 3; i++) {
+    spot[i] = onPaint(winding(i == 0 ? n0 : normalize(n0 + (i == 1 ? dX : dY)), storms), globe);
+    if (i == 0) s = storms;
+  }
+  vec4 at = spot[0], px = step4(spot[1] - at), py = step4(spot[2] - at);
   // The second scale is drawn out by them only a third as far, for its eddies live less long: wound up as far as
   // the first, all of it ran in fine even grooves round every storm, like a record's.
   vec4 at2 = onPaint(n0, globe);
@@ -444,7 +447,7 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
   vec4 a = vec4(0.0), b = vec4(0.0);
   vec3 patch_[3];
   patches(at.zw * 1.9, patch_[0], patch_[1], patch_[2]);
-  for (int k = 0; k < 4; k++) {
+  for (int k = uNought; k < 4; k++) {
     float w = k == 0 ? 1.0 - polar : polar * pow(patch_[k - 1].z, 5.0);
     if (k > 0) w /= pow(patch_[0].z, 5.0) + pow(patch_[1].z, 5.0) + pow(patch_[2].z, 5.0);
     if (w <= 0.002) continue;

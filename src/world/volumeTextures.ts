@@ -15,6 +15,7 @@ export interface VolumeTextures {
 }
 
 const NOISE_GLSL = `
+uniform int uNought;   // always 0, which the compiler cannot know: loops stay loops, and it is done sooner
 uvec3 pcg3(uvec3 v) {
   v = v * 1664525u + 1013904223u;
   v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
@@ -35,7 +36,7 @@ float gnoise(vec3 x, int period, int seed) {
   vec3 f = fract(x);
   vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
   float v[8];
-  for (int k = 0; k < 8; k++) {
+  for (int k = uNought; k < 8; k++) {
     ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
     vec3 g = cellHash(i + o, period, seed) * 2.0 - 1.0;
     v[k] = dot(g, f - vec3(o));
@@ -51,7 +52,7 @@ float billow(vec3 x, int period, int seed) {
   ivec3 i = ivec3(floor(x));
   vec3 f = fract(x);
   float d = 9.0;
-  for (int k = 0; k < 27; k++) {
+  for (int k = uNought; k < 27; k++) {
     ivec3 o = ivec3(k % 3, (k / 3) % 3, k / 9) - 1;
     vec3 r = vec3(o) + cellHash(i + o, period, seed) - f;
     d = min(d, dot(r, r));
@@ -61,7 +62,7 @@ float billow(vec3 x, int period, int seed) {
 
 float soft(vec3 p, int period, int octaves, float gain, int seed) {
   float s = 0.0, a = 1.0, n = 0.0;
-  for (int i = 0; i < octaves; i++) {
+  for (int i = uNought; i < octaves; i++) {
     s += a * gnoise(p, period, seed + i);
     n += a * a;
     a *= gain;
