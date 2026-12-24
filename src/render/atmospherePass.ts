@@ -433,6 +433,7 @@ void main() {
   int inside = 0;
   float asked = -1e3;           // how far along that was
   float longest = mix(40.0, 8.0, smoothstep(0.12, 0.40, uKeyLight.g));
+  float sunny = smoothstep(0.12, 0.40, uKeyLight.g);
 
   // Every stride is weighed by what is found at both its ends: by one end alone a thin cloud was there in one
   // pixel and not in the next, and from high up the rims of every hole looked strewn with sand.
@@ -503,13 +504,17 @@ void main() {
       vec3 towards = vec3(0.0, 1.0, 0.0);
       flash = uFlashOn == 1 ? flashLight(p, rd, cloud ? vec2(0.0) : vec2(-strode - some, -some), towards) : vec3(0.0);
       beyond = farLight(p);
-      sky = uKeyLight * L.r;
+      // By day light finds its way everywhere, from one cloud to the next.
+      sky = uKeyLight * mix(L.r, 1.0, 0.24 * sunny * uByPaint);
       deep = deepGlow(p.y) * L.g;
       open = L.b;
       if (cloud) {
         albedo = mix(vec3(0.94, 0.98, 1.04), vec3(1.12, 0.88, 0.70), f.z) * mix(1.0, 0.80, smoothstep(-20.0, -60.0, q.y));
         albedo *= mix(vec3(1.0), uStain, smoothstep(-40.0, 30.0, q.y));
         if (byPaint > 0.0) albedo = mix(albedo, painted / (uKeyLight * 0.5 + 0.002) * mix(vec3(1.0), albedo, 0.35), byPaint);
+        // What one sees by day through the holes is the brown deck below: with a black floor, the clouds from above
+        // were frost on granite.
+        albedo *= mix(vec3(1.0), vec3(1.02, 0.78, 0.58), sunny * smoothstep(64.0, 34.0, q.y));
         // Relief: a face is lit if stepping towards the light leads out of the cloud.
         g0 = 0.5 + (f.x - shapeAt(q + uKeyDir * 7.0, far, foot).x) / 11.0;
         g1 = uFlashOn == 1 ? 0.5 + (f.x - shapeAt(q + towards * 5.0, far, foot).x) / 8.0 : 0.5;
