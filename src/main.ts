@@ -345,6 +345,10 @@ function bootstrap(): void {
         setMapZoomed(!mapZoomed);
         return true;
       }
+      if (!mapZoomed && renderer.hitTestLamp(nx, ny, flight, latestTelemetry)) {
+        renderer.switchBookLamp();
+        return true;
+      }
       if (!mapZoomed && renderer.hitTestBook(nx, ny, flight, latestTelemetry)) {
         logbook.setOpen(true);
         return true;
@@ -383,7 +387,7 @@ function bootstrap(): void {
       canvas.style.cursor = 'ns-resize';
       return;
     }
-    if (!mapZoomed && renderer.hitTestBook(nx, ny, flight, latestTelemetry)) {
+    if (!mapZoomed && (renderer.hitTestLamp(nx, ny, flight, latestTelemetry) || renderer.hitTestBook(nx, ny, flight, latestTelemetry))) {
       canvas.style.cursor = 'pointer';
       return;
     }

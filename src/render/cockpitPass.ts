@@ -1509,6 +1509,22 @@ export class CockpitPass {
     return { hit, throttleFromPointer };
   }
 
+  /** The little lamp over the notebook: 0 off, 1 as it is found, 2 bright. */
+  bookLamp = 1;
+
+  /** Whether a place on the screen (0..1 from the top left) is on that lamp. */
+  hitTestLamp(normX: number, normY: number, params: CockpitRenderParams): boolean {
+    const { camLookRight: r, camLookUp: u, camLookForward: f } = params;
+    // Its head, and the neck it hangs from.
+    return [BOOK_LAMP, [-0.058, 0.092, -0.083] as Vec3].some((place) => {
+      const at = [0, 1, 2].map((k) => BOOK_AT[k] + BOOK_AXES[0][k] * place[0] + BOOK_AXES[1][k] * place[1] + BOOK_AXES[2][k] * place[2]) as Vec3;
+      const depth = dot3(at, f);
+      if (depth < 0.08) return false;
+      const x = 0.5 + (0.5 * dot3(at, r)) / (depth * params.tanHalfFov * params.aspect), y = 0.5 - (0.5 * dot3(at, u)) / (depth * params.tanHalfFov);
+      return Math.hypot((normX - x) * params.aspect, normY - y) < 0.026;
+    });
+  }
+
   /** Whether a place on the screen (0..1 from the top left) is on the notebook. */
   hitTestBook(normX: number, normY: number, params: CockpitRenderParams): boolean {
     const { camLookRight: r, camLookUp: u, camLookForward: f } = params;
@@ -1589,7 +1605,8 @@ export class CockpitPass {
     gl.uniform1f(this.u.loc('uThrottle'), tel.throttle);
     gl.uniform1f(this.u.loc('uBook'), tel.logbookOpen ? 0 : 1);
     // It breathes when there is something new in it.
-    const news = tel.logbookNews ? 1.05 + 0.75 * Math.sin((tel.time * 2 * Math.PI) / 3.4) : 0.55;
+    const lamp = [0, 0.55, 2.1][this.bookLamp];
+    const news = tel.logbookNews ? Math.max(lamp + 0.5, 0.5) + (0.4 + 0.35 * Math.min(1, this.bookLamp)) * Math.sin((tel.time * 2 * Math.PI) / 3.4) : lamp;
     gl.uniform1f(this.u.loc('uBookLight'), news * effectivePower * (1 - smoothstep(0.02, 0.42, tel.blackoutIntensity)));
     gl.uniform3fv(this.u.loc('uThrustInput'), tel.thrustInput);
     gl.uniform1f(this.u.loc('uBraking'), tel.braking ? 1.0 : 0.0);

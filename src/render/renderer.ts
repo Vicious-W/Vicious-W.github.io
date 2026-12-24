@@ -268,6 +268,16 @@ export class NightFlightRenderer {
       camLookRight: right, camLookUp: up, camLookForward: forward, tanHalfFov: TAN_HALF_FOV, aspect: this.width / Math.max(1, this.height), telemetry,
     });
   }
+  hitTestLamp(normX: number, normY: number, flight: FlightController, telemetry: ShipTelemetry): boolean {
+    const { right, up, forward } = flight.getLocalHeadBasis();
+    return this.cockpitPass.hitTestLamp(normX, normY, {
+      camLookRight: right, camLookUp: up, camLookForward: forward, tanHalfFov: TAN_HALF_FOV, aspect: this.width / Math.max(1, this.height), telemetry,
+    });
+  }
+  /** Its switch: as it is found, bright, off. */
+  switchBookLamp(): void {
+    this.cockpitPass.bookLamp = (this.cockpitPass.bookLamp + 1) % 3;
+  }
 
   resize(): void {
     const gl = this.gl;
