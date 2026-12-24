@@ -70,7 +70,8 @@ void main() {
     light += uFlashCol[i].rgb * uFlashCol[i].w * (0.25 + 1.5 * pow(max(mu, 0.0), 4.0)) / (1.0 + dot(to, to) / (r * r * 0.10));
   }
   float near = d / 0.011;
-  light += vec3(1.0, 0.045, 0.025) * uBeacon * 1.7 / (1.0 + near * near);
+  // The beacon reddens what passes close by it, no more: brighter, the rain was red tracers shot past the glass.
+  light += vec3(1.0, 0.085, 0.050) * uBeacon * 0.34 / (1.0 + 3.0 * near * near);
   light += vec3(0.05, 0.42, 0.19) * uCabin / (1.0 + near * near * 0.55);
   if (uLamp.w > 0.0) {
     vec3 n = p / max(length(p), 1e-6);
