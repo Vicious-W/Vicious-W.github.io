@@ -84,9 +84,11 @@ vec3 around(vec3 d) {
   float patchy = noise(d.xy * 3.1 + 7.0) * noise(d.yz * 4.3 + 3.0);
   c *= 0.5 + 26.0 * patchy * patchy;
   c += uFlashColor * uFlash.w * pow(max(dot(d, uFlash.xyz), 0.0), 8.0) * 2.2;
-  // The console, if it is what the face looks at.
-  float down = smoothstep(0.80, 0.98, dot(d, normalize(vec3(0.0, -0.47, -0.88))));
-  c += vec3(0.030, 0.300, 0.130) * uGreen * down * 0.40 + vec3(0.55, 0.030, 0.016) * uRed * (0.012 + 0.35 * down);
+  // The console, if it is what the face looks at: a small green light in the dark, of which a face gives back a
+  // gleam here and there. (As a lamp of even brightness it made green sticks of them, like marks on a display.)
+  float to = dot(d, normalize(vec3(0.0, -0.47, -0.88))), down = smoothstep(0.80, 0.98, to);
+  float gleam = pow(max(to, 0.0), 70.0) * smoothstep(0.35, 0.85, noise(d.xy * 41.0 + d.z * 17.0));
+  c += vec3(0.034, 0.250, 0.125) * uGreen * gleam * 0.22 + vec3(0.55, 0.030, 0.016) * uRed * (0.012 + 0.35 * down);
   return c;
 }
 
