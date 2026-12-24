@@ -138,6 +138,13 @@ float relief(vec3 q, float t, float ribbon, float base, float foot) {
   p += (textureLod(uCurlTex, p / 67.0, 0.0).rgb - 0.5) * 8.0;
   vec4 a = textureLod(uShapeTex, p / vec3(34.0, 25.0, 34.0), log2(foot * 3.8 + 1e-3));
   float d = (mix(a.r, 0.6 * a.g + 0.4 * a.a, ribbon) - 0.5) * 9.5;
+  // Where those become too small to be seen, heaps of twenty kilometres take over: bare, the tops looked like a
+  // plain of snow with footprints in it.
+  float afar = smoothstep(0.45, 1.30, foot);
+  if (afar > 0.0) {
+    vec4 h = textureLod(uShapeTex, p / vec3(79.0, 52.0, 79.0) + 0.53, log2(foot * 1.62 + 1e-3));
+    d += afar * (mix(h.r, 0.6 * h.g + 0.4 * h.a, ribbon) - 0.5) * 17.0;
+  }
   if (ribbon > 0.6) {
     // The great cyclone's wall is combed into threads that climb as they go round.
     vec2 m = q.xz + uShift - EYE;

@@ -435,7 +435,7 @@ vec3 face(vec3 n0, vec3 rd, float dist, vec3 dX, vec3 dY) {
   float pixel = max(length(dX), length(dY)) * GROUND + 1e-9;     // in tiles of the first scale
   float wb = smoothstep(0.0, 1.0, log2(1.0 / (pixel * 8.0) / 70.0) / 2.6);
   float mid = smoothstep(0.0, 1.0, log2(1.0 / (pixel * 27.0) / 150.0) / 2.6);
-  float near = smoothstep(0.0, 1.0, log2(1.0 / (pixel * 131.0) / 150.0) / 2.6);
+  float near = smoothstep(0.0, 1.0, log2(1.0 / (pixel * 131.0) / 42.0) / 2.6);
 
   // The two broad scales run around the planet in lanes; about the poles they are seen from above. Where the
   // two meet is a front like any other between two masses of air.
