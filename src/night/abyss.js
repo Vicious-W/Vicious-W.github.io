@@ -67,7 +67,7 @@ export function deepLight(y, swell = 0, out = [0, 0, 0]) {
  * laid on the path for the moments that want one (journey.js's fogBanks, moments.js FOG_BANKS).
  * Density in the clouds' units (uDensityScale 0.19/m: 0.05 is about 300 m to see through).
  */
-export const FOG = Object.freeze({ cell: 2600, cell2: 1100, wind: 9, density: 0.05, from: 0.6, to: 0.78, low: [150, 600], high: [1500, 2400] });
+export const FOG = Object.freeze({ cell: 2600, cell2: 1100, wind: 9, density: 0.05, from: 0.55, to: 0.85, low: [150, 600], high: [1500, 2400] });
 
 /** A hash of a grid cell, 0..1 (storm.glsl's fogHash: the same bits). */
 function fogHash(cx, cz) {
@@ -105,9 +105,11 @@ const smooth = (a, b, x) => {
  */
 export function fogAt(x, alt, z, t, banks = [], drifting = 1) {
   const fx = x - FOG.wind * t;
-  // Its top and bottom rise and fall over a kilometre or two: no flat lids.
+  // Thickest low down, thinning upwards to a top that rises and falls over a kilometre or two:
+  // from the side a heap of fog, not a wall.
   const lump = fogNoise(fx / 1700 + 3.7, z / 1700 + 9.2);
-  const k = smooth(FOG.low[0], FOG.low[1], alt - 500 * lump) * (1 - smooth(FOG.high[0], FOG.high[1], alt + 1100 * (1 - lump)));
+  const top = FOG.high[1] - 1100 * (1 - lump) + 500 * (fogNoise(fx / 600 + 2.1, z / 600 + 4.3) - 0.5);
+  const k = smooth(FOG.low[0], FOG.low[1], alt - 500 * lump) * (1 - smooth(FOG.low[1] + 300 * lump, top, alt));
   if (k <= 0) return 0;
   const f = 0.65 * fogNoise(fx / FOG.cell, z / FOG.cell) + 0.35 * fogNoise(fx / FOG.cell2 + 17.3, z / FOG.cell2 + 5.1);
   let d = FOG.density * drifting * smooth(FOG.from, FOG.to, f);

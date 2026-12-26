@@ -90,7 +90,7 @@ const float ABYSS_HAZE_GLOW = 0.15;
 // The abyss's fog banks (storm.glsl's abyssFog): how bright they glow against its haze (lit by the
 // same deep), and how much of a flash's light they send on.
 const float FOG_GLOW = 1.3;
-const float FOG_FLASH = 0.35;
+const float FOG_FLASH = 0.25;
 #endif
 
 const float MAX_DIST = 64000.0;
@@ -1128,7 +1128,9 @@ void main() {
             float dl;
             Lg += a * spotFrom(q, uCamAlt, dl);
           }
-          float behind = sx > cAt ? cFlash : 1.0;
+          // (A flash shows the fog it is in, and the fog close by: far banks it hardly lights, or
+          // they showed as glowing slabs.)
+          float behind = (sx > cAt ? cFlash : 1.0) * exp(-sx / 2500.0);
           if (uFlashOn > 0.5) Lgf.x += a * behind * flashFalloff(q) * FOG_FLASH;
           if (uFlickOn > 0.5) Lgf.y += a * behind * sourceFalloff(length(uFlickPos - q), 0.5) * FOG_FLASH;
           Tg *= tr;

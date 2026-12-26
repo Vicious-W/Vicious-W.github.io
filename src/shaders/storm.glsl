@@ -415,9 +415,11 @@ float fogShade(float d, float alt) {
 float abyssFog(vec3 p, float alt) {
   vec2 w = worldXZ(p);
   float fx = w.x - FOG_WIND * uAbyssTime;
-  // Its top and bottom rise and fall over a kilometre or two: no flat lids.
+  // Thickest low down, thinning upwards to a top that rises and falls over a kilometre or two:
+  // from the side a heap of fog, not a wall.
   float lump = fogNoise(vec2(fx, w.y) / 1700.0 + vec2(3.7, 9.2));
-  float k = smoothstep(FOG_LOW.x, FOG_LOW.y, alt - 500.0 * lump) * (1.0 - smoothstep(FOG_HIGH.x, FOG_HIGH.y, alt + 1100.0 * (1.0 - lump)));
+  float top = FOG_HIGH.y - 1100.0 * (1.0 - lump) + 500.0 * (fogNoise(vec2(fx, w.y) / 600.0 + vec2(2.1, 4.3)) - 0.5);
+  float k = smoothstep(FOG_LOW.x, FOG_LOW.y, alt - 500.0 * lump) * (1.0 - smoothstep(FOG_LOW.y + 300.0 * lump, top, alt));
   if (k <= 0.0) return 0.0;
   float f = 0.65 * fogNoise(vec2(fx, w.y) / FOG_CELL) + 0.35 * fogNoise(vec2(fx, w.y) / FOG_CELL2 + vec2(17.3, 5.1));
   float d = FOG_DENSITY * uFogDrift * smoothstep(FOG_EDGE.x, FOG_EDGE.y, f);
