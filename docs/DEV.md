@@ -72,6 +72,12 @@
 
 `NF_URL=http://127.0.0.1:5181/` 可以让所有工具改看另一个服务器（比如 `vite preview` 的正式构建）。
 
+## 发布
+
+- 公开库 `Vicious-W/Vicious-W.github.io`。推送到 `main` 就由 `.github/workflows/pages.yml` 构建 `dist/` 并发布到 <https://vicious-w.github.io/>；浏览器可能还会用十分钟以内的旧缓存。
+- 推送前：`npm run build` 通过，看过受影响的画面，没有不该公开的内容。绝不强推：旧版（雷暴，2026-11）的历史并在 `main` 里，它最后的样子在 `old-version` 分支。
+- `NF_URL=https://vicious-w.github.io/` 可以让检查工具直接看线上（线上没有 `window.__dev`）。
+
 ## 踩过的坑
 
 - 行星的弧度：离极点 r 公里处地面低 r²/140000 公里，高度 = y **加** 这个数。正负号写反时，远处的云会低两倍，地平线变成硬边，从高空下来先看见一圈圈描边，每次换图云都整个换掉；极点附近却一点看不出来。
